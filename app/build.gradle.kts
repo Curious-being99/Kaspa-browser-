@@ -239,7 +239,9 @@ dependencies {
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
-  testImplementation(libs.robolectric)
+  testImplementation(libs.robolectric) {
+    exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+  }
   testImplementation(libs.roborazzi)
   testImplementation(libs.roborazzi.compose)
   testImplementation(libs.roborazzi.junit.rule)
