@@ -6,17 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 
-/**
- * Native Deep Link & External App Intent Routing Engine.
- *
- * Implements the architecture used by Chrome & Brave for:
- * 1. Opening installed native Android apps (e.g. YouTube, Spotify, Telegram, X/Twitter, WhatsApp, Maps)
- *    directly from web links instead of trapping the user in the web view.
- * 2. Parsing Android `intent://` links with package target resolution and fallback URLs.
- * 3. Handling custom schemes (e.g. `mailto:`, `tel:`, `geo:`, crypto wallets `kaspa:`, `ethereum:`, `solana:`).
- */
 object NativeIntentRoutingEngine {
-
     private const val TAG = "NativeIntentRouting"
 
     private val KNOWN_APP_DOMAINS = mapOf(
@@ -33,8 +23,8 @@ object NativeIntentRoutingEngine {
     )
 
     /**
-     * Attempts to route the URL to an installed native Android app.
-     * Returns true if handled externally; false if the URL should be loaded in the browser.
+     * Routes external navigation only when initiated by a user gesture.
+     * Returns true when an external/protocol URL is consumed, false for normal web navigation.
      */
     fun routeUrl(
         context: Context,
@@ -45,29 +35,30 @@ object NativeIntentRoutingEngine {
         val cleanUrl = rawUrl.trim()
         if (cleanUrl.isBlank()) return false
 
-        // 1. Android Intent URI (intent://...)
         if (cleanUrl.startsWith("intent://", ignoreCase = true)) {
+            if (!hasUserGesture) return true
             return try {
                 val grantFlagsMask = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
                     Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
                 val parsedIntent = Intent.parseUri(cleanUrl, Intent.URI_INTENT_SCHEME).apply {
+                    action = Intent.ACTION_VIEW
                     addCategory(Intent.CATEGORY_BROWSABLE)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     flags = flags and grantFlagsMask.inv()
                     component = null
                 }
                 parsedIntent.selector?.let {
+                    it.action = Intent.ACTION_VIEW
                     it.addCategory(Intent.CATEGORY_BROWSABLE)
                     it.component = null
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     it.flags = it.flags and grantFlagsMask.inv()
                 }
 
-                // Prevent malicious web pages from targeting internal components of this app
-                if (parsedIntent.`package` == context.packageName ||
-                    parsedIntent.selector?.`package` == context.packageName
+                if (parsedIntent.packageName == context.packageName ||
+                    parsedIntent.selector?.packageName == context.packageName
                 ) {
                     Log.w(TAG, "Blocked intent:// targeting host application package")
                     return true
@@ -84,9 +75,7 @@ object NativeIntentRoutingEngine {
                         val isSafeHttpFallback = (fallbackScheme == "http" || fallbackScheme == "https") &&
                             !fallbackUri.host.isNullOrBlank() &&
                             !fallbackUrl.contains("play.google.com/store", ignoreCase = true)
-                        if (isSafeHttpFallback) {
-                            onFallbackWebUrl(fallbackUrl)
-                        }
+                        if (isSafeHttpFallback) onFallbackWebUrl(fallbackUrl)
                     }
                     true
                 } catch (e: Exception) {
@@ -99,9 +88,8 @@ object NativeIntentRoutingEngine {
             }
         }
 
-        // 2. Custom system protocols (e.g. mailto:, tel:, sms:, geo:, crypto wallets)
-        val uri = try { Uri.parse(cleanUrl) } catch (_: Exception) { null }
-        val scheme = uri?.scheme?.lowercase() ?: ""
+        val uri = runCatching { Uri.parse(cleanUrl) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase().orEmpty()
 
         if (scheme.isNotBlank() &&
             scheme != "http" && scheme != "https" &&
@@ -109,40 +97,32 @@ object NativeIntentRoutingEngine {
             scheme != "javascript" && scheme != "blob" &&
             scheme != "file" && scheme != "content"
         ) {
+            if (!hasUserGesture) return true
             return try {
-                val customIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(customIntent)
-                true
-            } catch (_: ActivityNotFoundException) {
-                Log.d(TAG, "No app found to handle custom scheme: $scheme")
+                })
                 true
             } catch (e: Exception) {
-                Log.w(TAG, "Error handling scheme $scheme: ${e.message}")
+                Log.d(TAG, "No external handler for scheme $scheme: ${e.message}")
                 true
             }
         }
 
-        // 3. HTTP / HTTPS with native app domain matching (only on user gesture)
-        if (hasUserGesture && (cleanUrl.startsWith("http://", ignoreCase = true) || cleanUrl.startsWith("https://", ignoreCase = true))) {
-            val host = uri?.host?.lowercase() ?: ""
-            
-            // Check known app domains with strict host match to prevent subdomain or query spoofing
+        if (hasUserGesture && (scheme == "http" || scheme == "https")) {
+            val host = uri?.host?.lowercase().orEmpty()
             for ((domain, packageName) in KNOWN_APP_DOMAINS) {
-                val isDomainMatch = host == domain || host.endsWith(".$domain")
-                if (isDomainMatch) {
+                if (host == domain || host.endsWith(".$domain")) {
                     try {
-                        val appIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
                             setPackage(packageName)
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(appIntent)
+                        })
                         return true
                     } catch (_: ActivityNotFoundException) {
-                        // Native app not installed; fall through to browser rendering
+                        // The app is not installed; keep the URL in the browser.
                     } catch (e: Exception) {
-                        Log.d(TAG, "App package launch error: ${e.message}")
+                        Log.d(TAG, "App launch failed for $domain: ${e.message}")
                     }
                 }
             }
