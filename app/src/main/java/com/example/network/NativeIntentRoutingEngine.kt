@@ -57,8 +57,8 @@ object NativeIntentRoutingEngine {
                     it.flags = it.flags and grantFlagsMask.inv()
                 }
 
-                if (parsedIntent.packageName == context.packageName ||
-                    parsedIntent.selector?.packageName == context.packageName
+                if (parsedIntent.`package` == context.packageName ||
+                    parsedIntent.selector?.`package` == context.packageName
                 ) {
                     Log.w(TAG, "Blocked intent:// targeting host application package")
                     return true
