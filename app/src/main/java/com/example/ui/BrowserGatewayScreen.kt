@@ -2963,6 +2963,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         settings.setSupportMultipleWindows(false)
                                         settings.allowFileAccess = false
                                         settings.allowContentAccess = false
+                                        @Suppress("DEPRECATION")
+                                        settings.allowFileAccessFromFileURLs = false
+                                        @Suppress("DEPRECATION")
+                                        settings.allowUniversalAccessFromFileURLs = false
+                                        settings.setGeolocationEnabled(false)
                                         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                                         settings.cacheMode = WebSettings.LOAD_DEFAULT
                                         settings.domStorageEnabled = true
@@ -2989,6 +2994,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             destroyTempWebView()
                                         }
                                         webViewClient = object : WebViewClient() {
+                                            override fun onReceivedSslError(wv: WebView?, handler: SslErrorHandler?, error: SslError?) {
+                                                handler?.cancel()
+                                                destroyTempWebView()
+                                            }
+
                                             override fun onRenderProcessGone(wv: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                                                 destroyTempWebView()
                                                 return true
@@ -8347,12 +8357,20 @@ fun YouTubeVideoCard(
                                 }
                                 webViewClient = object : android.webkit.WebViewClient() {
                                     override fun shouldOverrideUrlLoading(view: android.webkit.WebView?, request: android.webkit.WebResourceRequest?): Boolean {
-                                        val targetUrl = request?.url?.toString() ?: return false
-                                        if (!targetUrl.startsWith("data:") && !targetUrl.startsWith("about:") && !targetUrl.contains("youtube-nocookie.com/embed/")) {
+                                        val uri = request?.url ?: return false
+                                        val targetUrl = uri.toString()
+                                        val scheme = uri.scheme?.lowercase().orEmpty()
+                                        val host = uri.host?.lowercase().orEmpty()
+                                        val path = uri.path.orEmpty()
+                                        if (scheme == "about" || scheme == "data") return false
+                                        val isTrustedYoutubeEmbed = scheme == "https" &&
+                                            (host == "www.youtube-nocookie.com" || host == "youtube-nocookie.com") &&
+                                            path.startsWith("/embed/")
+                                        if (isTrustedYoutubeEmbed) return false
+                                        if (scheme == "http" || scheme == "https") {
                                             onNavigate(targetUrl)
-                                            return true
                                         }
-                                        return false
+                                        return true
                                     }
                                     override fun onSafeBrowsingHit(
                                         view: android.webkit.WebView?,

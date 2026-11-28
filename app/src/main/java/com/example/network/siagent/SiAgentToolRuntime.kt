@@ -134,6 +134,9 @@ object SiAgentToolRuntime {
 
     private suspend fun refreshKcc20(viewModel: DecentralViewModel): Boolean {
         if (viewModel.activeAccount.value == null) return false
+        val network = resolveKaspaNetworkContext(viewModel.selectedNetwork.value) ?: return false
+        if (network.networkId == "testnet-11") return false
+        if (viewModel.kcc20TransferState.value.isSending) return false
         val alreadyLoading = viewModel.isLoadingKcc20.value
         if (!alreadyLoading) withContext(Dispatchers.Main) { viewModel.refreshKcc20Tokens() }
         return withTimeoutOrNull(45_000L) {

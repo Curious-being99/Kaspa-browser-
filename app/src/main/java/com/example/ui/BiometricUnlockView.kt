@@ -205,10 +205,12 @@ fun BiometricUnlockView(
             .imePadding()
     ) {
         // Ambient radial depth backdrop (non-flat canvas polish)
+        val ambientCyan = ElectricCyan
+        val ambientTeal = KaspaTea
         Canvas(modifier = Modifier.fillMaxSize()) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(ElectricCyan.copy(alpha = 0.14f), Color.Transparent),
+                    colors = listOf(ambientCyan.copy(alpha = 0.14f), Color.Transparent),
                     center = Offset(size.width * 0.5f, size.height * 0.28f),
                     radius = size.minDimension * 0.75f
                 ),
@@ -217,7 +219,7 @@ fun BiometricUnlockView(
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(KaspaTea.copy(alpha = 0.10f), Color.Transparent),
+                    colors = listOf(ambientTeal.copy(alpha = 0.10f), Color.Transparent),
                     center = Offset(size.width * 0.2f, size.height * 0.82f),
                     radius = size.minDimension * 0.55f
                 ),

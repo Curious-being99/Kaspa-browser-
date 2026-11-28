@@ -7,13 +7,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -122,7 +121,8 @@ internal fun Kcc20SendTabContent(
     onRecipientChange: (String) -> Unit,
     amountInput: String,
     onAmountChange: (String) -> Unit,
-    onSubmitClick: () -> Unit
+    onSubmitClick: () -> Unit,
+    statusMessage: String = ""
 ) {
     val isMainnet = selectedNetwork.contains("Mainnet", ignoreCase = true) || senderAddress.startsWith("kaspa:", ignoreCase = true)
     val expectedPrefix = if (isMainnet) "kaspa" else "kaspatest"
@@ -147,13 +147,18 @@ internal fun Kcc20SendTabContent(
     val lowPlainGasWarning = gasBalanceKas < 0.21
     val canSend = !isSending && isAddressSuccess && parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
 
-    LazyColumn(
+    Column(
         modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
             Surface(
                 color = SurfaceCard,
                 shape = RoundedCornerShape(16.dp),
@@ -189,9 +194,7 @@ internal fun Kcc20SendTabContent(
                     )
                 }
             }
-        }
 
-        item {
             OutlinedTextField(
                 value = recipientInput,
                 onValueChange = onRecipientChange,
@@ -217,11 +220,10 @@ internal fun Kcc20SendTabContent(
                     errorBorderColor = RedTamper
                 ),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Next),
-                singleLine = true
+                singleLine = true,
+                enabled = !isSending
             )
-        }
 
-        item {
             OutlinedTextField(
                 value = amountInput,
                 onValueChange = onAmountChange,
@@ -231,6 +233,7 @@ internal fun Kcc20SendTabContent(
                 trailingIcon = {
                     Surface(
                         onClick = { onAmountChange(availableDisplay) },
+                        enabled = !isSending,
                         shape = RoundedCornerShape(6.dp),
                         color = SurfaceDark,
                         border = BorderStroke(1.dp, SurfaceCardBorder),
@@ -275,11 +278,10 @@ internal fun Kcc20SendTabContent(
                     keyboardType = if (token.decimals == 0) KeyboardType.Number else KeyboardType.Decimal,
                     imeAction = ImeAction.Done
                 ),
-                singleLine = true
+                singleLine = true,
+                enabled = !isSending
             )
-        }
 
-        item {
             Surface(
                 color = SurfaceDark,
                 shape = RoundedCornerShape(12.dp),
@@ -314,29 +316,33 @@ internal fun Kcc20SendTabContent(
             }
         }
 
-        item {
-            Button(
-                onClick = onSubmitClick,
-                enabled = canSend,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = KaspaTea,
-                    disabledContainerColor = SurfaceCardBorder
-                ),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("kcc20_send_submit_button")
-            ) {
-                if (isSending) {
-                    CircularProgressIndicator(color = SurfaceDark, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Signing & Broadcasting...", color = SurfaceDark, fontWeight = FontWeight.Bold)
-                } else {
-                    Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Send $ticker", color = SurfaceDark, fontWeight = FontWeight.Bold)
-                }
+        Button(
+            onClick = onSubmitClick,
+            enabled = canSend,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = KaspaTea,
+                disabledContainerColor = if (isSending) KaspaTea.copy(alpha = 0.72f) else SurfaceCardBorder
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .testTag("kcc20_send_submit_button")
+        ) {
+            if (isSending) {
+                CircularProgressIndicator(color = SurfaceDark, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = statusMessage.ifBlank { "Signing & Broadcasting..." },
+                    color = SurfaceDark,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Send $ticker", color = SurfaceDark, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -486,8 +492,13 @@ internal fun SendKcc20ModalDialog(
     onSend: (String, String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var recipient by remember { mutableStateOf("") }
-    var amount by remember { mutableStateOf("") }
+    val matchesContract = transferState.contractId.equals(token.contractId, ignoreCase = true)
+    var recipient by remember(token.contractId) {
+        mutableStateOf(if (matchesContract) transferState.recipientAddress else "")
+    }
+    var amount by remember(token.contractId) {
+        mutableStateOf(if (matchesContract) transferState.amountDisplay else "")
+    }
     val ticker = token.ticker.ifBlank { token.contractId.take(6).uppercase().ifBlank { "KCC-20" } }
 
     Dialog(
@@ -500,11 +511,12 @@ internal fun SendKcc20ModalDialog(
             border = BorderStroke(1.dp, SurfaceCardBorder),
             modifier = Modifier
                 .fillMaxWidth(0.94f)
-                .padding(vertical = 24.dp)
+                .heightIn(max = 580.dp)
+                .padding(vertical = 16.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -514,7 +526,7 @@ internal fun SendKcc20ModalDialog(
                     }
                 }
 
-                if (transferState.txId != null && transferState.contractId.equals(token.contractId, ignoreCase = true)) {
+                if (transferState.txId != null && matchesContract) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -543,7 +555,7 @@ internal fun SendKcc20ModalDialog(
                         }
                     }
                 } else {
-                    if (transferState.error != null && transferState.contractId.equals(token.contractId, ignoreCase = true)) {
+                    if (transferState.error != null && matchesContract) {
                         Surface(
                             color = RedTamper.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp),
@@ -559,20 +571,19 @@ internal fun SendKcc20ModalDialog(
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
-                    Column(modifier = Modifier.height(480.dp)) {
-                        Kcc20SendTabContent(
-                            token = token,
-                            senderAddress = senderAddress,
-                            gasBalanceKas = gasBalanceKas,
-                            selectedNetwork = selectedNetwork,
-                            isSending = transferState.isSending,
-                            recipientInput = recipient,
-                            onRecipientChange = { recipient = it },
-                            amountInput = amount,
-                            onAmountChange = { amount = it },
-                            onSubmitClick = { onSend(recipient, amount) }
-                        )
-                    }
+                    Kcc20SendTabContent(
+                        token = token,
+                        senderAddress = senderAddress,
+                        gasBalanceKas = gasBalanceKas,
+                        selectedNetwork = selectedNetwork,
+                        isSending = transferState.isSending,
+                        recipientInput = recipient,
+                        onRecipientChange = { recipient = it },
+                        amountInput = amount,
+                        onAmountChange = { amount = it },
+                        onSubmitClick = { onSend(recipient, amount) },
+                        statusMessage = if (matchesContract) transferState.statusMessage else ""
+                    )
                 }
             }
         }

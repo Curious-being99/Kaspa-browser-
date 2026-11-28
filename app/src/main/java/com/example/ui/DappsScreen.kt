@@ -70,9 +70,22 @@ fun DappsScreen(
 
     var showTrackDialog by remember { mutableStateOf(false) }
     var sendModalToken by remember { mutableStateOf<Kcc20WalletToken?>(null) }
+    var pendingRecipient by remember { mutableStateOf("") }
+    var pendingAmount by remember { mutableStateOf("") }
+    var showConfirmSendDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(kcc20TransferState.isSending, kcc20TransferState.txId, kcc20TransferState.error) {
+        if (!kcc20TransferState.isSending) {
+            if (kcc20TransferState.txId != null || kcc20TransferState.error != null) {
+                showConfirmSendDialog = false
+            }
+        }
+    }
 
     BackHandler {
-        if (sendModalToken != null) {
+        if (showConfirmSendDialog) {
+            if (!kcc20TransferState.isSending) showConfirmSendDialog = false
+        } else if (sendModalToken != null) {
             if (!kcc20TransferState.isSending) {
                 sendModalToken = null
                 viewModel.clearKcc20TransferState()
@@ -182,6 +195,8 @@ fun DappsScreen(
                                 Button(
                                     onClick = {
                                         viewModel.clearKcc20TransferState()
+                                        pendingRecipient = ""
+                                        pendingAmount = ""
                                         sendModalToken = token
                                     },
                                     colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
@@ -217,11 +232,32 @@ fun DappsScreen(
             gasBalanceKas = walletState.balanceKas,
             selectedNetwork = selectedNetwork,
             transferState = kcc20TransferState,
-            onSend = { toAddr, amt -> viewModel.sendKcc20Transaction(activeToken, toAddr, amt) },
+            onSend = { toAddr, amt ->
+                pendingRecipient = toAddr
+                pendingAmount = amt
+                showConfirmSendDialog = true
+            },
             onDismiss = {
-                sendModalToken = null
-                viewModel.clearKcc20TransferState()
+                if (!kcc20TransferState.isSending) {
+                    sendModalToken = null
+                    viewModel.clearKcc20TransferState()
+                }
             }
+        )
+    }
+
+    if (showConfirmSendDialog && sendModalToken != null) {
+        ConfirmKcc20SendDialog(
+            token = sendModalToken!!,
+            recipientAddress = pendingRecipient.trim(),
+            amountDisplay = pendingAmount.trim(),
+            selectedNetwork = selectedNetwork,
+            isSending = kcc20TransferState.isSending,
+            onConfirm = {
+                showConfirmSendDialog = false
+                viewModel.sendKcc20Transaction(sendModalToken!!, pendingRecipient, pendingAmount)
+            },
+            onDismiss = { if (!kcc20TransferState.isSending) showConfirmSendDialog = false }
         )
     }
 }

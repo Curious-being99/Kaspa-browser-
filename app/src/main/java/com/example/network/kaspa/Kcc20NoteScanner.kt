@@ -2,6 +2,11 @@ package com.example.network.kaspa
 
 import com.example.network.CryptoUtils
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -269,6 +274,8 @@ object Kcc20NoteScanner {
     // Global thread-safe in-memory cache of discovered notes strictly scoped by (networkPrefix, ownerPubKeyHex, outpoint)
     private val cachedNotesByOutpoint = java.util.concurrent.ConcurrentHashMap<String, CachedNoteEntry>()
     private val cachedNoteAddressesByToken = java.util.concurrent.ConcurrentHashMap<String, MutableSet<String>>()
+    private val confirmedSpentOutpoints = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val metadataCache = java.util.concurrent.ConcurrentHashMap<String, TokenMetadata>()
 
     private fun noteCacheKey(
         networkPrefix: String,
@@ -281,6 +288,22 @@ object Kcc20NoteScanner {
         cachedNotesByOutpoint.clear()
         noteRedeemScriptCache.clear()
         cachedNoteAddressesByToken.clear()
+        confirmedSpentOutpoints.clear()
+        metadataCache.clear()
+    }
+
+    fun isOutpointSpent(txId: String, index: Int): Boolean {
+        if (txId.isBlank() || index < 0) return false
+        return confirmedSpentOutpoints.contains("${txId.trim().lowercase()}:$index")
+    }
+
+    fun markOutpointSpent(txId: String, index: Int) {
+        if (txId.isBlank() || index < 0) return
+        confirmedSpentOutpoints.add("${txId.trim().lowercase()}:$index")
+    }
+
+    internal fun getCachedNoteAddressesForToken(covenantId: String): Set<String> {
+        return cachedNoteAddressesByToken[covenantId.trim().lowercase()]?.toSet().orEmpty()
     }
 
     fun getCachedNotes(
@@ -326,17 +349,35 @@ object Kcc20NoteScanner {
     fun buildScanResultFromNotes(
         notes: List<DiscoveredNote>,
         knownContractIds: List<String>,
-        isTestnet: Boolean
+        isTestnet: Boolean,
+        includeMetadata: Boolean = true
     ): ScanResult {
         val verifiedNotes = notes.distinctBy { "${it.txId.lowercase()}:${it.outputIndex}" }
         val allTrackedIds = (verifiedNotes.map { it.covenantId.lowercase() } + knownContractIds.map { it.lowercase() }).distinct()
         val walletTokens = mutableListOf<Kcc20WalletToken>()
         val historyItems = mutableListOf<Kcc20TransactionHistoryItem>()
+        val metaByContract = HashMap<String, TokenMetadata>(allTrackedIds.size)
+        fun getMeta(contractId: String): TokenMetadata {
+            val clean = contractId.trim().lowercase()
+            return metaByContract.getOrPut(clean) {
+                if (includeMetadata) {
+                    resolveMetadata(clean, isTestnet)
+                } else {
+                    KNOWN_TOKENS[clean] ?: TokenMetadata(
+                        covenantId = clean,
+                        ticker = clean.take(6).uppercase(),
+                        name = "KCC-20 ${clean.take(6).uppercase()}",
+                        decimals = 0,
+                        launchpad = "Kaspa Covenant"
+                    )
+                }
+            }
+        }
 
         for (covenantId in allTrackedIds) {
             val liveNotesForToken = verifiedNotes.filter { it.covenantId.equals(covenantId, ignoreCase = true) && it.isUnspent }
             val totalRawAmount = liveNotesForToken.sumOf { it.rawTokenAmount }
-            val meta = resolveMetadata(covenantId, isTestnet)
+            val meta = getMeta(covenantId)
 
             walletTokens.add(
                 Kcc20WalletToken(
@@ -360,7 +401,7 @@ object Kcc20NoteScanner {
         }
 
         for (note in verifiedNotes) {
-            val meta = resolveMetadata(note.covenantId, isTestnet)
+            val meta = getMeta(note.covenantId)
             val displayAmt = formatTokenAmount(note.rawTokenAmount, meta.decimals)
             historyItems.add(
                 Kcc20TransactionHistoryItem(
@@ -428,6 +469,7 @@ object Kcc20NoteScanner {
                     ?: inObj.optInt("vout", inObj.optInt("index", -1))
 
                 if (inTxId.isNotBlank() && inIndex >= 0) {
+                    markOutpointSpent(inTxId, inIndex)
                     val key = noteCacheKey(expectedPrefix, cleanPubKey, inTxId, inIndex)
                     val existing = cachedNotesByOutpoint[key]
                     if (existing != null) {
@@ -450,6 +492,7 @@ object Kcc20NoteScanner {
                                 (cached.redeemScriptHex.isNotBlank() && scriptText.contains(cached.redeemScriptHex))
                             )
                         if (matchesSpk || matchesScript) {
+                            markOutpointSpent(cached.txId, cached.outputIndex)
                             cachedNotesByOutpoint[outpointKey] = entry.copy(note = cached.copy(isUnspent = false))
                         }
                     }
@@ -629,23 +672,49 @@ object Kcc20NoteScanner {
         walletAddress: String,
         walletPublicKeyHex: String,
         network: String = "testnet-10",
-        knownContractIds: List<String> = emptyList()
+        knownContractIds: List<String> = emptyList(),
+        targetContractId: String? = null,
+        includeMetadata: Boolean = true,
+        extraTxIds: List<String> = emptyList()
     ): ScanResult = withContext(Dispatchers.IO) {
         val cleanAddr = walletAddress.trim().lowercase()
         val cleanPubKey = walletPublicKeyHex.trim().lowercase().removePrefix("0x")
+        val cleanTargetContract = targetContractId?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
         val isTestnet = cleanAddr.startsWith("kaspatest:") || network.contains("testnet", ignoreCase = true)
         val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
         val rpcNodes = if (isTestnet) {
-            listOf("https://api-tn10.kaspa.org", "https://api-tn10.kaspanet.io")
+            listOf("https://api-tn10.kaspa.org")
         } else {
-            listOf("https://api.kaspa.org", "https://api.kaspanet.io")
+            listOf("https://api.kaspa.org")
         }
 
         val discoveredNotes = mutableListOf<DiscoveredNote>()
-        val historyItems = mutableListOf<Kcc20TransactionHistoryItem>()
 
-        // 1. Fetch full transactions from Kaspa REST node
-        val fullTxList = fetchFullTransactions(cleanAddr, rpcNodes)
+        // 1. Fetch full transactions from Kaspa REST node + any extra transfer txids (e.g., incoming P2SH-only txs)
+        val fullTxList = fetchFullTransactions(cleanAddr, rpcNodes).toMutableList()
+        if (extraTxIds.isNotEmpty()) {
+            val existingIds = fullTxList.mapNotNull {
+                it.optString("transaction_id", it.optString("transactionId", "")).trim().lowercase().takeIf { id -> id.isNotBlank() }
+            }.toHashSet()
+            val missingIds = extraTxIds
+                .map { it.trim().lowercase().removePrefix("0x") }
+                .filter { it.matches(Regex("[0-9a-f]{64}")) && existingIds.add(it) }
+                .distinct()
+                .take(20)
+            if (missingIds.isNotEmpty()) {
+                val sem = Semaphore(4)
+                val fetchedExtra = coroutineScope {
+                    missingIds.map { txId ->
+                        async {
+                            sem.withPermit {
+                                fetchTransactionById(txId, rpcNodes)
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                fullTxList.addAll(fetchedExtra)
+            }
+        }
 
         // 2. Identify candidate notes & parse candidate amounts from each transaction
         for (tx in fullTxList) {
@@ -654,16 +723,6 @@ object Kcc20NoteScanner {
             val blockTime = tx.optLong("block_time", tx.optLong("blockTime", System.currentTimeMillis()))
             val outputsArray = tx.optJSONArray("outputs") ?: JSONArray()
             val inputsArray = tx.optJSONArray("inputs") ?: JSONArray()
-
-            // Extract candidate amounts from all input signature scripts
-            val candidateAmounts = mutableSetOf<Long>()
-            for (j in 0 until inputsArray.length()) {
-                val input = inputsArray.optJSONObject(j) ?: continue
-                val sig = input.optString("signature_script", input.optString("signatureScript", ""))
-                if (sig.isNotBlank()) {
-                    extractCandidateAmountsFromScript(sig, candidateAmounts)
-                }
-            }
 
             // Extract dynamic code suffixes revealed in inputs
             for ((lineage, template) in TEMPLATES) {
@@ -679,9 +738,23 @@ object Kcc20NoteScanner {
             val leaderDecodedNotes = extractLeaderDecodedNotes(tx, txId, blockTime, cleanPubKey, expectedPrefix)
             val leaderMatchedIndices = mutableSetOf<Int>()
             for (note in leaderDecodedNotes) {
-                discoveredNotes.add(note)
+                if (cleanTargetContract == null || note.covenantId.equals(cleanTargetContract, ignoreCase = true)) {
+                    discoveredNotes.add(note)
+                }
                 leaderMatchedIndices.add(note.outputIndex)
                 registerRedeemScript(txId, note.outputIndex, note.targetScriptHash, note.redeemScriptHex)
+            }
+
+            val candidateAmounts = lazy {
+                val set = mutableSetOf<Long>()
+                for (j in 0 until inputsArray.length()) {
+                    val input = inputsArray.optJSONObject(j) ?: continue
+                    val sig = input.optString("signature_script", input.optString("signatureScript", ""))
+                    if (sig.isNotBlank()) {
+                        extractCandidateAmountsFromScript(sig, set)
+                    }
+                }
+                set
             }
 
             // 2b. Filter remaining P2SH outputs having an explicit output covenant ID (e.g. genesis / q4 / kron)
@@ -692,9 +765,9 @@ object Kcc20NoteScanner {
                 if (!Regex("^aa20([0-9a-fA-F]{64})87$").matches(spk)) continue
                 val targetHash = spk.substring(4, 68).lowercase()
                 val covenantId = resolveCovenantId(out) ?: continue
+                if (cleanTargetContract != null && !covenantId.equals(cleanTargetContract, ignoreCase = true)) continue
                 val sompiAmount = readAmount(out)
 
-                // Match against rebuilt redeem scripts for all candidate amounts and templates
                 var matched = false
                 var matchedAmount = 0L
                 var matchedLineage = ""
@@ -704,7 +777,7 @@ object Kcc20NoteScanner {
                     val code = codeCache[lineage] ?: extractCodeFromInputs(inputsArray, template)
                     if (code == null) continue
 
-                    for (amt in candidateAmounts) {
+                    for (amt in candidateAmounts.value) {
                         if (amt <= 0L) continue
                         val forms = listOf("p2pk", "p2sh")
                         for (form in forms) {
@@ -746,32 +819,76 @@ object Kcc20NoteScanner {
             }
         }
 
-        // 3. Query KRON indexer for any additional KRON token notes
-        val kronNotes = fetchKronNotes(cleanAddr, cleanPubKey, expectedPrefix)
-        discoveredNotes.addAll(kronNotes)
-
-        // 4. Merge previously cached notes strictly scoped to active network & wallet owner
-        discoveredNotes.addAll(getCachedNotes(expectedPrefix, cleanPubKey))
-
-        // 5. Verify on-chain unspent status directly via Kaspa Node GET /addresses/{p2shAddress}/utxos
-        val verifiedNotes = mutableListOf<DiscoveredNote>()
-        for (note in discoveredNotes.distinctBy { "${it.txId.lowercase()}:${it.outputIndex}" }) {
-            val key = noteCacheKey(expectedPrefix, cleanPubKey, note.txId, note.outputIndex)
-            val status = checkNoteUtxoStatus(note, rpcNodes)
-            val isUnspent = when (status) {
-                UtxoStatus.UNSPENT -> true
-                UtxoStatus.SPENT -> false
-                UtxoStatus.UNKNOWN -> cachedNotesByOutpoint[key]?.note?.isUnspent == true
-            }
-            val updated = note.copy(isUnspent = isUnspent)
-            verifiedNotes.add(updated)
-            cachedNotesByOutpoint[key] = CachedNoteEntry(expectedPrefix, cleanPubKey, updated)
-            if (note.p2shAddress.isNotBlank()) {
-                cachedNoteAddressesByToken.getOrPut(note.covenantId.lowercase()) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(note.p2shAddress)
-            }
+        // 3. Query KRON indexer only when needed (skip for non-KRON single-token transfer scans)
+        val kronTickersToCheck = selectKronTickersForScan(cleanTargetContract, isTestnet)
+        if (kronTickersToCheck.isNotEmpty()) {
+            val kronNotes = fetchKronNotes(cleanAddr, cleanPubKey, expectedPrefix, kronTickersToCheck)
+            discoveredNotes.addAll(kronNotes)
         }
 
-        buildScanResultFromNotes(verifiedNotes, knownContractIds, isTestnet)
+        // 4. Merge previously cached notes strictly scoped to active network, wallet owner, and optional targetContractId
+        val cachedScoped = getCachedNotes(expectedPrefix, cleanPubKey)
+            .filter { cleanTargetContract == null || it.covenantId.equals(cleanTargetContract, ignoreCase = true) }
+        discoveredNotes.addAll(cachedScoped)
+
+        // 5. Verify on-chain unspent status in parallel via Kaspa Node GET /addresses/{p2shAddress}/utxos
+        val distinctCandidates = discoveredNotes
+            .filter { cleanTargetContract == null || it.covenantId.equals(cleanTargetContract, ignoreCase = true) }
+            .distinctBy { "${it.txId.lowercase()}:${it.outputIndex}" }
+
+        // Group/memoize UTXO fetches by p2shAddress so multiple notes sharing an address only hit the node once
+        val addrUtxosCache = java.util.concurrent.ConcurrentHashMap<String, List<JSONObject>?>()
+        val statusSem = Semaphore(6)
+
+        val verifiedNotes = coroutineScope {
+            distinctCandidates.map { note ->
+                async {
+                    val key = noteCacheKey(expectedPrefix, cleanPubKey, note.txId, note.outputIndex)
+                    val outKey = "${note.txId.trim().lowercase()}:${note.outputIndex}"
+                    val updated = if (confirmedSpentOutpoints.contains(outKey)) {
+                        note.copy(isUnspent = false)
+                    } else {
+                        statusSem.withPermit {
+                            val status = checkNoteUtxoStatus(note, rpcNodes, addrUtxosCache)
+                            if (status == UtxoStatus.SPENT) {
+                                confirmedSpentOutpoints.add(outKey)
+                            }
+                            val isUnspent = when (status) {
+                                UtxoStatus.UNSPENT -> true
+                                UtxoStatus.SPENT -> false
+                                UtxoStatus.UNKNOWN -> cachedNotesByOutpoint[key]?.note?.isUnspent == true
+                            }
+                            note.copy(isUnspent = isUnspent)
+                        }
+                    }
+                    cachedNotesByOutpoint[key] = CachedNoteEntry(expectedPrefix, cleanPubKey, updated)
+                    if (note.p2shAddress.isNotBlank()) {
+                        cachedNoteAddressesByToken.getOrPut(note.covenantId.lowercase()) { java.util.concurrent.ConcurrentHashMap.newKeySet() }.add(note.p2shAddress)
+                    }
+                    updated
+                }
+            }.awaitAll()
+        }
+
+        buildScanResultFromNotes(
+            notes = verifiedNotes,
+            knownContractIds = if (cleanTargetContract != null) listOf(cleanTargetContract) else knownContractIds,
+            isTestnet = isTestnet,
+            includeMetadata = includeMetadata
+        )
+    }
+
+    internal fun selectKronTickersForScan(targetContractId: String?, isTestnet: Boolean): List<String> {
+        val clean = targetContractId?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { it.isNotBlank() }
+        if (clean != null) {
+            val known = KNOWN_TOKENS[clean] ?: return emptyList()
+            return if (known.launchpad.equals("KRON", ignoreCase = true)) listOf(known.ticker) else emptyList()
+        }
+        return if (isTestnet) {
+            listOf("MKRON", "MKPEPE")
+        } else {
+            listOf("KRON", "MKRON", "PEPE", "MKPEPE", "IFWEN", "ANSEM", "KASCOV")
+        }
     }
 
     /**
@@ -920,7 +1037,8 @@ object Kcc20NoteScanner {
      */
     private suspend fun checkNoteUtxoStatus(
         note: DiscoveredNote,
-        rpcNodes: List<String>
+        rpcNodes: List<String>,
+        addrUtxosCache: java.util.concurrent.ConcurrentHashMap<String, List<JSONObject>?>? = null
     ): UtxoStatus = withContext(Dispatchers.IO) {
         if (note.p2shAddress.isBlank() || note.txId.isBlank()) return@withContext UtxoStatus.UNKNOWN
         if (note.redeemScriptHex.isNotBlank() && note.targetScriptHash.isNotBlank()) {
@@ -930,53 +1048,69 @@ object Kcc20NoteScanner {
                 return@withContext UtxoStatus.SPENT
             }
         }
-        for (node in rpcNodes) {
-            try {
-                val url = "$node/addresses/${note.p2shAddress}/utxos"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 4000
-                    readTimeout = 4000
-                    setRequestProperty("Accept", "application/json")
-                }
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val array = JSONArray(body)
-                    for (i in 0 until array.length()) {
-                        val utxo = array.optJSONObject(i) ?: continue
-                        val outpoint = utxo.optJSONObject("outpoint")
-                            ?: utxo.optJSONObject("previous_outpoint")
-                            ?: utxo
-                        val uTxid = outpoint.optString("transaction_id", outpoint.optString("transactionId", ""))
-                        val uIndex = outpoint.optInt("index", outpoint.optInt("output_index", -1))
-                        if (uTxid.equals(note.txId, ignoreCase = true) && uIndex == note.outputIndex) {
-                            val entryObj = utxo.optJSONObject("utxoEntry") ?: utxo.optJSONObject("utxo_entry") ?: utxo
-                            val uAmt = entryObj.optLong("amount", utxo.optLong("amount", -1L))
-                            if (note.sompiAmount > 0L && uAmt > 0L && uAmt != note.sompiAmount) {
-                                return@withContext UtxoStatus.SPENT
-                            }
-                            val uCov = entryObj.optString("covenantId", entryObj.optString("covenant_id", ""))
-                                .ifBlank { utxo.optString("covenantId", utxo.optString("covenant_id", "")) }
-                                .ifBlank { entryObj.optJSONObject("covenant")?.let { it.optString("covenantId", it.optString("covenant_id", "")) } ?: "" }
-                                .trim().lowercase().removePrefix("0x")
-                            if (uCov.matches(Regex("[0-9a-f]{64}"))) {
-                                if (!uCov.equals(note.covenantId, ignoreCase = true)) {
-                                    return@withContext UtxoStatus.SPENT
-                                }
-                            } else if (note.covenantId.matches(Regex("[0-9a-f]{64}"))) {
-                                val creatingCov = fetchCreatingTxOutputCovenant(note.txId, note.outputIndex, rpcNodes)
-                                if (creatingCov != null && !creatingCov.equals(note.covenantId, ignoreCase = true)) {
-                                    return@withContext UtxoStatus.SPENT
-                                }
-                            }
-                            return@withContext UtxoStatus.UNSPENT
-                        }
+
+        val cachedArr = addrUtxosCache?.get(note.p2shAddress)
+        val utxoRows: List<JSONObject>? = cachedArr ?: run {
+            var fetched: List<JSONObject>? = null
+            for (node in rpcNodes) {
+                try {
+                    val url = "$node/addresses/${note.p2shAddress}/utxos"
+                    val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 4000
+                        readTimeout = 4000
+                        setRequestProperty("Accept", "application/json")
                     }
+                    try {
+                        if (conn.responseCode == 200) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val array = JSONArray(body)
+                            fetched = (0 until array.length()).mapNotNull { array.optJSONObject(it) }
+                            break
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {}
+            }
+            if (fetched != null) {
+                addrUtxosCache?.putIfAbsent(note.p2shAddress, fetched)
+            }
+            fetched
+        }
+
+        if (utxoRows == null) return@withContext UtxoStatus.UNKNOWN
+
+        for (utxo in utxoRows) {
+            val outpoint = utxo.optJSONObject("outpoint")
+                ?: utxo.optJSONObject("previous_outpoint")
+                ?: utxo
+            val uTxid = outpoint.optString("transaction_id", outpoint.optString("transactionId", ""))
+            val uIndex = outpoint.optInt("index", outpoint.optInt("output_index", -1))
+            if (uTxid.equals(note.txId, ignoreCase = true) && uIndex == note.outputIndex) {
+                val entryObj = utxo.optJSONObject("utxoEntry") ?: utxo.optJSONObject("utxo_entry") ?: utxo
+                val uAmt = entryObj.optLong("amount", utxo.optLong("amount", -1L))
+                if (note.sompiAmount > 0L && uAmt > 0L && uAmt != note.sompiAmount) {
                     return@withContext UtxoStatus.SPENT
                 }
-            } catch (_: Exception) {}
+                val uCov = entryObj.optString("covenantId", entryObj.optString("covenant_id", ""))
+                    .ifBlank { utxo.optString("covenantId", utxo.optString("covenant_id", "")) }
+                    .ifBlank { entryObj.optJSONObject("covenant")?.let { it.optString("covenantId", it.optString("covenant_id", "")) } ?: "" }
+                    .trim().lowercase().removePrefix("0x")
+                if (uCov.matches(Regex("[0-9a-f]{64}"))) {
+                    if (!uCov.equals(note.covenantId, ignoreCase = true)) {
+                        return@withContext UtxoStatus.SPENT
+                    }
+                } else if (note.covenantId.matches(Regex("[0-9a-f]{64}"))) {
+                    val creatingCov = fetchCreatingTxOutputCovenant(note.txId, note.outputIndex, rpcNodes)
+                    if (creatingCov != null && !creatingCov.equals(note.covenantId, ignoreCase = true)) {
+                        return@withContext UtxoStatus.SPENT
+                    }
+                }
+                return@withContext UtxoStatus.UNSPENT
+            }
         }
-        UtxoStatus.UNKNOWN
+        UtxoStatus.SPENT
     }
 
     private fun fetchCreatingTxOutputCovenant(txId: String, outputIndex: Int, rpcNodes: List<String>): String? {
@@ -1003,77 +1137,105 @@ object Kcc20NoteScanner {
         return null
     }
 
+    private fun fetchTransactionById(txId: String, rpcNodes: List<String>): JSONObject? {
+        for (node in rpcNodes) {
+            try {
+                val conn = (URL("$node/transactions/$txId?inputs=true&outputs=true").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 4000
+                    readTimeout = 5000
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    if (conn.responseCode == 200) {
+                        return JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {}
+        }
+        return null
+    }
+
     /**
      * Queries the KRON indexer (idx.kron.technology/v1/kcc20/token/{tick}/address/{addr}/utxos)
-     * for KRON-family tokens and extracts notes directly from redeemScriptHex.
+     * in parallel for KRON-family tokens and extracts notes directly from redeemScriptHex.
      */
     private suspend fun fetchKronNotes(
         walletAddress: String,
         publicKeyHex: String,
-        prefix: String
+        prefix: String,
+        kronTickers: List<String> = listOf("KRON", "MKRON", "PEPE", "MKPEPE", "IFWEN", "ANSEM", "KASCOV")
     ): List<DiscoveredNote> = withContext(Dispatchers.IO) {
-        val notes = mutableListOf<DiscoveredNote>()
-        val kronTickers = listOf("KRON", "MKRON", "PEPE", "MKPEPE", "IFWEN", "ANSEM", "KASCOV")
-
-        for (tick in kronTickers) {
-            try {
-                val url = "https://idx.kron.technology/v1/kcc20/token/$tick/address/$walletAddress/utxos"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 3000
-                    readTimeout = 3000
-                    setRequestProperty("Accept", "application/json")
-                }
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val root = JSONObject(body)
-                    val array = root.optJSONArray("result") ?: root.optJSONArray("utxos") ?: JSONArray()
-                    for (i in 0 until array.length()) {
-                        val u = array.optJSONObject(i) ?: continue
-                        val rHex = sequenceOf(
-                            "redeemScriptHex", "redeem_script_hex", "redeemScript", "redeem_script", "redeem"
-                        ).mapNotNull { key -> u.optString(key, "").takeIf { it.isNotBlank() } }
-                            .firstOrNull().orEmpty().lowercase()
-                        if (rHex.length < 88) continue
-
-                        // In KRON: owner is at bytes 1-32 (hex chars 2..66)
-                        val owner = rHex.substring(2, 66)
-                        if (!owner.equals(publicKeyHex, ignoreCase = true)) continue
-
-                        // Amount is int64 LE after type byte
-                        val amtHex = rHex.substring(72, 88)
-                        val amt = rd8(amtHex)
-                        val txId = u.optString("transactionId", u.optString("transaction_id", ""))
-                        val outIdx = u.optInt("index", 0)
-                        val covId = u.optString("covenantId", u.optString("covenant_id", "")).trim().lowercase().removePrefix("0x")
-                        if (!covId.matches(Regex("[0-9a-f]{64}")) || txId.isBlank()) continue
-                        val spk = CryptoUtils.blake2b256(hexToBytes(rHex)).joinToString("") { "%02x".format(it) }
-                        val p2shAddr = CryptoUtils.encodeP2shAddress(hexToBytes(spk), prefix)
-
-                        if (amt > 0L) {
-                            notes.add(
-                                DiscoveredNote(
-                                    txId = txId,
-                                    outputIndex = outIdx,
-                                    covenantId = covId,
-                                    sompiAmount = u.optLong("amount", 10_000L),
-                                    rawTokenAmount = amt,
-                                    scriptPublicKey = "aa20${spk}87",
-                                    targetScriptHash = spk,
-                                    p2shAddress = p2shAddr,
-                                    redeemScriptHex = rHex,
-                                    lineage = "kron",
-                                    blockTime = System.currentTimeMillis(),
-                                    isUnspent = false
-                                )
-                            )
-                            registerRedeemScript(txId, outIdx, spk, rHex)
+        coroutineScope {
+            kronTickers.map { tick ->
+                async {
+                    val tickerNotes = mutableListOf<DiscoveredNote>()
+                    try {
+                        val url = "https://idx.kron.technology/v1/kcc20/token/$tick/address/$walletAddress/utxos"
+                        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                            requestMethod = "GET"
+                            connectTimeout = 2500
+                            readTimeout = 2500
+                            setRequestProperty("Accept", "application/json")
                         }
-                    }
+                        try {
+                            if (conn.responseCode == 200) {
+                                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                val root = JSONObject(body)
+                                val array = root.optJSONArray("result") ?: root.optJSONArray("utxos") ?: JSONArray()
+                                for (i in 0 until array.length()) {
+                                    val u = array.optJSONObject(i) ?: continue
+                                    val rHex = sequenceOf(
+                                        "redeemScriptHex", "redeem_script_hex", "redeemScript", "redeem_script", "redeem"
+                                    ).mapNotNull { key -> u.optString(key, "").takeIf { it.isNotBlank() } }
+                                        .firstOrNull().orEmpty().lowercase()
+                                    if (rHex.length < 88) continue
+
+                                    // In KRON: owner is at bytes 1-32 (hex chars 2..66)
+                                    val owner = rHex.substring(2, 66)
+                                    if (!owner.equals(publicKeyHex, ignoreCase = true)) continue
+
+                                    // Amount is int64 LE after type byte
+                                    val amtHex = rHex.substring(72, 88)
+                                    val amt = rd8(amtHex)
+                                    val txId = u.optString("transactionId", u.optString("transaction_id", ""))
+                                    val outIdx = u.optInt("index", 0)
+                                    val covId = u.optString("covenantId", u.optString("covenant_id", "")).trim().lowercase().removePrefix("0x")
+                                    if (!covId.matches(Regex("[0-9a-f]{64}")) || txId.isBlank()) continue
+                                    val spk = CryptoUtils.blake2b256(hexToBytes(rHex)).joinToString("") { "%02x".format(it) }
+                                    val p2shAddr = CryptoUtils.encodeP2shAddress(hexToBytes(spk), prefix)
+
+                                    if (amt > 0L) {
+                                        tickerNotes.add(
+                                            DiscoveredNote(
+                                                txId = txId,
+                                                outputIndex = outIdx,
+                                                covenantId = covId,
+                                                sompiAmount = u.optLong("amount", 10_000L),
+                                                rawTokenAmount = amt,
+                                                scriptPublicKey = "aa20${spk}87",
+                                                targetScriptHash = spk,
+                                                p2shAddress = p2shAddr,
+                                                redeemScriptHex = rHex,
+                                                lineage = "kron",
+                                                blockTime = System.currentTimeMillis(),
+                                                isUnspent = false
+                                            )
+                                        )
+                                        registerRedeemScript(txId, outIdx, spk, rHex)
+                                    }
+                                }
+                            }
+                        } finally {
+                            conn.disconnect()
+                        }
+                    } catch (_: Exception) {}
+                    tickerNotes
                 }
-            } catch (_: Exception) {}
+            }.awaitAll().flatten()
         }
-        notes
     }
 
     private suspend fun fetchFullTransactions(address: String, rpcNodes: List<String>): List<JSONObject> {
@@ -1082,19 +1244,23 @@ object Kcc20NoteScanner {
                 val url = "$node/addresses/$address/full-transactions?limit=50"
                 val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    connectTimeout = 6000
-                    readTimeout = 8000
+                    connectTimeout = 5000
+                    readTimeout = 7000
                     setRequestProperty("Accept", "application/json")
                 }
-                if (conn.responseCode == 200) {
-                    val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    val array = JSONArray(body)
-                    val result = mutableListOf<JSONObject>()
-                    for (i in 0 until array.length()) {
-                        val item = array.optJSONObject(i) ?: continue
-                        result.add(item)
+                try {
+                    if (conn.responseCode == 200) {
+                        val body = conn.inputStream.bufferedReader().use { it.readText() }
+                        val array = JSONArray(body)
+                        val result = mutableListOf<JSONObject>()
+                        for (i in 0 until array.length()) {
+                            val item = array.optJSONObject(i) ?: continue
+                            result.add(item)
+                        }
+                        return result
                     }
-                    return result
+                } finally {
+                    conn.disconnect()
                 }
             } catch (_: Exception) {}
         }
@@ -1105,6 +1271,8 @@ object Kcc20NoteScanner {
         val cleanId = covenantId.trim().lowercase()
         val known = KNOWN_TOKENS[cleanId]
         if (known != null) return known
+        val cacheKey = "$cleanId:${if (isTestnet) "tn" else "mn"}"
+        metadataCache[cacheKey]?.let { return it }
 
         // 1. Query KasCov oracle / indexer for real on-chain token metadata
         try {
@@ -1115,33 +1283,37 @@ object Kcc20NoteScanner {
                 readTimeout = 2500
                 setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0")
             }
-            if (conn.responseCode == 200) {
-                val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val t = root.optJSONObject("token")
-                if (t != null) {
-                    val ticker = t.optString("claimed_ticker", t.optString("ticker", t.optString("symbol", "")))
-                    val name = t.optString("claimed_name", t.optString("name", ticker))
-                    val decimals = if (t.has("claimed_decimals") && !t.isNull("claimed_decimals")) {
-                        t.optInt("claimed_decimals")
-                    } else if (t.has("display_decimals") && !t.isNull("display_decimals")) {
-                        t.optInt("display_decimals")
-                    } else if (t.has("decimals") && !t.isNull("decimals")) {
-                        t.optInt("decimals")
-                    } else {
-                        if (ticker.equals("KB", true)) 3 else 0
-                    }
-                    val icon = t.optString("icon_url", t.optString("image_url", t.optString("imageUrl", t.optString("icon", "")))).ifBlank { null }
-                    if (ticker.isNotBlank()) {
-                        return TokenMetadata(
-                            covenantId = cleanId,
-                            ticker = ticker.uppercase(),
-                            name = name.ifBlank { ticker.uppercase() },
-                            decimals = decimals,
-                            imageUrl = icon,
-                            launchpad = t.optString("launchpad", "KasCov")
-                        )
+            try {
+                if (conn.responseCode == 200) {
+                    val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val t = root.optJSONObject("token")
+                    if (t != null) {
+                        val ticker = t.optString("claimed_ticker", t.optString("ticker", t.optString("symbol", "")))
+                        val name = t.optString("claimed_name", t.optString("name", ticker))
+                        val decimals = if (t.has("claimed_decimals") && !t.isNull("claimed_decimals")) {
+                            t.optInt("claimed_decimals")
+                        } else if (t.has("display_decimals") && !t.isNull("display_decimals")) {
+                            t.optInt("display_decimals")
+                        } else if (t.has("decimals") && !t.isNull("decimals")) {
+                            t.optInt("decimals")
+                        } else {
+                            if (ticker.equals("KB", true)) 3 else 0
+                        }
+                        val icon = t.optString("icon_url", t.optString("image_url", t.optString("imageUrl", t.optString("icon", "")))).ifBlank { null }
+                        if (ticker.isNotBlank()) {
+                            return TokenMetadata(
+                                covenantId = cleanId,
+                                ticker = ticker.uppercase(),
+                                name = name.ifBlank { ticker.uppercase() },
+                                decimals = decimals,
+                                imageUrl = icon,
+                                launchpad = t.optString("launchpad", "KasCov")
+                            ).also { metadataCache[cacheKey] = it }
+                        }
                     }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (_: Exception) {}
 
@@ -1153,20 +1325,24 @@ object Kcc20NoteScanner {
                 connectTimeout = 2500
                 readTimeout = 2500
             }
-            if (conn.responseCode == 200) {
-                val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val meta = obj.optJSONObject("meta") ?: obj
-                val ticker = meta.optString("ticker", meta.optString("symbol", ""))
-                if (ticker.isNotBlank()) {
-                    return TokenMetadata(
-                        covenantId = cleanId,
-                        ticker = ticker.uppercase(),
-                        name = meta.optString("name", ticker.uppercase()),
-                        decimals = meta.optInt("decimals", 0),
-                        imageUrl = meta.optString("imageUrl", "").ifBlank { meta.optString("icon", "") }.takeIf { it.isNotBlank() },
-                        launchpad = "KasSeal"
-                    )
+            try {
+                if (conn.responseCode == 200) {
+                    val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val meta = obj.optJSONObject("meta") ?: obj
+                    val ticker = meta.optString("ticker", meta.optString("symbol", ""))
+                    if (ticker.isNotBlank()) {
+                        return TokenMetadata(
+                            covenantId = cleanId,
+                            ticker = ticker.uppercase(),
+                            name = meta.optString("name", ticker.uppercase()),
+                            decimals = meta.optInt("decimals", 0),
+                            imageUrl = meta.optString("imageUrl", "").ifBlank { meta.optString("icon", "") }.takeIf { it.isNotBlank() },
+                            launchpad = "KasSeal"
+                        ).also { metadataCache[cacheKey] = it }
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (_: Exception) {}
 
@@ -1178,19 +1354,23 @@ object Kcc20NoteScanner {
                 connectTimeout = 2500
                 readTimeout = 2500
             }
-            if (conn.responseCode == 200) {
-                val meta = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                val ticker = meta.optString("ticker", meta.optString("symbol", ""))
-                if (ticker.isNotBlank()) {
-                    return TokenMetadata(
-                        covenantId = cleanId,
-                        ticker = ticker.uppercase(),
-                        name = meta.optString("name", ticker.uppercase()),
-                        decimals = meta.optInt("decimals", 3),
-                        imageUrl = meta.optString("image", "").ifBlank { meta.optString("imageUrl", "") }.takeIf { it.isNotBlank() },
-                        launchpad = "KaspaRocket"
-                    )
+            try {
+                if (conn.responseCode == 200) {
+                    val meta = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                    val ticker = meta.optString("ticker", meta.optString("symbol", ""))
+                    if (ticker.isNotBlank()) {
+                        return TokenMetadata(
+                            covenantId = cleanId,
+                            ticker = ticker.uppercase(),
+                            name = meta.optString("name", ticker.uppercase()),
+                            decimals = meta.optInt("decimals", 3),
+                            imageUrl = meta.optString("image", "").ifBlank { meta.optString("imageUrl", "") }.takeIf { it.isNotBlank() },
+                            launchpad = "KaspaRocket"
+                        ).also { metadataCache[cacheKey] = it }
+                    }
                 }
+            } finally {
+                conn.disconnect()
             }
         } catch (_: Exception) {}
 
@@ -1200,7 +1380,7 @@ object Kcc20NoteScanner {
             name = "KCC-20 ${cleanId.take(6).uppercase()}",
             decimals = 0,
             launchpad = "Kaspa Covenant"
-        )
+        ).also { metadataCache[cacheKey] = it }
     }
 
     /**
@@ -1404,9 +1584,9 @@ object Kcc20NoteScanner {
         val isTestnet = cleanAddr.startsWith("kaspatest:") || network.contains("testnet", ignoreCase = true)
         val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
         val rpcNodes = if (isTestnet) {
-            listOf("https://api-tn10.kaspa.org", "https://api-tn10.kaspanet.io")
+            listOf("https://api-tn10.kaspa.org")
         } else {
-            listOf("https://api.kaspa.org", "https://api.kaspanet.io")
+            listOf("https://api.kaspa.org")
         }
 
         // 2. Fetch the transaction that created this UTXO and reconstruct from contract templates
@@ -1425,10 +1605,14 @@ object Kcc20NoteScanner {
                             readTimeout = 5000
                             setRequestProperty("Accept", "application/json")
                         }
-                        if (conn.responseCode == 200) {
-                            val body = conn.inputStream.bufferedReader().use { it.readText() }
-                            txObj = JSONObject(body)
-                            break
+                        try {
+                            if (conn.responseCode == 200) {
+                                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                                txObj = JSONObject(body)
+                                break
+                            }
+                        } finally {
+                            conn.disconnect()
                         }
                     }
                     if (txObj != null) {
@@ -1495,23 +1679,27 @@ object Kcc20NoteScanner {
                         connectTimeout = 5000
                         readTimeout = 5000
                     }
-                    if (conn.responseCode == 200) {
-                        val body = conn.inputStream.bufferedReader().use { it.readText() }
-                        val array = try { JSONArray(body) } catch (_: Exception) { JSONObject(body).optJSONArray("cells") ?: JSONArray() }
-                        for (k in 0 until array.length()) {
-                            val cell = array.optJSONObject(k) ?: continue
-                            val rHex = sequenceOf(
-                                "redeemScriptHex", "redeem_script_hex", "redeemScript", "redeem_script", "redeem"
-                            ).mapNotNull { key -> cell.optString(key, "").takeIf { it.isNotBlank() } }
-                                .firstOrNull().orEmpty().lowercase()
-                            if (rHex.isNotBlank()) {
-                                val h = CryptoUtils.blake2b256(hexToBytes(rHex)).joinToString("") { "%02x".format(it) }
-                                if (h.equals(cleanHash, ignoreCase = true)) {
-                                    registerRedeemScript(txId, outputIndex, cleanHash, rHex)
-                                    return@withContext rHex
+                    try {
+                        if (conn.responseCode == 200) {
+                            val body = conn.inputStream.bufferedReader().use { it.readText() }
+                            val array = try { JSONArray(body) } catch (_: Exception) { JSONObject(body).optJSONArray("cells") ?: JSONArray() }
+                            for (k in 0 until array.length()) {
+                                val cell = array.optJSONObject(k) ?: continue
+                                val rHex = sequenceOf(
+                                    "redeemScriptHex", "redeem_script_hex", "redeemScript", "redeem_script", "redeem"
+                                ).mapNotNull { key -> cell.optString(key, "").takeIf { it.isNotBlank() } }
+                                    .firstOrNull().orEmpty().lowercase()
+                                if (rHex.isNotBlank()) {
+                                    val h = CryptoUtils.blake2b256(hexToBytes(rHex)).joinToString("") { "%02x".format(it) }
+                                    if (h.equals(cleanHash, ignoreCase = true)) {
+                                        registerRedeemScript(txId, outputIndex, cleanHash, rHex)
+                                        return@withContext rHex
+                                    }
                                 }
                             }
                         }
+                    } finally {
+                        conn.disconnect()
                     }
                 } catch (_: Exception) {}
             }

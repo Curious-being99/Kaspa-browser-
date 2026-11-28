@@ -60,6 +60,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallReceived
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
@@ -359,13 +360,14 @@ fun KaspaTestnetWalletScreen(
                 selectedSendKcc20Token = null
                 kcc20RecipientInput = ""
                 kcc20AmountInput = ""
-                viewModel.refreshTestnetWallet()
-                viewModel.refreshKcc20Tokens()
             } else if (kcc20TransferState.error != null) {
-                lastResultIsSuccess = false
-                lastResultError = kcc20TransferState.error ?: "KCC-20 transfer failed"
                 showConfirmKcc20SendDialog = false
-                showResultOverlay = true
+                // Only show the full-screen result overlay if the modal isn't already open showing the inline error
+                if (selectedSendKcc20Token == null) {
+                    lastResultIsSuccess = false
+                    lastResultError = kcc20TransferState.error ?: "KCC-20 transfer failed"
+                    showResultOverlay = true
+                }
             }
         }
     }
@@ -418,7 +420,10 @@ fun KaspaTestnetWalletScreen(
         } else if (showFullWalletSetup) {
             showFullWalletSetup = false
         } else if (selectedSendKcc20Token != null) {
-            selectedSendKcc20Token = null
+            if (!kcc20TransferState.isSending) {
+                selectedSendKcc20Token = null
+                viewModel.clearKcc20TransferState()
+            }
         } else if (showSendScreen) {
             showSendScreen = false
         } else if (showReceiveScreen) {
@@ -444,8 +449,10 @@ fun KaspaTestnetWalletScreen(
         if (activeAccount != null) {
             viewModel.refreshKcc20Tokens()
             while (true) {
-                kotlinx.coroutines.delay(6_000L)
-                viewModel.refreshKcc20Tokens()
+                kotlinx.coroutines.delay(15_000L)
+                if (!kcc20TransferState.isSending && selectedSendKcc20Token == null && !showConfirmKcc20SendDialog) {
+                    viewModel.refreshKcc20Tokens()
+                }
             }
         }
     }
@@ -999,6 +1006,33 @@ fun KaspaTestnetWalletScreen(
                                 Text(usdFormatted, color = TextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(priceChangeLabel, color = priceChangeColor, fontSize = 9.5.sp, textAlign = TextAlign.End)
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            IconButton(
+                                onClick = {
+                                    if (isLegacyWalletFlagged) {
+                                        scope.launch {
+                                            snackbarHostState.showSnackbar(
+                                                activeAccountLegacyWarning ?: "Signing is disabled on legacy insecure wallets."
+                                            )
+                                        }
+                                    } else {
+                                        viewModel.clearKcc20TransferState()
+                                        kcc20RecipientInput = ""
+                                        kcc20AmountInput = ""
+                                        selectedSendKcc20Token = token
+                                    }
+                                },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("wallet_kcc20_card_send_${token.contractId.take(8)}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send ${token.ticker.ifBlank { "KCC-20" }}",
+                                    tint = KaspaTea,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }

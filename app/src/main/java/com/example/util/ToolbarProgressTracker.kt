@@ -359,6 +359,8 @@ fun ChromeStyleLoadingProgressBar(
     )
 
     if (progressState.phase != ToolbarProgressPhase.IDLE || animatedAlpha > 0.005f) {
+        val barStartColor = KaspaTea
+        val barEndColor = ElectricCyan
         Canvas(
             modifier = modifier
                 .fillMaxWidth()
@@ -370,7 +372,7 @@ fun ChromeStyleLoadingProgressBar(
             if (fillWidth > 0f) {
                 drawRect(
                     brush = Brush.horizontalGradient(
-                        colors = listOf(KaspaTea, ElectricCyan),
+                        colors = listOf(barStartColor, barEndColor),
                         startX = 0f,
                         endX = fillWidth.coerceAtLeast(1f)
                     ),

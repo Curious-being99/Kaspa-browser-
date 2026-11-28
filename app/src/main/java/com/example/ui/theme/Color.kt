@@ -20,5 +20,3 @@ val RedTamper = Color(0xFFE05252)
 val TextPrimary = Color(0xFFF1F3F5)
 val TextSecondary = Color(0xFFA0A6B2)
 val TextMuted = Color(0xFF6E7582)
-
-

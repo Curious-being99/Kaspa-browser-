@@ -406,6 +406,7 @@ private fun CompactKaspaSparkline(
     val gradientBottom = Color.Transparent
 
     var activeScrubX by remember { mutableStateOf<Float?>(null) }
+    val scrubberColor = ElectricCyan
 
     Canvas(
         modifier = modifier
@@ -520,7 +521,7 @@ private fun CompactKaspaSparkline(
         activeScrubX?.let { scrubX ->
             val clampedX = scrubX.coerceIn(0f, width)
             drawLine(
-                color = ElectricCyan,
+                color = scrubberColor,
                 start = Offset(clampedX, 0f),
                 end = Offset(clampedX, height),
                 strokeWidth = 1.dp.toPx(),

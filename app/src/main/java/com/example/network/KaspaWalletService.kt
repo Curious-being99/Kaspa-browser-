@@ -70,9 +70,9 @@ class KaspaWalletService(
             address.startsWith("kaspatest:", ignoreCase = true)
         )
         return when {
-            isTestnet11 -> listOf(API_TESTNET_11, "https://api-tn11.kaspanet.io")
-            isTestnet -> listOf(API_TESTNET, "https://api-tn10.kaspanet.io")
-            else -> listOf(API_MAINNET, "https://api.kaspanet.io")
+            isTestnet11 -> listOf(API_TESTNET_11)
+            isTestnet -> listOf(API_TESTNET)
+            else -> listOf(API_MAINNET)
         }
     }
 
@@ -483,47 +483,50 @@ class KaspaWalletService(
      * Fetches live UTXOs for a Kaspa address from REST API
      */
     suspend fun fetchLiveUtxos(address: String, networkName: String = if (address.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet"): List<KaspaTransactionEngine.KaspaUtxo> = withContext(Dispatchers.IO) {
-        val utxos = mutableListOf<KaspaTransactionEngine.KaspaUtxo>()
         val targetAddress = formatAddressForNetwork(address, networkName)
-        val apiBase = getApiBase(targetAddress, networkName)
-        val url = "$apiBase/addresses/$targetAddress/utxos"
-        try {
-            val req = Request.Builder().url(url).get().build()
-            fastRestClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val bodyStr = resp.body?.string()
-                    if (!bodyStr.isNullOrBlank()) {
-                        val array = JSONArray(bodyStr)
-                        for (i in 0 until array.length()) {
-                            val obj = array.optJSONObject(i) ?: continue
-                            val outpointObj = obj.optJSONObject("outpoint") ?: continue
-                            val utxoEntryObj = obj.optJSONObject("utxoEntry") ?: obj.optJSONObject("utxo_entry") ?: continue
+        val candidates = getCandidateEndpoints(targetAddress, networkName)
+        for (apiBase in candidates) {
+            val url = "$apiBase/addresses/$targetAddress/utxos"
+            try {
+                val req = Request.Builder().url(url).get().build()
+                fastRestClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bodyStr = resp.body?.string()
+                        if (!bodyStr.isNullOrBlank()) {
+                            val utxos = mutableListOf<KaspaTransactionEngine.KaspaUtxo>()
+                            val array = JSONArray(bodyStr)
+                            for (i in 0 until array.length()) {
+                                val obj = array.optJSONObject(i) ?: continue
+                                val outpointObj = obj.optJSONObject("outpoint") ?: continue
+                                val utxoEntryObj = obj.optJSONObject("utxoEntry") ?: obj.optJSONObject("utxo_entry") ?: continue
 
-                            val outpoint = KaspaTransactionEngine.KaspaOutpoint.fromJson(outpointObj)
-                            var utxoEntry = KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxoEntryObj)
-                            if (utxoEntry.covenantId.isNullOrBlank()) {
-                                val topCov = obj.optString("covenantId", obj.optString("covenant_id", ""))
-                                    .ifBlank {
-                                        obj.optJSONObject("covenant")?.let { cov ->
-                                            cov.optString("covenantId", cov.optString("covenant_id", ""))
-                                        } ?: ""
+                                val outpoint = KaspaTransactionEngine.KaspaOutpoint.fromJson(outpointObj)
+                                var utxoEntry = KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxoEntryObj)
+                                if (utxoEntry.covenantId.isNullOrBlank()) {
+                                    val topCov = obj.optString("covenantId", obj.optString("covenant_id", ""))
+                                        .ifBlank {
+                                            obj.optJSONObject("covenant")?.let { cov ->
+                                                cov.optString("covenantId", cov.optString("covenant_id", ""))
+                                            } ?: ""
+                                        }
+                                        .trim()
+                                        .lowercase()
+                                        .removePrefix("0x")
+                                    if (topCov.matches(Regex("[0-9a-f]{64}"))) {
+                                        utxoEntry = utxoEntry.copy(covenantId = topCov)
                                     }
-                                    .trim()
-                                    .lowercase()
-                                    .removePrefix("0x")
-                                if (topCov.matches(Regex("[0-9a-f]{64}"))) {
-                                    utxoEntry = utxoEntry.copy(covenantId = topCov)
                                 }
+                                utxos.add(KaspaTransactionEngine.KaspaUtxo(outpoint, utxoEntry))
                             }
-                            utxos.add(KaspaTransactionEngine.KaspaUtxo(outpoint, utxoEntry))
+                            return@withContext utxos
                         }
                     }
                 }
+            } catch (e: Exception) {
+                android.util.Log.w("KaspaWalletService", "Failed to fetch live UTXOs from $url: ${e.message}")
             }
-        } catch (e: Exception) {
-            android.util.Log.w("KaspaWalletService", "Failed to fetch live UTXOs from $url: ${e.message}")
         }
-        utxos
+        emptyList()
     }
 
     /**

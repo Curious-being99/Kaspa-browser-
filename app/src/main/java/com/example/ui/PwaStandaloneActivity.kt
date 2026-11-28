@@ -89,10 +89,19 @@ class PwaStandaloneActivity : FragmentActivity() {
             val stack = Log.getStackTraceString(throwable).lowercase()
             val isNonFatal = thread.name.contains("Render", ignoreCase = true) ||
                     thread.name.contains("Chromium", ignoreCase = true) ||
+                    thread.name.contains("Chrome", ignoreCase = true) ||
+                    msg.contains("rendernode") ||
+                    msg.contains("render_node") ||
+                    msg.contains("variations") ||
+                    msg.contains("mesa") ||
+                    msg.contains("gallium") ||
+                    msg.contains("gles") ||
+                    msg.contains("egl") ||
                     msg.contains("supervised") ||
                     stack.contains("android.webkit") ||
                     stack.contains("org.chromium") ||
-                    stack.contains("superviseduser")
+                    stack.contains("superviseduser") ||
+                    stack.contains("rendernode")
             if (isNonFatal) {
                 Log.w(TAG, "Suppressed non-fatal renderer crash in PWA: ${throwable.message}")
                 return@setDefaultUncaughtExceptionHandler

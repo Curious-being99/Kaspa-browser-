@@ -252,7 +252,8 @@ class DecentralViewModel(
         val contractId: String = "",
         val ticker: String = "",
         val amountDisplay: String = "",
-        val recipientAddress: String = ""
+        val recipientAddress: String = "",
+        val statusMessage: String = ""
     )
 
     sealed class DappPromptState {
@@ -1585,7 +1586,8 @@ class DecentralViewModel(
             contractId = token.contractId,
             ticker = ticker,
             amountDisplay = amountInput.trim(),
-            recipientAddress = cleanRecipient
+            recipientAddress = cleanRecipient,
+            statusMessage = "Validating transfer parameters…"
         )
 
         viewModelScope.launch {
@@ -1594,7 +1596,13 @@ class DecentralViewModel(
                 decimals = token.decimals,
                 ticker = ticker,
                 recipientAddress = cleanRecipient,
-                amountDisplay = parsedAmount
+                amountDisplay = parsedAmount,
+                onProgress = { stage ->
+                    val current = _kcc20TransferState.value
+                    if (current.isSending && current.contractId.equals(token.contractId, ignoreCase = true)) {
+                        _kcc20TransferState.value = current.copy(statusMessage = stage)
+                    }
+                }
             )
             result.fold(
                 onSuccess = { txId ->
@@ -1623,7 +1631,14 @@ class DecentralViewModel(
                     )
                     _kcc20Transactions.value = (listOf(newHistory) + _kcc20Transactions.value.filter { it.txId != txId })
                         .sortedByDescending { it.timestamp }
-                    addTrackedKcc20Contract(token.contractId)
+                    val cleanCid = token.contractId.trim().lowercase().removePrefix("0x")
+                    if (cleanCid.matches(Regex("[0-9a-f]{64}")) &&
+                        !_kcc20ContractIds.value.any { it.equals(cleanCid, ignoreCase = true) }
+                    ) {
+                        val updated = (_kcc20ContractIds.value + cleanCid).distinct()
+                        _kcc20ContractIds.value = updated
+                        persistTrackedContractIds(updated)
+                    }
                     _kcc20TransferState.value = Kcc20TransferUiState(
                         isSending = false,
                         txId = txId,
@@ -1631,7 +1646,8 @@ class DecentralViewModel(
                         contractId = token.contractId,
                         ticker = ticker,
                         amountDisplay = parsedAmount.stripTrailingZeros().toPlainString(),
-                        recipientAddress = cleanRecipient
+                        recipientAddress = cleanRecipient,
+                        statusMessage = "Accepted on Kaspa BlockDAG"
                     )
                 },
                 onFailure = { err ->
@@ -1642,7 +1658,8 @@ class DecentralViewModel(
                         contractId = token.contractId,
                         ticker = ticker,
                         amountDisplay = amountInput.trim(),
-                        recipientAddress = cleanRecipient
+                        recipientAddress = cleanRecipient,
+                        statusMessage = ""
                     )
                 }
             )
@@ -2919,7 +2936,9 @@ class DecentralViewModel(
 
     fun refreshKcc20Tokens() {
         viewModelScope.launch {
+            if (_kcc20TransferState.value.isSending) return@launch
             kcc20RefreshMutex.withLock {
+                if (_kcc20TransferState.value.isSending) return@withLock
                 val account = activeAccount.value ?: return@withLock
                 val network = _selectedNetwork.value
                 // Guide §1 / §6.6: KCC-20 is only active on Kaspa Mainnet and Kaspa Testnet 10.
@@ -2931,6 +2950,7 @@ class DecentralViewModel(
                 val isMainnet = network.contains("Mainnet", ignoreCase = true)
                 val kascovNetwork = if (isMainnet) "mainnet" else "testnet-10"
 
+                _isLoadingKcc20.value = true
                 try {
                     // 1. Fetch authentic KAS live oracle price stream from https://kascov.io/data/price.json
                     val liveKasUsd = kcc20Service.fetchKasUsdPriceFromOracle().getOrNull()
@@ -3020,6 +3040,7 @@ class DecentralViewModel(
                 } catch (_: Exception) {
                     // Preserve the last successful live indexer result on transient failures.
                 } finally {
+                    _isLoadingKcc20.value = false
                 }
             }
         }
@@ -3202,7 +3223,8 @@ class DecentralViewModel(
         decimals: Int,
         ticker: String,
         recipientAddress: String,
-        amountDisplay: BigDecimal
+        amountDisplay: BigDecimal,
+        onProgress: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val account = activeAccount.value
             ?: return@withContext Result.failure(IllegalStateException("No active wallet account found"))
@@ -3265,11 +3287,18 @@ class DecentralViewModel(
             }
 
             // 4. Fetch & cryptographically verify live cells for cleanContractId (§2.3 checks 1–6)
-            val pieces = kcc20Service.fetchLiveTokenCells(
-                contractId = cleanContractId,
-                publicKeyHex = keyPair.publicKeyHex,
-                walletAddress = keyPair.kaspaAddress
-            ).getOrElse { err ->
+            onProgress("Verifying L1 token cells…")
+            val cellFetchResult = kotlinx.coroutines.withTimeoutOrNull(35_000L) {
+                kcc20Service.fetchLiveTokenCells(
+                    contractId = cleanContractId,
+                    publicKeyHex = keyPair.publicKeyHex,
+                    walletAddress = keyPair.kaspaAddress,
+                    requiredAmountBaseUnits = baseUnits
+                )
+            } ?: return@withContext Result.failure(
+                IllegalStateException("Timed out verifying $ticker L1 covenant cells. Please retry.")
+            )
+            val pieces = cellFetchResult.getOrElse { err ->
                 return@withContext Result.failure(err)
             }
 
@@ -3280,6 +3309,7 @@ class DecentralViewModel(
             }
 
             // 5. Select minimum verified token cells
+            onProgress("Planning KCC-20 cell transfer…")
             val selectedPieces = try {
                 KbKcc20StandardAssembler.selectMinimalSpendPieces(
                     pieces = pieces,
@@ -3302,11 +3332,11 @@ class DecentralViewModel(
                 return@withContext Result.failure(e)
             }
 
-            // 7. Build cell inputs & UTXO entries (Version 1: sigOpCount = 0, measured computeBudget, covenantId set)
+            // 7. Build cell inputs & UTXO entries (Version 1: sigOpCount = 0, safe computeBudget headroom, covenantId set)
             val inputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionInput>()
             val utxoEntries = mutableListOf<KaspaTransactionEngine.KaspaUtxoEntry>()
-            val leaderInitialBudget = maxOf(24, 16 + plan.nextStates.size * 4)
-            val delegatorInitialBudget = 18
+            val leaderInitialBudget = maxOf(64, 32 + plan.nextStates.size * 12 + selectedPieces.size * 6)
+            val delegatorInitialBudget = 32
 
             for ((i, piece) in selectedPieces.withIndex()) {
                 inputs.add(
@@ -3354,20 +3384,28 @@ class DecentralViewModel(
             }
 
             // 8. Select plain unbound P2PK KAS UTXOs (never accidentally spend a covenant-bound UTXO for fees)
+            onProgress("Checking UTXOs & v1 fee rules…")
             val walletP2pkScript = "20" + keyPair.publicKeyHex.lowercase() + "ac"
-            val networkFees = walletService.fetchNetworkFeeEstimate(isTestnet = !isMainnet)
-            val feeRateSompiPerGram = maxOf(
-                networkFees.normalFeerate,
-                KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
+            val feeAndUtxos = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
+                val networkFees = walletService.fetchNetworkFeeEstimate(isTestnet = !isMainnet)
+                val feeRate = maxOf(
+                    networkFees.normalFeerate,
+                    KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
+                )
+                val liveKas = walletService.fetchLiveUtxos(keyPair.kaspaAddress, currentNet)
+                    .filter { u ->
+                        u.utxoEntry.amount > 0L &&
+                            u.utxoEntry.covenantId.isNullOrBlank() &&
+                            u.utxoEntry.scriptPublicKey.version == 0 &&
+                            u.utxoEntry.scriptPublicKey.script.replace(" ", "").equals(walletP2pkScript, ignoreCase = true)
+                    }
+                    .sortedByDescending { it.utxoEntry.amount }
+                feeRate to liveKas
+            } ?: return@withContext Result.failure(
+                IllegalStateException("Timed out fetching KAS UTXOs & v1 fee rules. Please retry.")
             )
-            val liveKasUtxos = walletService.fetchLiveUtxos(keyPair.kaspaAddress, currentNet)
-                .filter { u ->
-                    u.utxoEntry.amount > 0L &&
-                        u.utxoEntry.covenantId.isNullOrBlank() &&
-                        u.utxoEntry.scriptPublicKey.version == 0 &&
-                        u.utxoEntry.scriptPublicKey.script.replace(" ", "").equals(walletP2pkScript, ignoreCase = true)
-                }
-                .sortedByDescending { it.utxoEntry.amount }
+            val feeRateSompiPerGram = feeAndUtxos.first
+            val liveKasUtxos = feeAndUtxos.second
 
             val tokenInputSompis = utxoEntries.take(selectedPieces.size).sumOf { it.amount }
             val minimumChangeSompis = KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS
@@ -3418,6 +3456,7 @@ class DecentralViewModel(
             }
 
             // 9. Fee-convergence & Schnorr signing loop (v1 SIGHASH_ALL)
+            onProgress("Signing v1 Schnorr covenant tx…")
             var feeConverged = false
             var currentTx = buildCandidateTx(inputs.map { it.copy() }, outputs.toList())
             var finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
@@ -3499,17 +3538,32 @@ class DecentralViewModel(
             }
 
             // 10. Submit with Guide §4.5 computeBudget walk-up without re-signing
-            val (txToSubmit, receipt) = walletService.submitDappTransactionWithBudgetWalk(
-                tx = currentTx,
-                utxoEntries = utxoEntries,
-                actualFeePaidSompi = actualFeePaid,
-                senderAddress = keyPair.kaspaAddress,
-                networkName = _selectedNetwork.value
+            onProgress("Broadcasting to Kaspa BlockDAG…")
+            val (txToSubmit, receipt) = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                walletService.submitDappTransactionWithBudgetWalk(
+                    tx = currentTx,
+                    utxoEntries = utxoEntries,
+                    actualFeePaidSompi = actualFeePaid,
+                    senderAddress = keyPair.kaspaAddress,
+                    networkName = _selectedNetwork.value
+                )
+            } ?: return@withContext Result.failure(
+                IllegalStateException("Timed out broadcasting KCC-20 transaction to Kaspa BlockDAG.")
             )
 
             val txId = KaspaTransactionEngine.calcTransactionId(txToSubmit)
             if (receipt.accepted) {
                 val confirmedId = receipt.transactionId.ifBlank { txId }
+                runCatching {
+                    val payloadObj = KaspaTransactionEngine.buildSubmitPayload(txToSubmit, allowOrphan = false)
+                    payloadObj.put("txId", confirmedId)
+                    com.example.network.kaspa.Kcc20NoteScanner.registerPendingSwapTransaction(
+                        txJsonString = payloadObj.toString(),
+                        walletAddress = keyPair.kaspaAddress,
+                        walletPublicKeyHex = keyPair.publicKeyHex,
+                        network = if (isMainnet) "mainnet" else "testnet-10"
+                    )
+                }
                 triggerPostSwapRefresh()
                 Result.success(confirmedId)
             } else {

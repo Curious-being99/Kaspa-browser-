@@ -54,5 +54,3 @@ fun MyApplicationTheme(
         content = content
     )
 }
-
-

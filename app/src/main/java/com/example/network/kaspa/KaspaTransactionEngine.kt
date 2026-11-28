@@ -45,6 +45,11 @@ object KaspaTransactionEngine {
             put("outputIndex", index)
         }
 
+        fun toRestSubmitJson(): JSONObject = JSONObject().apply {
+            put("transactionId", transactionId)
+            put("index", index)
+        }
+
         companion object {
             fun fromJson(json: JSONObject): KaspaOutpoint {
                 val txId = json.optString("transactionId", json.optString("transaction_id", ""))
@@ -62,6 +67,11 @@ object KaspaTransactionEngine {
             put("version", version)
             put("scriptPublicKey", script)
             put("script", script)
+        }
+
+        fun toRestSubmitJson(): JSONObject = JSONObject().apply {
+            put("version", version)
+            put("scriptPublicKey", script)
         }
 
         companion object {
@@ -170,6 +180,16 @@ object KaspaTransactionEngine {
                 put("compute_budget", computeBudget)
             }
         }
+
+        fun toRestSubmitJson(txVersion: Int = 0): JSONObject = JSONObject().apply {
+            put("previousOutpoint", previousOutpoint.toRestSubmitJson())
+            put("signatureScript", signatureScript)
+            put("sequence", sequence)
+            put("sigOpCount", if (txVersion >= 1) 0 else sigOpCount)
+            if (txVersion >= 1 || computeBudget > 0) {
+                put("computeBudget", computeBudget)
+            }
+        }
     }
 
     data class KaspaCovenantBinding(
@@ -181,6 +201,11 @@ object KaspaTransactionEngine {
             put("authorizing_input", authorizingInput)
             put("covenantId", covenantId)
             put("covenant_id", covenantId)
+        }
+
+        fun toRestSubmitJson(): JSONObject = JSONObject().apply {
+            put("authorizingInput", authorizingInput)
+            put("covenantId", covenantId.lowercase())
         }
     }
 
@@ -196,6 +221,14 @@ object KaspaTransactionEngine {
             put("script_public_key", scriptPublicKey.toJson())
             if (covenant != null) {
                 put("covenant", covenant.toJson())
+            }
+        }
+
+        fun toRestSubmitJson(): JSONObject = JSONObject().apply {
+            put("amount", amount)
+            put("scriptPublicKey", scriptPublicKey.toRestSubmitJson())
+            if (covenant != null) {
+                put("covenant", covenant.toRestSubmitJson())
             }
         }
     }
@@ -297,6 +330,22 @@ object KaspaTransactionEngine {
             put("gas", gas)
             put("payload", payload)
             put("mass", if (mass > 0L) mass else calculateMass())
+        }
+
+        fun toRestSubmitJson(): JSONObject = JSONObject().apply {
+            put("version", version)
+            val inputsArr = JSONArray()
+            inputs.forEach { inputsArr.put(it.toRestSubmitJson(version)) }
+            put("inputs", inputsArr)
+
+            val outputsArr = JSONArray()
+            outputs.forEach { outputsArr.put(it.toRestSubmitJson()) }
+            put("outputs", outputsArr)
+
+            put("lockTime", lockTime)
+            put("subnetworkId", subnetworkId)
+            put("gas", gas)
+            put("payload", payload)
         }
     }
 
@@ -1505,14 +1554,14 @@ object KaspaTransactionEngine {
      */
     fun buildSubmitPayload(tx: KaspaTransaction, allowOrphan: Boolean = false): JSONObject {
         return JSONObject().apply {
-            put("transaction", tx.toJson())
+            put("transaction", tx.toRestSubmitJson())
             put("allowOrphan", allowOrphan)
         }
     }
 
     fun buildRpcJsonPayload(tx: KaspaTransaction, id: Long = 1L, allowOrphan: Boolean = false): JSONObject {
         val params = JSONObject().apply {
-            put("transaction", tx.toJson())
+            put("transaction", tx.toRestSubmitJson())
             put("allowOrphan", allowOrphan)
         }
         return JSONObject().apply {

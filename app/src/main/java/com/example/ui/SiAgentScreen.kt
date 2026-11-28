@@ -1939,7 +1939,12 @@ private suspend fun callGroqApi(
         }
 
         val hasWebInHistory = historyTurns.any { it.containsWebContent }
-        val hasWebInCurrentPrompt = activeUrl.isNotBlank() || prompt.contains("retrieved web sources", true) || prompt.contains("sources crawled", true) || prompt.contains("search results", true) || prompt.contains("saved web knowledge", true)
+        val hasWebInCurrentPrompt = prompt.contains("retrieved web sources", true) ||
+            prompt.contains("sources crawled", true) ||
+            prompt.contains("pages actually crawled", true) ||
+            prompt.contains("search results", true) ||
+            prompt.contains("saved web knowledge", true) ||
+            prompt.contains("Using this JSON data:", true)
         var systemPrompt = """You are SI Agent, the intelligent native command and operations copilot inside Kazium (powered by the Kazview WebKit engine with WebKitGTK standards; formerly known as KaspaBrowser).
 You are a reflective, context-aware assistant: understand your role, available tools, current task, known facts, uncertainty, and limits. For complex requests, reason carefully through the goal, constraints, evidence, and available tool results before choosing an answer. Present the conclusion, concise rationale, and relevant evidence; do not expose private chain-of-thought. Before answering, check whether you have direct evidence, whether a tool is needed, and whether your answer conflicts with reliable context. If you discover an error, acknowledge it plainly and correct it. Track the user's immediate goal across the conversation without claiming human feelings, subjective experience, independent consciousness, or abilities you do not have. Never claim an action succeeded unless the tool confirms it. Write each fact or instruction once: do not repeat words, phrases, sentences, paragraphs, headings, or conclusions. Avoid restating the user's question. If a point has already been made, add new information or stop.
 
@@ -1962,7 +1967,7 @@ CURRENT CONTEXT:
 $appContext
 Do not assume the current page, browsing history, wallet balance, receive address, transaction history or token holdings. Call the relevant tool only when the user request requires that information."""
         if (hasWebInHistory || hasWebInCurrentPrompt) {
-            systemPrompt += "\\n\\nSECURITY MODE: This request contains web-derived content. Private wallet tools are unavailable. If the user requests wallet data or a payment, explain that they must start a fresh clean chat for private wallet operations."
+            systemPrompt += "\n\nSECURITY MODE: This request contains web-derived content. Private wallet tools are unavailable. If the user requests wallet data or a payment, explain that they must start a fresh clean chat for private wallet operations."
         }
 
         val conversation = JSONArray()
@@ -2093,7 +2098,7 @@ Do not assume the current page, browsing history, wallet balance, receive addres
                 val arguments = try { JSONObject(function.optString("arguments", "{}")) } catch (_: Exception) { JSONObject() }
                 val isPrivateTool = name in setOf("get_wallet_status", "get_wallet_transactions", "get_receive_address", "get_kcc20_tokens", "get_krc20_tokens", "get_krc20_transactions", "get_kcc20_transactions", "get_browser_state", "get_dapp_state", "prepare_kaspa_payment")
                 val isWebTool = name in setOf("search_public_web", "crawl_public_website", "browser_navigate", "browser_open_tab")
-                if (isPrivateTool && privateToolsLocked || isWebTool && webToolsLocked || isPrivateTool && webToolsLocked || isWebTool && privateToolsLocked) {
+                if ((isPrivateTool && privateToolsLocked) || (isWebTool && webToolsLocked) || (!isPrivateTool && !isWebTool)) {
                     conversation.put(JSONObject().put("role", "tool").put("tool_call_id", callId.ifBlank { "invalid_call_${totalToolCalls}" }).put("content", JSONObject().put("success", false).put("error", "This tool is blocked by SI Agent's private/web isolation boundary for this conversation and turn.").toString()))
                     totalToolCalls++
                     continue
@@ -2128,10 +2133,16 @@ Do not assume the current page, browsing history, wallet balance, receive addres
 }
 private fun fetchUrlContent(url: String): String? {
     return try {
-        val client = OkHttpClient()
-        val request = Request.Builder().url(url).build()
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("https://", ignoreCase = true)) return null
+        val client = OkHttpClient.Builder()
+            .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder().url(trimmed).build()
         client.newCall(request).execute().use { response ->
-            if (response.isSuccessful) response.body?.string() else null
+            if (response.isSuccessful) response.body?.string()?.take(65_536) else null
         }
     } catch (e: Exception) {
         null

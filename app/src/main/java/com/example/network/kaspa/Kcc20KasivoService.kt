@@ -2,11 +2,17 @@ package com.example.network.kaspa
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import org.bouncycastle.crypto.digests.Blake3Digest
 import java.io.BufferedReader
+import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.pow
@@ -164,8 +170,7 @@ class Kcc20KasivoService(
 
         val KASCOV_ENDPOINTS = listOf(
             "https://kascov.io/v1/kcc20",
-            "https://api.kaspa.org",
-            "https://api.kaspanet.io"
+            "https://api.kaspa.org"
         )
 
         // Well-known KCC-20 Kaspa Covenant Token Definitions
@@ -237,6 +242,73 @@ class Kcc20KasivoService(
             )
         }
 
+        internal fun blake3Hex(hexBytes: String): String {
+            val bytes = KbKcc20ScriptCodec.hexToBytes(hexBytes)
+            val digest = Blake3Digest()
+            val hash = ByteArray(32)
+            digest.update(bytes, 0, bytes.size)
+            digest.doFinal(hash, 0)
+            return hash.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun resolveOwnerPubKeyHex(
+            rawCandidate: String?,
+            walletPubKeyHex: String
+        ): String? {
+            val cleanWalletPub = walletPubKeyHex.trim().lowercase().removePrefix("0x")
+            val raw = rawCandidate?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { it.isNotBlank() && it != "null" }
+                ?: return cleanWalletPub.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+            if (raw.matches(Regex("[0-9a-f]{64}"))) {
+                return raw
+            }
+            if (raw.startsWith("kaspa:") || raw.startsWith("kaspatest:")) {
+                val spk = runCatching { KaspaTransactionEngine.decodeAddressToScriptPublicKey(raw) }.getOrNull()
+                if (spk != null && spk.version == 0 && spk.script.length == 68 && spk.script.startsWith("20") && spk.script.endsWith("ac")) {
+                    return spk.script.substring(2, 66).lowercase()
+                }
+                return null
+            }
+            if (raw.startsWith("p2pkh:") && cleanWalletPub.matches(Regex("[0-9a-f]{64}"))) {
+                return if (raw == "p2pkh:${blake3Hex(cleanWalletPub)}") cleanWalletPub else null
+            }
+            return null
+        }
+
+        internal fun matchesWalletOwnerField(
+            cellJson: JSONObject,
+            walletPubKeyHex: String,
+            normalizedWalletAddress: String?,
+            allowMissingOwner: Boolean = true
+        ): Boolean {
+            val cleanWalletPub = walletPubKeyHex.trim().lowercase().removePrefix("0x")
+            val candidateFields = listOf(
+                cellJson.optString("owner_pubkey", ""),
+                cellJson.optString("ownerPubKey", ""),
+                cellJson.optString("pubkey", ""),
+                cellJson.optString("owner", ""),
+                cellJson.optString("owner_address", ""),
+                cellJson.optString("ownerAddress", ""),
+                cellJson.optString("holder", "")
+            ).map { it.trim().lowercase() }.filter { it.isNotBlank() && it != "null" }
+
+            if (candidateFields.isEmpty()) return allowMissingOwner
+            val strippedWallet = normalizedWalletAddress?.trim()?.lowercase()?.removePrefix("kaspa:")?.removePrefix("kaspatest:")
+
+            for (field in candidateFields) {
+                val resolvedPub = resolveOwnerPubKeyHex(field, cleanWalletPub)
+                if (resolvedPub != null && resolvedPub.equals(cleanWalletPub, ignoreCase = true)) {
+                    return true
+                }
+                if (normalizedWalletAddress != null && normalizedWalletAddress.isNotBlank()) {
+                    val strippedField = field.removePrefix("kaspa:").removePrefix("kaspatest:")
+                    if (field == normalizedWalletAddress.lowercase() || (strippedWallet != null && strippedField == strippedWallet)) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
         /**
          * Resolves candidate program hex strings from a live cell JSON entry per Guide §2.1:
          * uses raw `program` / `redeemScriptHex` if supplied, or rebuilds candidate programs
@@ -270,7 +342,10 @@ class Kcc20KasivoService(
                 .firstOrNull() ?: return emptyList()
             val amount = rawAmountStr.toBigIntegerOrNull()?.takeIf { it.signum() > 0 } ?: return emptyList()
 
-            val cleanOwner = cellJson.optString("owner", ownerPubKeyHex).trim().lowercase().removePrefix("0x")
+            val rawOwnerCandidate = sequenceOf("owner_pubkey", "ownerPubKey", "pubkey", "owner", "owner_address", "ownerAddress", "holder")
+                .mapNotNull { key -> cellJson.optString(key, "").takeIf { it.isNotBlank() && it != "null" } }
+                .firstOrNull()
+            val cleanOwner = resolveOwnerPubKeyHex(rawOwnerCandidate, ownerPubKeyHex) ?: return emptyList()
             if (!cleanOwner.matches(Regex("[0-9a-f]{64}"))) return emptyList()
             val ownerBytes = KbKcc20ScriptCodec.hexToBytes(cleanOwner)
 
@@ -666,31 +741,35 @@ class Kcc20KasivoService(
                     setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io Indexer)")
                 }
 
-                if (conn.responseCode == 200) {
-                    val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
-                    val root = JSONObject(responseText)
-                    if (root.has("balance") || root.has("status") || root.has("result")) {
-                        val rawBalance = root.optString("balance", "0")
-                        val dec = root.optInt("decimals", known?.decimals ?: 8)
-                        val doubleBal = rawBalance.toDoubleOrNull()?.div(10.0.pow(dec)) ?: 0.0
-                        val contractId = root.optString("contractId", known?.tokenContractId ?: identifier)
-                        val tick = root.optString("ticker", known?.ticker ?: identifier)
-                        val state = root.optString("state", "active")
-                        val holders = root.optLong("holders", known?.holderCount ?: 0L)
+                try {
+                    if (conn.responseCode == 200) {
+                        val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
+                        val root = JSONObject(responseText)
+                        if (root.has("balance") || root.has("status") || root.has("result")) {
+                            val rawBalance = root.optString("balance", "0")
+                            val dec = root.optInt("decimals", known?.decimals ?: 8)
+                            val doubleBal = rawBalance.toDoubleOrNull()?.div(10.0.pow(dec)) ?: 0.0
+                            val contractId = root.optString("contractId", known?.tokenContractId ?: identifier)
+                            val tick = root.optString("ticker", known?.ticker ?: identifier)
+                            val state = root.optString("state", "active")
+                            val holders = root.optLong("holders", known?.holderCount ?: 0L)
 
-                        val result = Kcc20TokenBalanceResult(
-                            tokenContractId = contractId,
-                            ticker = tick,
-                            balance = doubleBal,
-                            balanceRaw = rawBalance,
-                            decimals = dec,
-                            protocolType = KaspaProtocolType.KCC20_COVENANT,
-                            contractState = state,
-                            holderCount = holders,
-                            rawMetadataJson = root.toString(2)
-                        )
-                        return@withContext Result.success(result)
+                            val result = Kcc20TokenBalanceResult(
+                                tokenContractId = contractId,
+                                ticker = tick,
+                                balance = doubleBal,
+                                balanceRaw = rawBalance,
+                                decimals = dec,
+                                protocolType = KaspaProtocolType.KCC20_COVENANT,
+                                contractState = state,
+                                holderCount = holders,
+                                rawMetadataJson = root.toString(2)
+                            )
+                            return@withContext Result.success(result)
+                        }
                     }
+                } finally {
+                    conn.disconnect()
                 }
             } catch (_: Exception) {
                 // Try next live KasCov / Kaspa endpoint
@@ -738,45 +817,49 @@ class Kcc20KasivoService(
                         setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io Indexer)")
                     }
 
-                    if (conn.responseCode == 200) {
-                        val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
-                        val root = JSONObject(responseText)
-                        val resultArray = root.optJSONArray("items") ?: root.optJSONArray("result")
-                        if (resultArray != null) {
-                            for (i in 0 until resultArray.length()) {
-                                val item = resultArray.getJSONObject(i)
-                                val txId = item.optString("txId", item.optString("hash", ""))
-                                val contractId = item.optString("contractId", identifier)
-                                val tick = item.optString("ticker", item.optString("tick", identifier))
-                                val op = item.optString("operation", item.optString("op", "TRANSFER")).uppercase()
-                                val rawAmt = item.optString("amountRaw", item.optString("amt", "0"))
-                                val from = item.optString("fromAddress", item.optString("from", ""))
-                                val to = item.optString("toAddress", item.optString("to", ""))
-                                val ts = item.optLong("timestamp", item.optLong("mtsAdd", System.currentTimeMillis()))
-                                val status = item.optString("status", "ACCEPTED")
-                                val dec = item.optInt("decimals", 8)
-                                val doubleAmt = rawAmt.toBigDecimalOrNull()?.movePointLeft(dec)?.toDouble() ?: 0.0
+                    try {
+                        if (conn.responseCode == 200) {
+                            val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
+                            val root = JSONObject(responseText)
+                            val resultArray = root.optJSONArray("items") ?: root.optJSONArray("result")
+                            if (resultArray != null) {
+                                for (i in 0 until resultArray.length()) {
+                                    val item = resultArray.getJSONObject(i)
+                                    val txId = item.optString("txId", item.optString("hash", ""))
+                                    val contractId = item.optString("contractId", identifier)
+                                    val tick = item.optString("ticker", item.optString("tick", identifier))
+                                    val op = item.optString("operation", item.optString("op", "TRANSFER")).uppercase()
+                                    val rawAmt = item.optString("amountRaw", item.optString("amt", "0"))
+                                    val from = item.optString("fromAddress", item.optString("from", ""))
+                                    val to = item.optString("toAddress", item.optString("to", ""))
+                                    val ts = item.optLong("timestamp", item.optLong("mtsAdd", System.currentTimeMillis()))
+                                    val status = item.optString("status", "ACCEPTED")
+                                    val dec = item.optInt("decimals", 8)
+                                    val doubleAmt = rawAmt.toBigDecimalOrNull()?.movePointLeft(dec)?.toDouble() ?: 0.0
 
-                                items.add(
-                                    Kcc20TransactionHistoryItem(
-                                        txId = txId,
-                                        tokenContractId = contractId,
-                                        ticker = tick,
-                                        operation = op,
-                                        amount = doubleAmt,
-                                        amountRaw = rawAmt,
-                                        fromAddress = from,
-                                        toAddress = to,
-                                        timestamp = ts,
-                                        status = status,
-                                        feeKas = 0.0001,
-                                        protocolType = KaspaProtocolType.KCC20_COVENANT,
-                                        rawJson = item.toString(2)
+                                    items.add(
+                                        Kcc20TransactionHistoryItem(
+                                            txId = txId,
+                                            tokenContractId = contractId,
+                                            ticker = tick,
+                                            operation = op,
+                                            amount = doubleAmt,
+                                            amountRaw = rawAmt,
+                                            fromAddress = from,
+                                            toAddress = to,
+                                            timestamp = ts,
+                                            status = status,
+                                            feeKas = 0.0001,
+                                            protocolType = KaspaProtocolType.KCC20_COVENANT,
+                                            rawJson = item.toString(2)
+                                        )
                                     )
-                                )
+                                }
+                                if (items.isNotEmpty()) break
                             }
-                            if (items.isNotEmpty()) break
                         }
+                    } finally {
+                        conn.disconnect()
                     }
                 } catch (_: Exception) {
                     // Failover
@@ -813,6 +896,17 @@ class Kcc20KasivoService(
         )
     }
 
+    private fun piecesCoverRequired(
+        pieces: List<KbKcc20StandardAssembler.SpendPiece>,
+        requiredAmountBaseUnits: BigInteger?
+    ): Boolean {
+        if (pieces.isEmpty()) return false
+        val target = requiredAmountBaseUnits?.takeIf { it.signum() > 0 } ?: return false
+        return runCatching {
+            KbKcc20StandardAssembler.selectMinimalSpendPieces(pieces, target)
+        }.isSuccess
+    }
+
     /**
      * Fetch live KCC-20 covenant token cells (UTXOs with redeem bytecode) owned by a wallet pubkey.
      * Maps directly to [KbKcc20StandardAssembler.SpendPiece] for real on-chain covenant spending.
@@ -820,7 +914,8 @@ class Kcc20KasivoService(
     suspend fun fetchLiveTokenCells(
         contractId: String,
         publicKeyHex: String,
-        walletAddress: String? = null
+        walletAddress: String? = null,
+        requiredAmountBaseUnits: BigInteger? = null
     ): Result<List<KbKcc20StandardAssembler.SpendPiece>> = withContext(Dispatchers.IO) {
         val owner = publicKeyHex.trim().lowercase().removePrefix("0x")
         val tokenId = contractId.trim().lowercase().removePrefix("0x")
@@ -834,18 +929,49 @@ class Kcc20KasivoService(
         val network = if (normalizedAddress?.startsWith("kaspatest:") == true) "testnet-10" else "mainnet"
         val networkPrefix = if (network == "testnet-10") "kaspatest" else "kaspa"
         val restNodes = if (network == "testnet-10") {
-            listOf("https://api-tn10.kaspa.org", "https://api-tn10.kaspanet.io")
+            listOf("https://api-tn10.kaspa.org")
         } else {
-            listOf("https://api.kaspa.org", "https://api.kaspanet.io")
+            listOf("https://api.kaspa.org")
+        }
+
+        val utxoMemo = java.util.concurrent.ConcurrentHashMap<String, List<Kcc20ReferenceProtocol.NodeUtxo>>()
+        val txJsonMemo = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+        val failedTxIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+        fun extractTxJson(txid: String): JSONObject? {
+            txJsonMemo[txid]?.let { return it }
+            if (failedTxIds.contains(txid)) return null
+            for (base in restNodes) {
+                try {
+                    val conn = (URL("$base/transactions/$txid?inputs=true&outputs=true").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 3500
+                        readTimeout = 4500
+                        setRequestProperty("Accept", "application/json")
+                    }
+                    try {
+                        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                            val txJson = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
+                            txJsonMemo[txid] = txJson
+                            return txJson
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                } catch (_: Exception) {}
+            }
+            failedTxIds.add(txid)
+            return null
         }
 
         suspend fun fetchNodeUtxos(p2shAddr: String): List<Kcc20ReferenceProtocol.NodeUtxo> {
+            utxoMemo[p2shAddr]?.let { return it }
             for (base in restNodes) {
                 try {
                     val conn = (URL("$base/addresses/$p2shAddr/utxos").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
-                        connectTimeout = 5000
-                        readTimeout = 5000
+                        connectTimeout = 3500
+                        readTimeout = 4000
                         setRequestProperty("Accept", "application/json")
                     }
                     try {
@@ -867,6 +993,7 @@ class Kcc20KasivoService(
                                     out += Kcc20ReferenceProtocol.NodeUtxo(uTxid, uVout, uAmt, uCov)
                                 }
                             }
+                            utxoMemo[p2shAddr] = out
                             return out
                         }
                     } finally {
@@ -878,160 +1005,335 @@ class Kcc20KasivoService(
         }
 
         suspend fun fetchCreatingTxCovenant(txid: String, vout: Int): String? {
-            for (base in restNodes) {
-                try {
-                    val conn = (URL("$base/transactions/$txid").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 5000
-                        readTimeout = 6000
-                        setRequestProperty("Accept", "application/json")
-                    }
-                    try {
-                        if (conn.responseCode == HttpURLConnection.HTTP_OK) {
-                            val txJson = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                            val outputs = txJson.optJSONArray("outputs") ?: continue
-                            val outObj = outputs.optJSONObject(vout) ?: continue
-                            val direct = outObj.optString("covenant_id", outObj.optString("covenantId", "")).trim()
-                            if (direct.matches(Regex("[0-9a-fA-F]{64}"))) return direct.lowercase()
-                            val covObj = outObj.optJSONObject("covenant")
-                            val nested = covObj?.optString("covenant_id", covObj.optString("covenantId", "")).orEmpty().trim()
-                            if (nested.matches(Regex("[0-9a-fA-F]{64}"))) return nested.lowercase()
-                            val verbose = outObj.optJSONObject("verbose_data") ?: outObj.optJSONObject("verboseData")
-                            val verbCov = verbose?.optString("covenant_id", verbose.optString("covenantId", "")).orEmpty().trim()
-                            if (verbCov.matches(Regex("[0-9a-fA-F]{64}"))) return verbCov.lowercase()
-                            return null
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                } catch (_: Exception) {}
-            }
+            val txJson = extractTxJson(txid) ?: return null
+            val outputs = txJson.optJSONArray("outputs") ?: return null
+            val outObj = outputs.optJSONObject(vout) ?: return null
+            val direct = outObj.optString("covenant_id", outObj.optString("covenantId", "")).trim()
+            if (direct.matches(Regex("[0-9a-fA-F]{64}"))) return direct.lowercase()
+            val covObj = outObj.optJSONObject("covenant")
+            val nested = covObj?.optString("covenant_id", covObj.optString("covenantId", "")).orEmpty().trim()
+            if (nested.matches(Regex("[0-9a-fA-F]{64}"))) return nested.lowercase()
+            val verbose = outObj.optJSONObject("verbose_data") ?: outObj.optJSONObject("verboseData")
+            val verbCov = verbose?.optString("covenant_id", verbose.optString("covenantId", "")).orEmpty().trim()
+            if (verbCov.matches(Regex("[0-9a-fA-F]{64}"))) return verbCov.lowercase()
             return null
         }
 
-        try {
-            val endpoints = listOfNotNull(
-                "https://kascov.io/data/$network/token/$tokenId/cells",
-                "https://kascov.io/data/$network/token/$tokenId",
-                if (!normalizedAddress.isNullOrBlank()) "https://kascov.io/data/$network/address/$normalizedAddress/cells" else null
-            )
-
-            val pieces = mutableListOf<KbKcc20StandardAssembler.SpendPiece>()
-            val seenOutpoints = HashSet<String>()
-
-            for (endpointUrl in endpoints) {
-                if (pieces.isNotEmpty()) break
-                try {
-                    val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 6000
-                        readTimeout = 8000
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io)")
+        fun parseEndpointPayload(
+            text: String,
+            outRecords: MutableList<JSONObject>,
+            discoveredTxIds: MutableSet<String>
+        ) {
+            try {
+                val trimmed = text.trim()
+                val cellsArray = if (trimmed.startsWith("[")) {
+                    JSONArray(trimmed)
+                } else {
+                    val root = JSONObject(trimmed)
+                    for (histKey in listOf("history", "transfers", "items", "result", "events")) {
+                        root.optJSONArray(histKey)?.let { arr ->
+                            for (k in 0 until arr.length()) {
+                                val row = arr.optJSONObject(k) ?: continue
+                                val hTx = sequenceOf("txid", "txId", "transaction_id", "transactionId", "tx_id", "hash")
+                                    .mapNotNull { row.optString(it, "").trim().lowercase().takeIf { v -> v.matches(Regex("[0-9a-f]{64}")) } }
+                                    .firstOrNull()
+                                if (hTx != null) discoveredTxIds.add(hTx)
+                            }
+                        }
                     }
-                    try {
-                        if (conn.responseCode != HttpURLConnection.HTTP_OK) continue
-                        val text = conn.inputStream.bufferedReader().use { it.readText() }
-                        val root = JSONObject(text)
-                        val cellsArray = root.optJSONArray("cells")
-                            ?: root.optJSONArray("utxos")
-                            ?: root.optJSONArray("data")
-                            ?: JSONArray()
+                    root.optJSONArray("cells")
+                        ?: root.optJSONArray("utxos")
+                        ?: root.optJSONArray("data")
+                        ?: JSONArray()
+                }
+                for (i in 0 until cellsArray.length()) {
+                    cellsArray.optJSONObject(i)?.let { outRecords.add(it) }
+                }
+            } catch (_: Exception) {}
+        }
 
-                        for (i in 0 until cellsArray.length()) {
-                            val c = cellsArray.optJSONObject(i) ?: continue
-                            val cellCov = c.optString("covenant_id", c.optString("covenantId", "")).trim().lowercase().removePrefix("0x")
-                            if (cellCov.isNotBlank() && cellCov != tokenId) continue
+        suspend fun fetchKascovJson(endpointUrl: String): String? {
+            return try {
+                val conn = (URL(endpointUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 3500
+                    readTimeout = 4500
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io)")
+                }
+                try {
+                    if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
 
-                            val cellOwner = c.optString("owner").trim().lowercase().removePrefix("0x")
-                            val cellOwnerScheme = c.optString("owner_scheme", c.optString("ownerScheme", "")).trim().lowercase()
-                            val schemeOk = cellOwnerScheme.isBlank() || cellOwnerScheme == "0" || cellOwnerScheme == "00" || cellOwnerScheme == "p2pk" || cellOwnerScheme == "p2pk-schnorr/v1"
-                            if (!schemeOk || (cellOwner.isNotBlank() && cellOwner != owner)) continue
+        try {
+            val pieces = mutableListOf<KbKcc20StandardAssembler.SpendPiece>()
+            val seenOutpoints = java.util.Collections.synchronizedSet(HashSet<String>())
+            val diagnosticReasons = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val discoveredTxIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-                            val outpoint = c.optString("outpoint", c.optString("cell_outpoint", ""))
-                            val parts = outpoint.split(":")
-                            val txid = (if (parts.size == 2 && parts[0].isNotBlank()) parts[0] else c.optString("txid", c.optString("transaction_id", c.optString("tx_id", "")))).trim().lowercase()
-                            val idx = if (parts.size == 2) parts[1].toIntOrNull() ?: -1 else c.optInt("index", c.optInt("output_index", c.optInt("vout", -1)))
-                            if (!txid.matches(Regex("[0-9a-f]{64}")) || idx < 0) continue
-                            if (!seenOutpoints.add("$txid:$idx")) continue
+            // Stage 1: Warm-cache fast path (already-scanned live covenant cells re-verified directly against node UTXOs)
+            val cachedCandidates = Kcc20NoteScanner.getCachedNotes(networkPrefix, owner)
+                .filter {
+                    it.isUnspent &&
+                        it.covenantId.equals(tokenId, ignoreCase = true) &&
+                        it.redeemScriptHex.isNotBlank() &&
+                        it.rawTokenAmount > 0L &&
+                        !Kcc20NoteScanner.isOutpointSpent(it.txId, it.outputIndex)
+                }
+                .sortedByDescending { it.rawTokenAmount }
+                .map { note ->
+                    Kcc20ReferenceProtocol.CandidateCell(
+                        redeemScriptHex = note.redeemScriptHex,
+                        address = note.p2shAddress,
+                        txid = note.txId,
+                        vout = note.outputIndex,
+                        kasSompi = note.sompiAmount.takeIf { it > 0L }
+                    )
+                }
+            if (cachedCandidates.isNotEmpty()) {
+                pieces.addAll(
+                    verifyCandidateCellsToSpendPieces(
+                        candidates = cachedCandidates,
+                        tokenId = tokenId,
+                        ownerPubKeyHex = owner,
+                        networkPrefix = networkPrefix,
+                        seenOutpoints = seenOutpoints,
+                        utxosAt = ::fetchNodeUtxos,
+                        creatingTxCovenantAt = ::fetchCreatingTxCovenant,
+                        diagnosticReasons = diagnosticReasons,
+                        requiredAmountBaseUnits = requiredAmountBaseUnits
+                    )
+                )
+                val cacheSatisfied = pieces.isNotEmpty() &&
+                    (requiredAmountBaseUnits == null || piecesCoverRequired(pieces, requiredAmountBaseUnits))
+                if (cacheSatisfied) {
+                    return@withContext Result.success(pieces)
+                }
+            }
 
-                            val candidateProgramHexes = extractCandidateProgramHexesFromCellJson(
-                                cellJson = c,
-                                ownerPubKeyHex = owner,
-                                networkPrefix = networkPrefix,
-                                txid = txid,
-                                vout = idx
-                            )
-                            if (candidateProgramHexes.isEmpty()) continue
+            suspend fun processCellRecords(
+                records: List<JSONObject>,
+                allowMissingOwner: Boolean
+            ) {
+                if (records.isEmpty()) return
+                data class RawCandidateMeta(
+                    val txid: String,
+                    val idx: Int,
+                    val cellJson: JSONObject,
+                    val directPrograms: List<String>
+                )
 
-                            val claimedCellAddr = c.optString("address", c.optString("cell_address", "")).trim()
+                val filtered = mutableListOf<RawCandidateMeta>()
+                for (c in records) {
+                    val cellCov = c.optString("covenant_id", c.optString("covenantId", "")).trim().lowercase().removePrefix("0x")
+                    if (cellCov.isNotBlank() && cellCov != tokenId) continue
+
+                    val cellOwnerScheme = c.optString("owner_scheme", c.optString("ownerScheme", "")).trim().lowercase()
+                    val schemeOk = cellOwnerScheme.isBlank() || cellOwnerScheme == "0" || cellOwnerScheme == "00" || cellOwnerScheme == "p2pk" || cellOwnerScheme == "p2pk-schnorr/v1"
+                    if (!schemeOk) {
+                        diagnosticReasons += "Cell uses unsupported owner_scheme ($cellOwnerScheme)"
+                        continue
+                    }
+                    if (!matchesWalletOwnerField(c, owner, normalizedAddress, allowMissingOwner = allowMissingOwner)) continue
+
+                    val outpoint = c.optString("outpoint", c.optString("cell_outpoint", ""))
+                    val parts = outpoint.split(":")
+                    val txid = (if (parts.size == 2 && parts[0].isNotBlank()) parts[0] else c.optString("txid", c.optString("transaction_id", c.optString("tx_id", "")))).trim().lowercase()
+                    val idx = if (parts.size == 2) parts[1].toIntOrNull() ?: -1 else c.optInt("index", c.optInt("output_index", c.optInt("vout", -1)))
+                    if (!txid.matches(Regex("[0-9a-f]{64}")) || idx < 0) continue
+                    discoveredTxIds.add(txid)
+                    if (Kcc20NoteScanner.isOutpointSpent(txid, idx)) continue
+                    if (!seenOutpoints.add("$txid:$idx")) continue
+
+                    val directPrograms = extractCandidateProgramHexesFromCellJson(
+                        cellJson = c,
+                        ownerPubKeyHex = owner,
+                        networkPrefix = networkPrefix,
+                        txid = txid,
+                        vout = idx
+                    )
+                    filtered += RawCandidateMeta(txid, idx, c, directPrograms)
+                }
+
+                if (filtered.isEmpty()) return
+                val capped = if (!allowMissingOwner && filtered.size > 40) filtered.take(40) else filtered
+
+                // Resolve missing cell programs concurrently (bounded concurrency) instead of blocking sequentially
+                val recoverySem = Semaphore(4)
+                val verificationJobs = coroutineScope {
+                    capped.map { meta ->
+                        async {
+                            val programHexes = if (meta.directPrograms.isNotEmpty()) {
+                                meta.directPrograms
+                            } else {
+                                recoverySem.withPermit {
+                                    val creatingTx = extractTxJson(meta.txid) ?: return@withPermit emptyList()
+                                    val leaderNotes = Kcc20NoteScanner.extractLeaderDecodedNotes(
+                                        tx = creatingTx,
+                                        txId = meta.txid,
+                                        blockTime = creatingTx.optLong("block_time", creatingTx.optLong("blockTime", System.currentTimeMillis())),
+                                        ownerPubKeyHex = owner,
+                                        addressPrefix = networkPrefix
+                                    )
+                                    leaderNotes
+                                        .filter { it.outputIndex == meta.idx && it.covenantId.equals(tokenId, ignoreCase = true) && it.redeemScriptHex.isNotBlank() }
+                                        .map { it.redeemScriptHex }
+                                }
+                            }
+                            if (programHexes.isEmpty()) return@async emptyList<Kcc20ReferenceProtocol.CandidateCell>()
+
+                            val claimedCellAddr = meta.cellJson.optString("address", meta.cellJson.optString("cell_address", "")).trim()
                             val claimedSompi = sequenceOf("value_sompi", "sompi", "value", "amount_sompi")
-                                .firstOrNull { c.has(it) && !c.isNull(it) }
-                                ?.let { c.optLong(it, -1L).takeIf { v -> v > 0L } }
+                                .firstOrNull { meta.cellJson.has(it) && !meta.cellJson.isNull(it) }
+                                ?.let { meta.cellJson.optLong(it, -1L).takeIf { v -> v > 0L } }
 
-                            for (programHex in candidateProgramHexes) {
-                                val programBytes = try { KbKcc20ScriptCodec.hexToBytes(programHex) } catch (_: Exception) { null } ?: continue
-                                // Derive authoritative P2SH address from candidate program bytes (Guide §2.3 check 4)
+                            programHexes.mapNotNull { programHex ->
+                                val programBytes = runCatching { KbKcc20ScriptCodec.hexToBytes(programHex) }.getOrNull() ?: return@mapNotNull null
                                 val derivedP2sh = Kcc20ReferenceProtocol.p2shAddress(programBytes, networkPrefix)
                                 val addrToVerify = if (claimedCellAddr.isNotBlank()) claimedCellAddr else derivedP2sh
+                                Kcc20ReferenceProtocol.CandidateCell(
+                                    redeemScriptHex = programHex,
+                                    address = addrToVerify,
+                                    txid = meta.txid,
+                                    vout = meta.idx,
+                                    kasSompi = claimedSompi
+                                )
+                            }
+                        }
+                    }.awaitAll().flatten()
+                }
 
-                                val verified = try {
-                                    Kcc20ReferenceProtocol.verifyCell(
-                                        coin = Kcc20ReferenceProtocol.CandidateCell(
-                                            redeemScriptHex = programHex,
-                                            address = addrToVerify,
-                                            txid = txid,
-                                            vout = idx,
-                                            kasSompi = claimedSompi
-                                        ),
-                                        expectedCovenantId = tokenId,
-                                        networkPrefix = networkPrefix,
-                                        utxosAt = ::fetchNodeUtxos,
-                                        creatingTxCovenantAt = ::fetchCreatingTxCovenant
-                                    )
-                                } catch (_: Exception) {
-                                    null
-                                } ?: continue
+                if (verificationJobs.isEmpty()) return
 
-                                // Ensure wallet x-only pubkey is the actual scheme-0x00 owner in verified cell state
-                                // and no §10 unsupported features (borrow_scheme != 0 or non-zero extension_commitment) are present
-                                if (verified.state.ownerScheme != 0x00 ||
-                                    verified.state.borrowScheme != 0 ||
-                                    !verified.state.extensionCommitment.all { it == 0.toByte() } ||
-                                    !KbKcc20ScriptCodec.bytesToHex(verified.state.owner).equals(owner, ignoreCase = true) ||
-                                    verified.state.amount.signum() <= 0
-                                ) {
-                                    continue
-                                }
+                // Verify candidates in small concurrent batches and short-circuit once transfer amount is covered
+                for (batch in verificationJobs.chunked(8)) {
+                    val verifySem = Semaphore(4)
+                    val verifiedBatch = coroutineScope {
+                        batch.map { cand ->
+                            async {
+                                verifySem.withPermit {
+                                    val verified = try {
+                                        Kcc20ReferenceProtocol.verifyCell(
+                                            coin = cand,
+                                            expectedCovenantId = tokenId,
+                                            networkPrefix = networkPrefix,
+                                            utxosAt = ::fetchNodeUtxos,
+                                            creatingTxCovenantAt = ::fetchCreatingTxCovenant
+                                        )
+                                    } catch (e: Exception) {
+                                        val msg = e.message
+                                        if (msg?.contains("is not in node UTXO set", ignoreCase = true) == true) {
+                                            Kcc20NoteScanner.markOutpointSpent(cand.txid, cand.vout)
+                                        }
+                                        msg?.let { diagnosticReasons += it }
+                                        null
+                                    } ?: return@withPermit null
 
-                                Kcc20NoteScanner.registerRedeemScript(txid, idx, null, programHex)
-                                pieces.add(
+                                    if (verified.state.ownerScheme != 0x00 ||
+                                        verified.state.borrowScheme != 0 ||
+                                        !verified.state.extensionCommitment.all { it == 0.toByte() } ||
+                                        !KbKcc20ScriptCodec.bytesToHex(verified.state.owner).equals(owner, ignoreCase = true) ||
+                                        verified.state.amount.signum() <= 0
+                                    ) {
+                                        diagnosticReasons += when {
+                                            verified.state.borrowScheme != 0 -> "Borrowed/locked cell (borrow_scheme != 0) cannot be transferred directly"
+                                            !verified.state.extensionCommitment.all { it == 0.toByte() } -> "Cell has non-zero extension commitment"
+                                            else -> "Cell state owner mismatch or zero amount"
+                                        }
+                                        return@withPermit null
+                                    }
+
+                                    Kcc20NoteScanner.registerRedeemScript(cand.txid, cand.vout, null, cand.redeemScriptHex)
                                     KbKcc20StandardAssembler.SpendPiece(
-                                        transactionId = txid,
-                                        index = idx,
+                                        transactionId = cand.txid,
+                                        index = cand.vout,
                                         valueSompi = verified.kasSompi,
                                         redeem = verified.program
                                     )
-                                )
-                                break
+                                }
                             }
-                        }
-                    } finally {
-                        conn.disconnect()
+                        }.awaitAll().filterNotNull()
                     }
-                } catch (_: Exception) {}
+                    pieces.addAll(verifiedBatch)
+                    if (piecesCoverRequired(pieces, requiredAmountBaseUnits)) {
+                        return
+                    }
+                }
             }
 
-            // Fallback: scan Kaspa REST full-transactions + Kcc20NoteScanner and strictly verify via §2.3
-            if (pieces.isEmpty() && !normalizedAddress.isNullOrBlank()) {
+            // Stage 2: Query address-scoped Kascov endpoints FIRST
+            if (!normalizedAddress.isNullOrBlank()) {
+                val userScopedEndpoints = listOf(
+                    "https://kascov.io/data/$network/address/$normalizedAddress/cells",
+                    "https://kascov.io/v1/$network/kcc20/address/$normalizedAddress/token/$tokenId"
+                )
+                val userRecords = mutableListOf<JSONObject>()
+                coroutineScope {
+                    userScopedEndpoints.map { url -> async { fetchKascovJson(url) } }
+                        .awaitAll()
+                        .filterNotNull()
+                        .forEach { text -> parseEndpointPayload(text, userRecords, discoveredTxIds) }
+                }
+                processCellRecords(userRecords, allowMissingOwner = true)
+                val userScopedSatisfied = pieces.isNotEmpty() &&
+                    (requiredAmountBaseUnits == null || piecesCoverRequired(pieces, requiredAmountBaseUnits))
+                if (userScopedSatisfied) {
+                    return@withContext Result.success(pieces)
+                }
+            }
+
+            // Stage 3: Fallback to token-wide Kascov cells endpoint (strictly reject ownerless rows)
+            if (pieces.isEmpty() || (requiredAmountBaseUnits != null && !piecesCoverRequired(pieces, requiredAmountBaseUnits))) {
+                val tokenPayload = fetchKascovJson("https://kascov.io/data/$network/token/$tokenId/cells")
+                if (tokenPayload != null) {
+                    val tokenRecords = mutableListOf<JSONObject>()
+                    parseEndpointPayload(tokenPayload, tokenRecords, discoveredTxIds)
+                    processCellRecords(tokenRecords, allowMissingOwner = false)
+                    val tokenSatisfied = pieces.isNotEmpty() &&
+                        (requiredAmountBaseUnits == null || piecesCoverRequired(pieces, requiredAmountBaseUnits))
+                    if (tokenSatisfied) {
+                        return@withContext Result.success(pieces)
+                    }
+                }
+            }
+
+            // Stage 4: Scan Kaspa REST full-transactions + Kascov history txids via Kcc20NoteScanner and verify via §2.3
+            if ((pieces.isEmpty() || (requiredAmountBaseUnits != null && !piecesCoverRequired(pieces, requiredAmountBaseUnits))) && !normalizedAddress.isNullOrBlank()) {
+                val historyTxIds = runCatching {
+                    fetchKcc20History(normalizedAddress, tokenId).getOrNull().orEmpty()
+                        .filter { it.tokenContractId.equals(tokenId, ignoreCase = true) || it.txId.matches(Regex("[0-9a-fA-F]{64}")) }
+                        .map { it.txId }
+                }.getOrDefault(emptyList())
+                val extraTxIds = (discoveredTxIds + historyTxIds)
+                    .map { it.trim().lowercase().removePrefix("0x") }
+                    .filter { it.matches(Regex("[0-9a-f]{64}")) }
+                    .distinct()
+
                 val scanResult = Kcc20NoteScanner.scanWalletNotes(
                     walletAddress = normalizedAddress,
                     walletPublicKeyHex = owner,
                     network = network,
-                    knownContractIds = listOf(tokenId)
+                    knownContractIds = listOf(tokenId),
+                    targetContractId = tokenId,
+                    includeMetadata = false,
+                    extraTxIds = extraTxIds
                 )
                 val candidates = scanResult.discoveredNotes
-                    .filter { it.isUnspent && it.covenantId.equals(tokenId, ignoreCase = true) && it.redeemScriptHex.isNotBlank() && it.rawTokenAmount > 0L }
+                    .filter {
+                        it.isUnspent &&
+                            it.covenantId.equals(tokenId, ignoreCase = true) &&
+                            it.redeemScriptHex.isNotBlank() &&
+                            it.rawTokenAmount > 0L &&
+                            !Kcc20NoteScanner.isOutpointSpent(it.txId, it.outputIndex)
+                    }
+                    .sortedByDescending { it.rawTokenAmount }
                     .map { note ->
                         Kcc20ReferenceProtocol.CandidateCell(
                             redeemScriptHex = note.redeemScriptHex,
@@ -1049,15 +1351,18 @@ class Kcc20KasivoService(
                         networkPrefix = networkPrefix,
                         seenOutpoints = seenOutpoints,
                         utxosAt = ::fetchNodeUtxos,
-                        creatingTxCovenantAt = ::fetchCreatingTxCovenant
+                        creatingTxCovenantAt = ::fetchCreatingTxCovenant,
+                        diagnosticReasons = diagnosticReasons,
+                        requiredAmountBaseUnits = requiredAmountBaseUnits
                     )
                 )
             }
 
             if (pieces.isEmpty()) {
+                val detailHint = diagnosticReasons.distinct().firstOrNull()?.let { " ($it)" }.orEmpty()
                 return@withContext Result.failure(
                     IllegalStateException(
-                        "No live verified KCC-20 $tokenId token cells found for address $normalizedAddress."
+                        "No live verified KCC-20 ${tokenId.take(10)}… token cells found for address ${normalizedAddress ?: owner.take(12)}$detailHint."
                     )
                 )
             }
@@ -1077,42 +1382,72 @@ class Kcc20KasivoService(
         tokenId: String,
         ownerPubKeyHex: String,
         networkPrefix: String,
-        seenOutpoints: MutableSet<String> = HashSet(),
+        seenOutpoints: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet()),
         utxosAt: suspend (String) -> List<Kcc20ReferenceProtocol.NodeUtxo>,
-        creatingTxCovenantAt: (suspend (String, Int) -> String?)? = null
+        creatingTxCovenantAt: (suspend (String, Int) -> String?)? = null,
+        diagnosticReasons: MutableList<String>? = null,
+        requiredAmountBaseUnits: BigInteger? = null
     ): List<KbKcc20StandardAssembler.SpendPiece> {
         val owner = ownerPubKeyHex.trim().lowercase().removePrefix("0x")
         val cleanTokenId = tokenId.trim().lowercase().removePrefix("0x")
         val out = mutableListOf<KbKcc20StandardAssembler.SpendPiece>()
-        for (candidate in candidates) {
-            val outKey = "${candidate.txid.trim().lowercase()}:${candidate.vout}"
-            if (!seenOutpoints.add(outKey)) continue
-            val verified = try {
-                Kcc20ReferenceProtocol.verifyCell(
-                    coin = candidate,
-                    expectedCovenantId = cleanTokenId,
-                    networkPrefix = networkPrefix,
-                    utxosAt = utxosAt,
-                    creatingTxCovenantAt = creatingTxCovenantAt
-                )
-            } catch (_: Exception) {
-                null
-            } ?: continue
-            if (verified.state.ownerScheme != 0x00 ||
-                verified.state.borrowScheme != 0 ||
-                !verified.state.extensionCommitment.all { it == 0.toByte() } ||
-                !KbKcc20ScriptCodec.bytesToHex(verified.state.owner).equals(owner, ignoreCase = true) ||
-                verified.state.amount.signum() <= 0
-            ) {
-                continue
+        val filtered = candidates.filter { candidate ->
+            val cleanTx = candidate.txid.trim().lowercase()
+            val outKey = "$cleanTx:${candidate.vout}"
+            !Kcc20NoteScanner.isOutpointSpent(cleanTx, candidate.vout) && seenOutpoints.add(outKey)
+        }
+        val sem = Semaphore(4)
+        for (batch in filtered.chunked(8)) {
+            val verifiedBatch = coroutineScope {
+                batch.map { candidate ->
+                    async {
+                        sem.withPermit {
+                            val verified = try {
+                                Kcc20ReferenceProtocol.verifyCell(
+                                    coin = candidate,
+                                    expectedCovenantId = cleanTokenId,
+                                    networkPrefix = networkPrefix,
+                                    utxosAt = utxosAt,
+                                    creatingTxCovenantAt = creatingTxCovenantAt
+                                )
+                            } catch (e: Exception) {
+                                val msg = e.message
+                                if (msg?.contains("is not in node UTXO set", ignoreCase = true) == true) {
+                                    Kcc20NoteScanner.markOutpointSpent(candidate.txid, candidate.vout)
+                                }
+                                msg?.let { diagnosticReasons?.add(it) }
+                                null
+                            } ?: return@withPermit null
+                            if (verified.state.ownerScheme != 0x00 ||
+                                verified.state.borrowScheme != 0 ||
+                                !verified.state.extensionCommitment.all { it == 0.toByte() } ||
+                                !KbKcc20ScriptCodec.bytesToHex(verified.state.owner).equals(owner, ignoreCase = true) ||
+                                verified.state.amount.signum() <= 0
+                            ) {
+                                diagnosticReasons?.add(
+                                    when {
+                                        verified.state.borrowScheme != 0 -> "Borrowed/locked cell (borrow_scheme != 0) cannot be transferred directly"
+                                        !verified.state.extensionCommitment.all { it == 0.toByte() } -> "Cell has non-zero extension commitment"
+                                        else -> "Cell state owner mismatch or zero amount"
+                                    }
+                                )
+                                return@withPermit null
+                            }
+                            Kcc20NoteScanner.registerRedeemScript(candidate.txid, candidate.vout, null, candidate.redeemScriptHex)
+                            KbKcc20StandardAssembler.SpendPiece(
+                                transactionId = candidate.txid.trim().lowercase(),
+                                index = candidate.vout,
+                                valueSompi = verified.kasSompi,
+                                redeem = verified.program
+                            )
+                        }
+                    }
+                }.awaitAll().filterNotNull()
             }
-            Kcc20NoteScanner.registerRedeemScript(candidate.txid, candidate.vout, null, candidate.redeemScriptHex)
-            out += KbKcc20StandardAssembler.SpendPiece(
-                transactionId = candidate.txid.trim().lowercase(),
-                index = candidate.vout,
-                valueSompi = verified.kasSompi,
-                redeem = verified.program
-            )
+            out.addAll(verifiedBatch)
+            if (piecesCoverRequired(out, requiredAmountBaseUnits)) {
+                break
+            }
         }
         return out
     }

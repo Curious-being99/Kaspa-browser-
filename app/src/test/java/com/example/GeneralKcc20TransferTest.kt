@@ -253,4 +253,114 @@ class GeneralKcc20TransferTest {
         assertNull(overParsed)
         assertEquals(Kcc20AmountValidationError.INSUFFICIENT_BALANCE, overErr)
     }
+
+    @Test
+    fun v1SubmitPayloadEmitsCleanRustyKaspaRestJsonWithoutDuplicatedAliasesOrMass() {
+        val covenantId = "b75a6e90f569965bdeec23c460ebd59e0f0445d8aa8f5d4330fe15c66a47b4d8"
+        val tx = com.example.network.kaspa.KaspaTransactionEngine.KaspaTransaction(
+            version = 1,
+            inputs = listOf(
+                com.example.network.kaspa.KaspaTransactionEngine.KaspaTransactionInput(
+                    previousOutpoint = com.example.network.kaspa.KaspaTransactionEngine.KaspaOutpoint(
+                        transactionId = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        index = 0L
+                    ),
+                    signatureScript = "41" + "11".repeat(64) + "01",
+                    sequence = 0L,
+                    sigOpCount = 0,
+                    computeBudget = 64
+                )
+            ),
+            outputs = listOf(
+                com.example.network.kaspa.KaspaTransactionEngine.KaspaTransactionOutput(
+                    amount = 20_000_000L,
+                    scriptPublicKey = com.example.network.kaspa.KaspaTransactionEngine.KaspaScriptPublicKey(
+                        version = 0,
+                        script = "aa20" + "22".repeat(32) + "87"
+                    ),
+                    covenant = com.example.network.kaspa.KaspaTransactionEngine.KaspaCovenantBinding(
+                        authorizingInput = 0,
+                        covenantId = covenantId
+                    )
+                )
+            ),
+            mass = 9999L
+        )
+        val payload = com.example.network.kaspa.KaspaTransactionEngine.buildSubmitPayload(tx, allowOrphan = false)
+        assertEquals(false, payload.getBoolean("allowOrphan"))
+        val txObj = payload.getJSONObject("transaction")
+        assertEquals(1, txObj.getInt("version"))
+        assertTrue(!txObj.has("mass"))
+
+        val in0 = txObj.getJSONArray("inputs").getJSONObject(0)
+        assertTrue(in0.has("previousOutpoint"))
+        assertTrue(!in0.has("previous_outpoint"))
+        assertTrue(!in0.has("signature_script"))
+        assertEquals(0, in0.getInt("sigOpCount"))
+        assertEquals(64, in0.getInt("computeBudget"))
+        assertTrue(!in0.has("compute_budget"))
+
+        val out0 = txObj.getJSONArray("outputs").getJSONObject(0)
+        assertTrue(out0.has("amount"))
+        assertTrue(!out0.has("value"))
+        assertTrue(!out0.has("script_public_key"))
+        val cov = out0.getJSONObject("covenant")
+        assertEquals(0, cov.getInt("authorizingInput"))
+        assertEquals(covenantId, cov.getString("covenantId"))
+        assertTrue(!cov.has("covenant_id"))
+    }
+
+    @Test
+    fun cellOwnerMatchesKaspaAddressAndP2pkhBlake3AndReconstructsProgram() {
+        val mnemonic = "cat dog elephant fox giraffe horse jaguar koala lion monkey nest owl"
+        val kp = CryptoUtils.deriveKaspaKeyPair(mnemonic, prefix = "kaspatest")
+        val p2pkhOwner = "p2pkh:${Kcc20KasivoService.blake3Hex(kp.publicKeyHex)}"
+        val cellWithAddress = JSONObject()
+            .put("txid", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+            .put("index", 0)
+            .put("owner", kp.kaspaAddress)
+            .put("amount", "250")
+            .put("template", Kcc20ReferenceProtocol.REF_TEMPLATE_HASH)
+
+        assertTrue(Kcc20KasivoService.matchesWalletOwnerField(cellWithAddress, kp.publicKeyHex, kp.kaspaAddress))
+        val rebuiltFromAddress = Kcc20KasivoService.extractCandidateProgramHexesFromCellJson(
+            cellJson = cellWithAddress,
+            ownerPubKeyHex = kp.publicKeyHex,
+            networkPrefix = "kaspatest"
+        )
+        assertEquals(1, rebuiltFromAddress.size)
+
+        val cellWithP2pkh = JSONObject(cellWithAddress.toString()).put("owner", p2pkhOwner)
+        assertTrue(Kcc20KasivoService.matchesWalletOwnerField(cellWithP2pkh, kp.publicKeyHex, kp.kaspaAddress))
+        val rebuiltFromP2pkh = Kcc20KasivoService.extractCandidateProgramHexesFromCellJson(
+            cellJson = cellWithP2pkh,
+            ownerPubKeyHex = kp.publicKeyHex,
+            networkPrefix = "kaspatest"
+        )
+        assertEquals(rebuiltFromAddress, rebuiltFromP2pkh)
+    }
+
+    @Test
+    fun singleTokenScanSkipsKronForNonKronTokensAndScopesKronTokens() {
+        // KB (KaspaRocket) should skip KRON indexer entirely
+        val kbScan = com.example.network.kaspa.Kcc20NoteScanner.selectKronTickersForScan(
+            targetContractId = "b75a6e90f569965bdeec23c460ebd59e0f0445d8aa8f5d4330fe15c66a47b4d8",
+            isTestnet = false
+        )
+        assertTrue(kbScan.isEmpty())
+
+        // Arbitrary unknown reference covenant should skip KRON indexer during targeted transfer scan
+        val unknownScan = com.example.network.kaspa.Kcc20NoteScanner.selectKronTickersForScan(
+            targetContractId = "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526",
+            isTestnet = true
+        )
+        assertTrue(unknownScan.isEmpty())
+
+        // KRON covenant queries only KRON instead of 7 unrelated tickers
+        val kronScan = com.example.network.kaspa.Kcc20NoteScanner.selectKronTickersForScan(
+            targetContractId = "7a98370c0d6b037c28089d7b77cd8229120804cb416ef592ddb99e23820544e4",
+            isTestnet = false
+        )
+        assertEquals(listOf("KRON"), kronScan)
+    }
 }
