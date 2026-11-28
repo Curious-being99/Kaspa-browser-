@@ -471,6 +471,7 @@ class PasskeyVaultAndEngineTest {
     }
 
     @Test
+    @Suppress("DEPRECATION")
     fun kazviewStandbyPoolSpeculativeCancelAndMemoryPressureEvictionWorkSafely() {
         val context = RuntimeEnvironment.getApplication()
         com.example.engine.KazviewNativeCore.resetWarmupCache()
