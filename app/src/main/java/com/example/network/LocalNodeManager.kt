@@ -77,6 +77,15 @@ class LocalNodeManager(
 
         scope.launch(Dispatchers.IO) {
             try {
+                database.peerDao().deleteBootstrapPeers()
+                database.peerDao().deleteLegacyMockPeers()
+            } catch (e: Exception) {
+                android.util.Log.w("LocalNodeManager", "Legacy peer cleanup failed: ${e.message}")
+            }
+        }
+
+        scope.launch(Dispatchers.IO) {
+            try {
                 observePeersAndContent()
             } catch (e: CancellationException) {
                 // Expected when scope is cancelled on teardown
