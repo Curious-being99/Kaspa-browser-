@@ -2837,10 +2837,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         (view?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.let { swipe ->
                                             swipe.isRefreshing = false
                                         }
-                                        val cur = view?.url ?: ""
-                                        if (cur.isNotBlank() && !cur.startsWith("data:") && !cur.startsWith("about:")) {
-                                            viewModel.recordBrowserTraffic(cur, 220 * 1024L)
-                                        }
                                     } else if (!hasMainPageFinished && !isWebLoading) {
                                         isWebLoading = true
                                     }
