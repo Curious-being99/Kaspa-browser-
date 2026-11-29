@@ -35,20 +35,6 @@ class NetworkAuditUnitTest {
     }
 
     @Test
-    fun testOpenSourceInternetBootstrapGateways() {
-        val gateways = listOf(
-            "https://ipfs.io/ipfs/",
-            "https://cloudflare-ipfs.com/ipfs/",
-            "https://dweb.link/ipfs/",
-            "https://gateway.pinata.cloud/ipfs/"
-        )
-        gateways.forEach { gw ->
-            assertTrue(gw.startsWith("https://"))
-            assertTrue(gw.contains("ipfs"))
-        }
-    }
-
-    @Test
     fun testNsdServiceTypeFormat() {
         val serviceType = "_dnet-p2p._tcp."
         assertTrue(serviceType.startsWith("_"))
