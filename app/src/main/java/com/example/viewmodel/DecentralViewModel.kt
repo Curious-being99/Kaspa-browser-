@@ -4974,13 +4974,21 @@ class DecentralViewModel(
     }
 
     fun toggleDaemon() {
-        val action = if (metrics.value.isDaemonRunning) {
-            com.example.network.KaziumNodeService.ACTION_STOP
+        val intent = android.content.Intent(
+            application,
+            com.example.network.KaziumNodeService::class.java
+        ).setAction(
+            if (metrics.value.isDaemonRunning) {
+                com.example.network.KaziumNodeService.ACTION_STOP
+            } else {
+                com.example.network.KaziumNodeService.ACTION_START
+            }
+        )
+        if (metrics.value.isDaemonRunning) {
+            application.startService(intent)
         } else {
-            com.example.network.KaziumNodeService.ACTION_START
+            androidx.core.content.ContextCompat.startForegroundService(application, intent)
         }
-        val intent = android.content.Intent(application, com.example.network.KaziumNodeService::class.java).setAction(action)
-        androidx.core.content.ContextCompat.startForegroundService(application, intent)
     }
 
     fun scanLocalNsdNetwork() {
