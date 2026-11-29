@@ -4897,11 +4897,6 @@ if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P ||
         _isLoading.value = loading
     }
 
-    fun recordBrowserTraffic(url: String, estimatedBytes: Long = 0L) {
-        val bytes = if (estimatedBytes > 0L) estimatedBytes else (350 * 1024L)
-
-    }
-
     fun publishNewContent(title: String, content: String, slug: String, onComplete: () -> Unit) {
         if (content.isBlank()) {
             _statusMessage.value = "Content cannot be empty"
