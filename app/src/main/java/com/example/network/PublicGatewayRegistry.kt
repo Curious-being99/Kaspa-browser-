@@ -93,7 +93,7 @@ object PublicGatewayRegistry {
                 )
             }
         } catch (_: Exception) {
-        } finally {
+            null
         }
     }
 
