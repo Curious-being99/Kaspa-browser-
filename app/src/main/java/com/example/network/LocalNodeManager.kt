@@ -374,7 +374,7 @@ class LocalNodeManager(
     }
 
     private fun startLocalDaemon() {
-        if (daemonServerSocket != null) return
+        if (daemonServerSocket != null || daemonJob?.isActive == true) return
         daemonJob = scope.launch(Dispatchers.IO) {
             try {
                 // Bind to wildcard address so LAN peers can connect
@@ -575,7 +575,7 @@ class LocalNodeManager(
     }
 
     fun toggleDaemon() {
-        if (_metrics.value.isDaemonRunning) {
+        if (_metrics.value.isDaemonRunning || daemonJob?.isActive == true) {
             stopLocalDaemon()
         } else {
             startLocalDaemon()
