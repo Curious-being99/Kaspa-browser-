@@ -684,7 +684,7 @@ class DualStackResolver(
                         val crossCheckMatches = try {
                             PublicGatewayRegistry.crossCheck(
                                 cleanQuery,
-                                gateway,
+                                gatewayBase,
                                 bodyBytes
                             )
                         } catch (_: Exception) {
