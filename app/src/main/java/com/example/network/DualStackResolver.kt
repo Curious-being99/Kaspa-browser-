@@ -42,13 +42,6 @@ class DualStackResolver(
             .readTimeout(10, TimeUnit.SECONDS)
     )
 
-    // Public decentralized IPFS gateways for real resolution
-    private val publicGateways = listOf(
-        "https://ipfs.io/ipfs/",
-        "https://dweb.link/ipfs/",
-        "https://cloudflare-ipfs.com/ipfs/",
-        "https://gateway.pinata.cloud/ipfs/"
-    )
 
     suspend fun resolve(
         rawInput: String,
@@ -633,11 +626,7 @@ class DualStackResolver(
         val localLatency = System.currentTimeMillis() - start
 
         if (foundInLocal != null) {
-            val realOnlinePeers = try {
-                database.peerDao().getOnlinePeers().size
-            } catch (_: Exception) {
-                1
-            }
+            val realOnlinePeers = runCatching { database.peerDao().getOnlinePeers().size }.getOrDefault(0)
 
             val kProof = CryptoUtils.verifyKaspaLinkProof(foundInLocal.content, foundInLocal.protocolPrefix, foundInLocal.authorAddress, foundInLocal.signature)
 
@@ -653,7 +642,7 @@ class DualStackResolver(
                 centralizedUrl = foundInLocal.centralizedMirrorUrl,
                 centralizedLatencyMs = null,
                 centralizedIp = null,
-                decentralizedPeersCount = maxOf(1, realOnlinePeers),
+                decentralizedPeersCount = realOnlinePeers,
                 decentralizedLatencyMs = localLatency,
                 verificationStatus = VerificationStatus.UNVERIFIED,
                 cryptographicHash = foundInLocal.sha256Hash,
@@ -664,8 +653,9 @@ class DualStackResolver(
         }
 
         // 2. If it's a CID or remote IPFS path, query real public IPFS gateways
-        for (gateway in publicGateways) {
-            val gatewayUrl = "$gateway$cleanQuery"
+        val liveGatewayBases = runCatching { PublicGatewayRegistry.fetchGatewayBases() }.getOrDefault(emptyList())
+        for (gatewayBase in liveGatewayBases) {
+            val gatewayUrl = "$gatewayBase/ipfs/$cleanQuery"
             try {
                 val gStart = System.currentTimeMillis()
                 val request = Request.Builder()
@@ -676,8 +666,10 @@ class DualStackResolver(
                 okHttpClient.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
                         val gLatency = System.currentTimeMillis() - gStart
-                        val body = response.body?.string() ?: ""
-                        val hash = CryptoUtils.sha256(body)
+                        val bodyBytes = response.body?.bytes() ?: ByteArray(0)
+                        if (bodyBytes.isEmpty()) continue
+                        val body = String(bodyBytes, Charsets.UTF_8)
+                        val hash = CryptoUtils.sha256Bytes(bodyBytes)
                         val realIp = try {
                             val host = URI(gatewayUrl).host ?: ""
                             InetAddress.getByName(host).hostAddress
@@ -693,7 +685,7 @@ class DualStackResolver(
                             PublicGatewayRegistry.crossCheck(
                                 cleanQuery,
                                 gateway,
-                                body.toByteArray(Charsets.UTF_8)
+                                bodyBytes
                             )
                         } catch (_: Exception) {
                             emptyList()
@@ -712,7 +704,7 @@ class DualStackResolver(
                                     title = extractTitle(body, "IPFS Document: $cleanQuery"),
                                     content = body,
                                     contentType = response.header("Content-Type") ?: "text/html",
-                                    sizeBytes = body.toByteArray().size.toLong(),
+                                    sizeBytes = bodyBytes.size.toLong(),
                                     isPinned = true,
                                     isSeeding = true,
                                     centralizedMirrorUrl = gatewayUrl,
@@ -731,12 +723,12 @@ class DualStackResolver(
                             title = extractTitle(body, "IPFS Document: $cleanQuery"),
                             content = body,
                             contentType = response.header("Content-Type") ?: "text/plain",
-                            sizeBytes = body.toByteArray().size.toLong(),
+                            sizeBytes = bodyBytes.size.toLong(),
                             latencyMs = gLatency,
                             centralizedUrl = gatewayUrl,
                             centralizedLatencyMs = null,
                             centralizedIp = maskedIp,
-                            decentralizedPeersCount = 1,
+                            decentralizedPeersCount = 0,
                             decentralizedLatencyMs = gLatency,
                             verificationStatus = vStatus,
                             cryptographicHash = hash,
