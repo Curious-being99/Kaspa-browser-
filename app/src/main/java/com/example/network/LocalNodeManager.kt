@@ -253,6 +253,9 @@ class LocalNodeManager(
                             body
                     writer.write(response)
                     writer.flush()
+                    _metrics.value = _metrics.value.copy(
+                        p2pBandwidthSavedBytes = _metrics.value.p2pBandwidthSavedBytes + bodyBytes.size.toLong()
+                    )
                 } else {
                     val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     writer.write(notFound)
