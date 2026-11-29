@@ -201,44 +201,43 @@ class LocalNodeManager(
 
             val remoteHost = client.inetAddress?.hostAddress ?: "127.0.0.1"
 
-            if (requestLine.startsWith("{") && requestLine.contains("P2P_HANDSHAKE")) {
-                // Real P2P protocol handshake
-                try {
-                    val reqJson = JSONObject(requestLine)
-                    val incomingPeerId = reqJson.optString("fromPeerId", "12D3KooWLAN$remoteHost")
-                        .take(64).filter { it.isLetterOrDigit() || it == '-' || it == '_' }
-                    val incomingNodeName = reqJson.optString("fromNodeName", "Local LAN Peer ($remoteHost)").take(48)
-                    val incomingPort = reqJson.optInt("listeningPort", client.port).coerceIn(1, 65535)
-
-                    // Insert/Update peer in local DB
-                    val peerEntity = PeerEntity(
-                        peerId = incomingPeerId,
-                        name = incomingNodeName,
-                        multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
-                        latencyMs = 1,
-                        isOnline = true,
-                        blocksShared = 1,
-                        region = "Local Subnet (NSD / mDNS)",
-                        isBootstrap = false
-                    )
-                    database.peerDao().insertPeers(listOf(peerEntity))
-
-                    val pinnedCount = _metrics.value.totalPinnedBlocks
-                    val respJson = JSONObject().apply {
-                        put("status", "OK")
-                        put("peerId", localNodeId)
-                        put("nodeName", "AndroidNode-${Build.MODEL}")
-                        put("blocks", pinnedCount)
-                        put("protocol", "/dnet/p2p/1.0.0")
-                        put("timestamp", System.currentTimeMillis())
-                    }
-                    writer.write(respJson.toString() + "\n")
+            if (requestLine.startsWith("{")) {
+                val reqJson = JSONObject(requestLine)
+                val incomingPeerId = reqJson.optString("fromPeerId")
+                val incomingNodeName = reqJson.optString("fromNodeName")
+                val incomingPort = reqJson.optInt("listeningPort", -1)
+                val validHandshake = reqJson.optString("cmd") == "P2P_HANDSHAKE" &&
+                    reqJson.optString("protocol") == "/dnet/p2p/1.0.0" &&
+                    incomingPeerId.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$")) &&
+                    incomingPeerId != localNodeId &&
+                    incomingPort in 1..65535
+                if (!validHandshake) {
+                    writer.write(JSONObject().put("status", "ERR").put("error", "Invalid handshake").toString() + "\n")
                     writer.flush()
-                } catch (_: Exception) {
-                    writer.write("{\"status\":\"ERR\"}\n")
-                    writer.flush()
+                    return@withContext
                 }
+                database.peerDao().insertPeers(listOf(PeerEntity(
+                    peerId = incomingPeerId,
+                    name = incomingNodeName.ifBlank { incomingPeerId },
+                    multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
+                    latencyMs = 0L,
+                    isOnline = true,
+                    blocksShared = 0,
+                    region = "Direct TCP peer",
+                    isBootstrap = false
+                )))
+                val ack = JSONObject().apply {
+                    put("cmd", "P2P_HANDSHAKE_ACK")
+                    put("status", "OK")
+                    put("peerId", localNodeId)
+                    put("nodeName", "Kazium Node")
+                    put("listeningPort", listeningPort)
+                    put("protocol", "/dnet/p2p/1.0.0")
+                }
+                writer.write(ack.toString() + "\n")
+                writer.flush()
             } else if (requestLine.startsWith("GET /ipfs/") || requestLine.startsWith("GET /block/")) {
+ || requestLine.startsWith("GET /block/")) {
                 // P2P Block retrieval request
                 val path = requestLine.split(" ").getOrNull(1) ?: ""
                 val rawCid = path.substringAfterLast("/").substringBefore("?").substringBefore("#")
