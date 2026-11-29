@@ -176,53 +176,12 @@ class LocalNodeManager(
     }
 
     fun startDaemon(ownerScope: CoroutineScope = scope) {
-        if (daemonServerSocket != null || daemonJob?.isActive == true) return
-        daemonJob = ownerScope.launch(Dispatchers.IO) {
-            var retryDelayMs = 1_000L
-            while (isActive) {
-                var listener: ServerSocket? = null
-                try {
-                    listener = ServerSocket().apply {
-                        reuseAddress = true
-                        bind(java.net.InetSocketAddress(0), 50)
-                    }
-                    daemonServerSocket = listener
-                    listeningPort = listener.localPort
-                    _metrics.value = _metrics.value.copy(isDaemonRunning = true)
-                    recalculateSwarmMetrics()
-                    discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId, ownerScope)
-                    retryDelayMs = 1_000L
-                    pingAllPeers()
-                    peerRefreshJob?.cancel()
-                    peerRefreshJob = ownerScope.launch(Dispatchers.IO) {
-                        while (isActive && daemonServerSocket === listener && !listener.isClosed) {
-                            delay(30_000)
-                            if (daemonServerSocket === listener && !listener.isClosed) pingAllPeers()
-                        }
-                    }
-                    while (isActive && daemonServerSocket === listener && !listener.isClosed) {
-                        val client = listener.accept()
-                        ownerScope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
-                    }
-                } catch (e: java.net.SocketException) {
-                    if (isActive) android.util.Log.w("LocalNodeManager", "Node listener socket failed; restarting: ${e.message}")
-                } catch (e: Exception) {
-                    if (isActive) android.util.Log.w("LocalNodeManager", "Node listener failed; restarting: ${e.message}")
-                } finally {
-                    try { listener?.close() } catch (_: Exception) {}
-                    if (daemonServerSocket === listener) daemonServerSocket = null
-                    peerRefreshJob?.cancel()
-                    peerRefreshJob = null
-                    discoveryManager.stopLocalDiscovery()
-                    _metrics.value = _metrics.value.copy(isDaemonRunning = false)
-                    recalculateSwarmMetrics()
-                }
-                if (isActive) {
-                    delay(retryDelayMs)
-                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(30_000L)
-                }
-            }
-        }
+        // The legacy peer listener uses plaintext TCP for its content protocol.
+        // Keep the opt-in lifecycle surface but do not start an insecure network
+        // endpoint until the encrypted libp2p transport is integrated.
+        _metrics.value = _metrics.value.copy(isDaemonRunning = false)
+        listeningPort = 0
+        recalculateSwarmMetrics()
     }
 
     private suspend fun handleIncomingConnection(client: Socket) = withContext(Dispatchers.IO) {

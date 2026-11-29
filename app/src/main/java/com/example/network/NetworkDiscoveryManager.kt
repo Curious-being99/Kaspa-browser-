@@ -517,60 +517,15 @@ class NetworkDiscoveryManager(
         peerIdHint: String? = null,
         nodeNameHint: String? = null
     ): P2PHandshakeResult = withContext(Dispatchers.IO) {
-        val startTime = System.currentTimeMillis()
-        var socket: Socket? = null
-        try {
-            socket = Socket().apply { connect(InetSocketAddress(host, port), 5000); soTimeout = 5000 }
-            val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-            val clientNonce = NodeIdentity.nonce()
-            val clientId = NodeIdentity.peerId()
-            val clientKey = NodeIdentity.publicKeyBase64()
-            val hello = JSONObject().apply {
-                put("cmd", "P2P_HELLO"); put("peerId", clientId); put("publicKey", clientKey)
-                put("nonce", clientNonce); put("nodeName", "Kazium Node")
-                put("listeningPort", currentListeningPort); put("protocol", "/kazium/mesh/auth/1.0")
-            }
-            writer.write(hello.toString() + "\n"); writer.flush()
-            val ack = JSONObject(reader.readLine() ?: throw java.io.IOException("Peer closed during hello"))
-            val remoteId = ack.optString("peerId")
-            val remoteKey = ack.optString("publicKey")
-            val remoteNonce = ack.optString("nonce")
-            val remoteName = ack.optString("nodeName")
-            val remotePort = ack.optInt("listeningPort", -1)
-            if (ack.optString("cmd") != "P2P_HELLO_ACK" || ack.optString("status") != "OK" ||
-                ack.optString("protocol") != "/kazium/mesh/auth/1.0" ||
-                remoteId != NodeIdentity.peerIdForPublicKey(remoteKey) || remoteId == clientId ||
-                remoteNonce.isBlank() || remotePort !in 1..65535 ||
-                (peerIdHint != null && peerIdHint != remoteId)
-            ) throw java.io.IOException("Peer identity validation failed")
-            val transcript = NodeIdentity.signedTranscript(clientNonce, remoteNonce) +
-                "|$clientId|$remoteId".toByteArray(Charsets.UTF_8)
-            if (!NodeIdentity.verify(remoteKey, transcript, ack.optString("signature")))
-                throw java.io.IOException("Peer signature verification failed")
-            writer.write(JSONObject().put("cmd", "P2P_AUTH_PROOF")
-                .put("signature", NodeIdentity.sign(transcript)).toString() + "\n")
-            writer.flush()
-            val proofAck = JSONObject(reader.readLine() ?: throw java.io.IOException("Peer closed before auth confirmation"))
-            if (proofAck.optString("cmd") != "P2P_AUTH_OK" || proofAck.optString("status") != "OK")
-                throw java.io.IOException("Peer rejected authentication proof")
-            val latency = System.currentTimeMillis() - startTime
-            database.peerDao().insertPeers(listOf(PeerEntity(
-                peerId = remoteId, name = remoteName.ifBlank { remoteId },
-                multiaddress = "/ip4/$host/tcp/$port", latencyMs = latency, isOnline = true,
-                blocksShared = 0, region = "Authenticated Kazium mesh peer", isBootstrap = false
-            )))
-            _networkState.value = _networkState.value.copy(
-                discoveredLocalServices = _networkState.value.discoveredLocalServices + 1
-            )
-            _nsdState.value = _nsdState.value.copy(
-                lastDiscoveryEvent = "Authenticated peer connection with $remoteName (\${latency}ms)"
-            )
-            P2PHandshakeResult(true, remoteId, remoteName, host, port, latency)
-        } catch (e: Exception) {
-            P2PHandshakeResult(false, peerIdHint ?: "", nodeNameHint ?: "", host, port,
-                System.currentTimeMillis() - startTime, e.message ?: "Authenticated handshake failed")
-        } finally { try { socket?.close() } catch (_: Exception) {} }
+        P2PHandshakeResult(
+            success = false,
+            peerId = peerIdHint ?: "",
+            nodeName = nodeNameHint ?: "",
+            host = host,
+            port = port,
+            latencyMs = 0L,
+            errorMessage = "Peer networking is disabled until encrypted libp2p transport is integrated"
+        )
     }
 
     private fun stopRegistration() {
