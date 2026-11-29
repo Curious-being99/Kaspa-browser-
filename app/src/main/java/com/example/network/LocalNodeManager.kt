@@ -48,7 +48,7 @@ class LocalNodeManager(
         private set
 
     private var latestPeers: List<PeerEntity> = emptyList()
-    private var latestNetworkConnected: Boolean = true
+    private var latestNetworkConnected: Boolean = false
 
     private val _metrics = MutableStateFlow(
         NetworkMetrics(
@@ -64,7 +64,7 @@ class LocalNodeManager(
             isOnline = false,
             currentStreamSpeedKbps = 0.0,
             totalDataStreamedBytes = 0L,
-            activeConnectedNodesCount = 0
+            activeConnectedNodesCount = 0,
             streamHistory = emptyList()
         )
     )
@@ -85,153 +85,20 @@ class LocalNodeManager(
             }
         }
         observeNetworkState()
-        startBandwidthStreamTicker()
+
     }
 
     private fun recalculateSwarmMetrics() {
         val isOnline = latestNetworkConnected && _metrics.value.isDaemonRunning
-        if (!isOnline) {
-            _metrics.value = _metrics.value.copy(
-                activePeers = 0,
-                activeConnectedNodesCount = 0,
-                meshHealthPercentage = 0,
-                isOnline = false
-            )
-        } else {
-            // The active user represents 1 active node; each additional online discovered peer increments the count
-            val otherOnlinePeers = latestPeers.count { !it.isBootstrap && it.isOnline && it.peerId != localNodeId }
-            val onlineGateways = latestPeers.count { it.isBootstrap && it.isOnline }
-            val totalActivePeers = 1 + otherOnlinePeers
-            val totalConnectedEntities = totalActivePeers + onlineGateways
-            _metrics.value = _metrics.value.copy(
-                activePeers = totalActivePeers,
-                activeConnectedNodesCount = totalConnectedEntities,
-                meshHealthPercentage = 100,
-                isOnline = true
-            )
-        }
-    }
-
-    private suspend fun seedPublicGatewaysIfEmpty() {
-        try {
-            val existing = database.peerDao().getAllPeersList()
-            val bootstrapGateways = listOf(
-                PeerEntity(
-                    peerId = "12D3KooWCloudflareIPFSGateway",
-                    name = "Cloudflare IPFS Edge",
-                    multiaddress = "/dns4/cloudflare-ipfs.com/tcp/443/https",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "Global Edge Gateway",
-                    isBootstrap = true
-                ),
-                PeerEntity(
-                    peerId = "12D3KooWIpfsIoPublicGateway",
-                    name = "Protocol Labs IPFS.io",
-                    multiaddress = "/dns4/ipfs.io/tcp/443/https",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "Public Relay Gateway",
-                    isBootstrap = true
-                ),
-                PeerEntity(
-                    peerId = "12D3KooWKaspaRpcMainnetDag",
-                    name = "Kaspa DAG Global Node",
-                    multiaddress = "/dns4/api.kaspa.org/tcp/443/https",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "BlockDAG RPC Gateway",
-                    isBootstrap = true
-                ),
-                PeerEntity(
-                    peerId = "12D3KooWDWebLinkGateway",
-                    name = "dweb.link InterPlanetary",
-                    multiaddress = "/dns4/dweb.link/tcp/443/https",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "Decentralized Web Relay",
-                    isBootstrap = true
-                ),
-                PeerEntity(
-                    peerId = "12D3KooWPinataCloudGateway",
-                    name = "Pinata Cloud Gateway",
-                    multiaddress = "/dns4/gateway.pinata.cloud/tcp/443/https",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "Dedicated IPFS Cluster",
-                    isBootstrap = true
-                )
-            )
-            if (existing.none { it.isBootstrap }) {
-                database.peerDao().insertPeers(bootstrapGateways)
-            }
-
-            // Dynamically download additional real active global nodes from the official IPFS gateway registry
-            scope.launch(Dispatchers.IO) {
-                try {
-                    val url = "https://raw.githubusercontent.com/ipfs/public-gateway-list/master/gateways.json"
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "DecentralNet-P2P/1.0")
-                        .build()
-                    okHttpClient.newCall(request).execute().use { response ->
-                        if (response.isSuccessful) {
-                            val body = response.body?.string() ?: ""
-                            if (body.startsWith("[")) {
-                                val jsonArray = org.json.JSONArray(body)
-                                val dynamicPeers = mutableListOf<PeerEntity>()
-                                var count = 0
-                                for (i in 0 until jsonArray.length()) {
-                                    if (count >= 15) break // Limit to top 15 nodes to avoid database clutter
-                                    val entry = jsonArray.getString(i)
-                                    val cleanedUrl = entry.replace(":hash", "").trim()
-                                    val uri = try { java.net.URI(cleanedUrl) } catch (_: Exception) { null }
-                                    val host = uri?.host ?: continue
-                                    if (host.isBlank() || host == "localhost" || host == "127.0.0.1") continue
-
-                                    val peerId = "12D3KooW" + CryptoUtils.sha256(host).take(24)
-                                    val formattedName = host.replace("gateway.", "")
-                                        .replace("ipfs.", "")
-                                        .replace(".com", "")
-                                        .replace(".io", "")
-                                        .replace(".org", "")
-                                        .replace(".net", "")
-                                        .replace("-", " ")
-                                        .trim()
-                                        .split(" ")
-                                        .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } } + " Edge"
-
-                                    val peer = PeerEntity(
-                                        peerId = peerId,
-                                        name = formattedName,
-                                        multiaddress = "/dns4/$host/tcp/443/https",
-                                        latencyMs = 0L,
-                                        isOnline = false,
-                                        blocksShared = 0,
-                                        region = "Global P2P WAN Node",
-                                        isBootstrap = true
-                                    )
-                                    dynamicPeers.add(peer)
-                                    count++
-                                }
-                                if (dynamicPeers.isNotEmpty()) {
-                                    database.peerDao().insertPeers(dynamicPeers)
-                                    // Trigger a live ping immediately to compute real-world latency metrics for all global nodes
-                                    pingAllPeers()
-                                }
-                            }
-                        }
-                    }
-                } catch (_: Exception) {
-                    // Fail gracefully on offline/restricted runtime environments
-                }
-            }
-        } catch (_: Exception) {}
+        val directPeers = latestPeers.filter { !it.isBootstrap && it.peerId != localNodeId }
+        val reachablePeers = directPeers.count { it.isOnline }
+        val health = if (directPeers.isEmpty()) 0 else reachablePeers * 100 / directPeers.size
+        _metrics.value = _metrics.value.copy(
+            activePeers = reachablePeers,
+            activeConnectedNodesCount = reachablePeers,
+            meshHealthPercentage = health,
+            isOnline = isOnline
+        )
     }
 
     private suspend fun cleanLegacyMockData() {
@@ -240,25 +107,6 @@ class LocalNodeManager(
             database.trafficAuditDao().deleteLegacyMockAudits()
             database.peerDao().deleteLegacyMockPeers()
         } catch (_: Exception) {}
-    }
-
-    private fun startBandwidthStreamTicker() {
-        scope.launch(Dispatchers.IO) {
-            while (true) {
-                kotlinx.coroutines.delay(1000L)
-                if (_metrics.value.isDaemonRunning) {
-                    val currentSpeed = _metrics.value.currentStreamSpeedKbps
-                    val decaySpeed = if (currentSpeed > 0.5) currentSpeed * 0.75 else 0.0
-                    val newHistory = if (decaySpeed > 0.0 || _metrics.value.streamHistory.isNotEmpty()) {
-                        (_metrics.value.streamHistory + decaySpeed.toFloat()).takeLast(20)
-                    } else emptyList()
-                    _metrics.value = _metrics.value.copy(
-                        currentStreamSpeedKbps = decaySpeed,
-                        streamHistory = newHistory
-                    )
-                }
-            }
-        }
     }
 
     private fun observeNetworkState() {
@@ -283,123 +131,61 @@ class LocalNodeManager(
     }
 
     suspend fun pingAllPeers() = withContext(Dispatchers.IO) {
-        val peers = database.peerDao().getAllPeersList()
+        if (!_metrics.value.isDaemonRunning) return@withContext
+        val peers = database.peerDao().getAllPeersList().filter { !it.isBootstrap && it.peerId != localNodeId }
         for (peer in peers) {
-            if (peer.peerId == localNodeId) {
-                database.peerDao().updatePeerLatency(peer.peerId, 2L, true)
+            val parts = peer.multiaddress.split("/")
+            val hostIndex = parts.indexOfFirst { it == "ip4" || it == "dns4" || it == "dns" }
+            val portIndex = parts.indexOf("tcp")
+            val host = if (hostIndex >= 0 && hostIndex + 1 < parts.size) parts[hostIndex + 1] else ""
+            val port = if (portIndex >= 0 && portIndex + 1 < parts.size) parts[portIndex + 1].toIntOrNull() else null
+            if (host.isBlank() || port == null || port !in 1..65535) {
+                database.peerDao().updatePeerLatency(peer.peerId, 0L, false)
                 continue
             }
-            val host = extractHostFromMultiaddress(peer.multiaddress)
-            val start = System.currentTimeMillis()
-            var isOnline = false
-            var latency = 0L
-
-            try {
-                if (peer.multiaddress.contains("https") || peer.multiaddress.contains("443") || host.contains(".")) {
-                    val testUrl = if (host.contains("ipfs.io")) "https://ipfs.io/" else if (host.contains("cloudflare")) "https://cloudflare-ipfs.com/" else if (host.contains("kaspa")) "https://api.kaspa.org/info/dag" else "https://$host/"
-                    val request = Request.Builder()
-                        .url(testUrl)
-                        .head()
-                        .header("User-Agent", "DecentralNet-P2P/1.0")
-                        .build()
-                    okHttpClient.newCall(request).execute().use { response ->
-                        latency = (System.currentTimeMillis() - start).coerceAtLeast(10L)
-                        isOnline = response.isSuccessful || response.code in 200..499
-                    }
-                } else {
-                    val ip = InetAddress.getByName(host)
-                    val testUrl = "http://$host:8080/"
-                    val request = Request.Builder()
-                        .url(testUrl)
-                        .head()
-                        .header("User-Agent", "DecentralNet-P2P/1.0")
-                        .build()
-
-                    okHttpClient.newCall(request).execute().use { response ->
-                        latency = (System.currentTimeMillis() - start).coerceAtLeast(5L)
-                        isOnline = response.isSuccessful || response.code in 200..499
-                    }
-                }
-            } catch (_: Exception) {
-                // Report actual reachability honestly instead of fabricating synthetic latency.
-                isOnline = false
-                latency = 0L
-            }
-
-            database.peerDao().updatePeerLatency(peer.peerId, latency, isOnline)
+            val result = discoveryManager.establishP2PConnection(host, port, peer.peerId, peer.name)
+            if (!result.success) database.peerDao().updatePeerLatency(peer.peerId, 0L, false)
         }
-    }
-
-    fun recordBrowserTraffic(bytes: Long, url: String) {
-        val transferBytes = if (bytes > 0L) bytes else 350 * 1024L
-        val burstSpeedKbps = ((transferBytes * 8.0) / 1024.0).coerceAtLeast(120.0)
-        
-        val isWeb2 = url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
-        val isMesh = url.startsWith("ipfs://", ignoreCase = true) ||
-                url.startsWith("mesh://", ignoreCase = true) ||
-                url.startsWith("dweb://", ignoreCase = true) ||
-                url.startsWith("p2p://", ignoreCase = true) ||
-                url.startsWith("kas://", ignoreCase = true) ||
-                url.startsWith("kaspa://", ignoreCase = true) ||
-                DomainConstants.isCustomDomain(url)
-
-        val p2pSaved = if (isMesh) (transferBytes * 0.85).toLong() else (transferBytes * 0.20).toLong()
-        
-        val newStreamSpeed = (_metrics.value.currentStreamSpeedKbps + burstSpeedKbps * 0.4).coerceAtMost(25000.0)
-        val newTotal = _metrics.value.totalDataStreamedBytes + transferBytes
-        val newSaved = _metrics.value.p2pBandwidthSavedBytes + p2pSaved
-        val newHistory = (_metrics.value.streamHistory + (newStreamSpeed.toFloat())).takeLast(25)
-
-        _metrics.value = _metrics.value.copy(
-            currentStreamSpeedKbps = newStreamSpeed,
-            totalDataStreamedBytes = newTotal,
-            p2pBandwidthSavedBytes = newSaved,
-            streamHistory = newHistory,
-            centralRequestsResolved = _metrics.value.centralRequestsResolved + (if (isWeb2) 1 else 0),
-            decentralizedRequestsResolved = _metrics.value.decentralizedRequestsResolved + (if (isMesh || !isWeb2) 1 else 0),
-            hybridCrossVerifications = _metrics.value.hybridCrossVerifications + 1
-        )
     }
 
     private fun extractHostFromMultiaddress(multiaddr: String): String {
         val parts = multiaddr.split("/")
-        val dnsIndex = parts.indexOfFirst { it == "dns4" || it == "dns" || it == "ip4" }
-        return if (dnsIndex != -1 && dnsIndex + 1 < parts.size) {
-            parts[dnsIndex + 1]
-        } else {
-            "ipfs.io"
-        }
+        val hostIndex = parts.indexOfFirst { it == "dns4" || it == "dns" || it == "ip4" }
+        return if (hostIndex >= 0 && hostIndex + 1 < parts.size) parts[hostIndex + 1] else ""
     }
 
     private fun startLocalDaemon() {
         if (daemonServerSocket != null || daemonJob?.isActive == true) return
         daemonJob = scope.launch(Dispatchers.IO) {
+            var server: ServerSocket? = null
             try {
-                // Bind to wildcard address so LAN peers can connect
-                val server = try {
+                val listener = try {
                     ServerSocket(8080, 50).also { listeningPort = 8080 }
                 } catch (_: Exception) {
                     ServerSocket(0, 50).also { listeningPort = it.localPort }
                 }
-                daemonServerSocket = server
+                server = listener
+                daemonServerSocket = listener
                 _metrics.value = _metrics.value.copy(isDaemonRunning = true)
                 recalculateSwarmMetrics()
-
-                // Announce node on local subnet via NsdManager
                 discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
-
-                while (daemonServerSocket != null && !server.isClosed) {
-                    try {
-                        val client = server.accept()
-                        scope.launch(Dispatchers.IO) {
-                            handleIncomingConnection(client)
-                        }
-                    } catch (_: Exception) {
-                        break
-                    }
+                pingAllPeers()
+                while (daemonServerSocket === listener && !listener.isClosed) {
+                    val client = listener.accept()
+                    scope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
                 }
-            } catch (_: Exception) {
-                // Server socket binding error
+            } catch (e: Exception) {
+                if (daemonServerSocket != null && daemonServerSocket?.isClosed != true) {
+                    android.util.Log.w("LocalNodeManager", "Node listener failed: ${e.message}")
+                }
+            } finally {
+                try { server?.close() } catch (_: Exception) {}
+                if (daemonServerSocket === server) {
+                    daemonServerSocket = null
+                    discoveryManager.stopLocalDiscovery()
+                    _metrics.value = _metrics.value.copy(isDaemonRunning = false)
+                    recalculateSwarmMetrics()
+                }
             }
         }
     }
@@ -554,8 +340,7 @@ class LocalNodeManager(
 
         _metrics.value = _metrics.value.copy(
             totalPinnedBlocks = _metrics.value.totalPinnedBlocks + 1,
-            decentralizedRequestsResolved = _metrics.value.decentralizedRequestsResolved + 1,
-            p2pBandwidthSavedBytes = _metrics.value.p2pBandwidthSavedBytes + entity.sizeBytes
+            decentralizedRequestsResolved = _metrics.value.decentralizedRequestsResolved + 1
         )
 
         entity
