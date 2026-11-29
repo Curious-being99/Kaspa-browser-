@@ -251,8 +251,8 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     )
                     RealMetricTile(
                         label = "Cross Checks",
-                        value = "Unavailable",
-                        unit = "No verified independent-source comparison engine",
+                        value = "On demand",
+                        unit = "Independent gateway body comparison during IPFS fetch; matched result is recorded in verification status",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
                         modifier = Modifier.weight(1f)
