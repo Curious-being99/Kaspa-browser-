@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -95,6 +96,7 @@ class NetworkDiscoveryManager(
 
     private val resolveMutex = Mutex()
     private var scanTimeoutJob: Job? = null
+    private val discoveredPeerIdsByService = ConcurrentHashMap<String, String>()
 
     init {
         monitorNetworkConnectivity()
@@ -173,6 +175,7 @@ class NetworkDiscoveryManager(
 
             val realIp = getRealLocalIpAddress()
             val iface = getRealActiveInterfaceName()
+            val previous = _networkState.value
 
             val natType = when {
                 !isConnected -> "Offline / Disconnected"
@@ -181,7 +184,7 @@ class NetworkDiscoveryManager(
                 else -> "Direct Link (${iface})"
             }
 
-            _networkState.value = _networkState.value.copy(
+            _networkState.value = previous.copy(
                 isConnected = isConnected,
                 isWifi = isWifi,
                 isCellular = isCellular,
@@ -189,6 +192,19 @@ class NetworkDiscoveryManager(
                 localIpV4Address = realIp,
                 natType = natType
             )
+
+            val networkChanged = previous.isConnected != isConnected ||
+                previous.interfaceName != iface || previous.localIpV4Address != realIp
+            if (networkChanged && _nsdState.value.isBroadcasting && currentListeningPort in 1..65535) {
+                val owner = localDiscoveryScope
+                owner.launch(Dispatchers.IO) {
+                    stopLocalDiscovery()
+                    if (isConnected) {
+                        delay(1_000)
+                        startLocalDiscoveryBroadcast(currentListeningPort, currentLocalPeerId, owner)
+                    }
+                }
+            }
         }
     }
 
@@ -367,6 +383,13 @@ class NetworkDiscoveryManager(
 
             override fun onServiceLost(service: NsdServiceInfo) {
                 Log.d(TAG, "NSD Service lost: ${service.serviceName}")
+                val peerId = service.attributes?.get("peerId")?.let { String(it) }
+                    ?: discoveredPeerIdsByService.remove(service.serviceName)
+                if (!peerId.isNullOrBlank()) {
+                    localDiscoveryScope.launch(Dispatchers.IO) {
+                        runCatching { database.peerDao().updatePeerStatus(peerId, false) }
+                    }
+                }
                 _nsdState.value = _nsdState.value.copy(
                     lastDiscoveryEvent = "Node went offline: ${service.serviceName}"
                 )
@@ -451,6 +474,7 @@ class NetworkDiscoveryManager(
                             }
 
                             Log.d(TAG, "NSD Service resolved: $nodeNameAttr at $host:$port (PeerID: $peerIdAttr)")
+                            if (peerIdAttr.isNotBlank()) discoveredPeerIdsByService[serviceInfo.serviceName] = peerIdAttr
 
                             _nsdState.value = _nsdState.value.copy(
                                 activeLocalNodesCount = _nsdState.value.activeLocalNodesCount + 1,
