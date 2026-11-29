@@ -242,9 +242,9 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RealMetricTile(
-                        label = "Bandwidth Saved",
-                        value = "Unavailable",
-                        unit = "No measured savings baseline or byte accounting",
+                        label = "P2P Data Served",
+                        value = "${metrics.p2pBandwidthSavedBytes}",
+                        unit = "Bytes successfully written to P2P response stream (not savings)",
                         icon = Icons.Default.Wifi,
                         color = VioletBridge,
                         modifier = Modifier.weight(1f)
