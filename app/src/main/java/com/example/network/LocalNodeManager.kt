@@ -69,6 +69,8 @@ class LocalNodeManager(
             try {
                 database.peerDao().deleteBootstrapPeers()
                 database.peerDao().deleteLegacyMockPeers()
+                database.contentDao().deleteLegacyMockContents()
+                database.trafficAuditDao().deleteLegacyMockAudits()
             } catch (e: Exception) {
                 android.util.Log.w("LocalNodeManager", "Legacy peer cleanup failed: ${e.message}")
             }
@@ -94,7 +96,7 @@ class LocalNodeManager(
         val health = if (directPeers.isEmpty()) 0 else reachablePeers * 100 / directPeers.size
         _metrics.value = _metrics.value.copy(
             activePeers = reachablePeers,
-            activeConnectedNodesCount = reachablePeers,
+            activeConnectedNodesCount = reachablePeers + if (_metrics.value.isDaemonRunning) 1 else 0,
             meshHealthPercentage = health,
             isOnline = isOnline
         )
