@@ -434,8 +434,7 @@ class NetworkDiscoveryManager(
                         override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
                             val host = serviceInfo.host?.hostAddress ?: return
                             val port = serviceInfo.port
-                            val peerIdAttr = serviceInfo.attributes?.get("peerId")?.let { String(it) }
-                                ?: "12D3KooWLAN${host.replace(".", "")}p$port"
+                            val peerIdAttr = serviceInfo.attributes?.get("peerId")?.let { String(it) }.orEmpty()
                             val nodeNameAttr = serviceInfo.attributes?.get("nodeName")?.let { String(it) }
                                 ?: serviceInfo.serviceName
 
@@ -452,14 +451,16 @@ class NetworkDiscoveryManager(
                                 lastDiscoveryEvent = "Discovered peer $nodeNameAttr on $host:$port"
                             )
 
-                            // Initiate real P2P Connection & Handshake with discovered local node
-                            scope.launch(Dispatchers.IO) {
-                                establishP2PConnection(
-                                    host = host,
-                                    port = port,
-                                    peerIdHint = peerIdAttr,
-                                    nodeNameHint = nodeNameAttr
-                                )
+                            // Only connect to peers advertising a peer identity attribute.
+                            if (peerIdAttr.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$"))) {
+                                scope.launch(Dispatchers.IO) {
+                                    establishP2PConnection(
+                                        host = host,
+                                        port = port,
+                                        peerIdHint = peerIdAttr,
+                                        nodeNameHint = nodeNameAttr
+                                    )
+                                }
                             }
                         }
                     })
