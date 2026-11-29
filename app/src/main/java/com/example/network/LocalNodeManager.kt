@@ -83,16 +83,22 @@ class LocalNodeManager(
             }
         }
 
-        // Registry discovery and live HTTPS checks do not require the local node listener.
+        // Public gateways are independent of the local node. Refresh the real
+        // registry and probe every listed gateway periodically; never retain stale
+        // success values when the registry or network cannot be reached.
         scope.launch(Dispatchers.IO) {
-            try {
-                _publicGatewayStatuses.value = PublicGatewayRegistry.discoverAndCheck()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.w("LocalNodeManager", "Public gateway discovery failed: ${e.message}")
-            } finally {
-                _gatewayDiscoveryComplete.value = true
+            while (isActive) {
+                try {
+                    _publicGatewayStatuses.value = PublicGatewayRegistry.discoverAndCheck()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    _publicGatewayStatuses.value = emptyList()
+                    android.util.Log.w("LocalNodeManager", "Public gateway discovery failed: ${e.message}")
+                } finally {
+                    _gatewayDiscoveryComplete.value = true
+                }
+                delay(15 * 60 * 1000L)
             }
         }
 
