@@ -4867,6 +4867,9 @@ class DecentralViewModel(
                     } catch (_: Exception) {}
                 } else {
                     val result = resolver.resolve(target, _selectedProtocol.value, _desktopModeEnabled.value, _searchEngine.value.baseUrl)
+                    if (result.verificationStatus == VerificationStatus.MIRROR_MATCHED) {
+                        nodeManager.recordVerifiedGatewayCrossCheck()
+                    }
                     if (_navigationSessionId.value == currentSessionId) {
                         _currentResource.value = result
                         verifyResourceIntegrity(notifyUser = false)
