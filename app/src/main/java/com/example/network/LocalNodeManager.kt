@@ -34,7 +34,7 @@ class LocalNodeManager(
 
     private var daemonServerSocket: ServerSocket? = null
     private var daemonJob: Job? = null
-    var listeningPort: Int = 8080
+    var listeningPort: Int = 0
         private set
 
     private var latestPeers: List<PeerEntity> = emptyList()
@@ -146,11 +146,7 @@ class LocalNodeManager(
         daemonJob = scope.launch(Dispatchers.IO) {
             var server: ServerSocket? = null
             try {
-                val listener = try {
-                    ServerSocket(8080, 50).also { listeningPort = 8080 }
-                } catch (_: Exception) {
-                    ServerSocket(0, 50).also { listeningPort = it.localPort }
-                }
+                val listener = ServerSocket(0, 50).also { listeningPort = it.localPort }
                 server = listener
                 daemonServerSocket = listener
                 _metrics.value = _metrics.value.copy(isDaemonRunning = true)
@@ -203,16 +199,7 @@ class LocalNodeManager(
                     writer.flush()
                     return@withContext
                 }
-                database.peerDao().insertPeers(listOf(PeerEntity(
-                    peerId = incomingPeerId,
-                    name = incomingNodeName.ifBlank { incomingPeerId },
-                    multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
-                    latencyMs = 0L,
-                    isOnline = true,
-                    blocksShared = 0,
-                    region = "Direct TCP peer",
-                    isBootstrap = false
-                )))
+                // Inbound IDs are self-asserted; only outbound handshake verification may register a peer.
                 val ack = JSONObject().apply {
                     put("cmd", "P2P_HANDSHAKE_ACK")
                     put("status", "OK")
