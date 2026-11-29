@@ -105,6 +105,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
     }
 
     val metrics by viewModel.metrics.collectAsState()
+    val kaspaNetworkStats by viewModel.kaspaNetworkStats.collectAsState()
     val peers by viewModel.peers.collectAsState()
     val nsdState by viewModel.nsdState.collectAsState()
     val clipboardManager = LocalClipboardManager.current
@@ -250,6 +251,27 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                         unit = "Independent gateway SHA-256 byte matches",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    RealMetricTile(
+                        label = "Kaspa DAG Blocks",
+                        value = kaspaNetworkStats?.blockCount?.toString() ?: "Unavailable",
+                        unit = kaspaNetworkStats?.let { "${it.networkName} · live REST data" } ?: "Live data unavailable for selected network",
+                        icon = Icons.Default.Dns,
+                        color = ElectricCyan,
+                        modifier = Modifier.weight(1f)
+                    )
+                    RealMetricTile(
+                        label = "Virtual DAA Score",
+                        value = kaspaNetworkStats?.virtualDaaScore?.toString() ?: "Unavailable",
+                        unit = kaspaNetworkStats?.let { "Kaspa virtual DAA score · live REST data" } ?: "Not reported by the selected network endpoint",
+                        icon = Icons.Default.NetworkCheck,
+                        color = VioletBridge,
                         modifier = Modifier.weight(1f)
                     )
                 }
