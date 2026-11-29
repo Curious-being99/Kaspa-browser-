@@ -58,7 +58,8 @@
         <service
             android:name=".network.KaziumNodeService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice"
+            android:stopWithTask="false" />
         <service
             android:name=".util.BrowserMediaPlaybackService"
             android:exported="false"
