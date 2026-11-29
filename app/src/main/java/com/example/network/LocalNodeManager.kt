@@ -76,18 +76,15 @@ class LocalNodeManager(
         scope.launch(Dispatchers.IO) {
             try {
                 database.peerDao().deleteBootstrapPeers()
-                database.peerDao().deleteLegacyMockPeers()
-                database.contentDao().deleteLegacyMockContents()
-                database.trafficAuditDao().deleteLegacyMockAudits()
+                cleanLegacyMockData()
             } catch (e: Exception) {
                 android.util.Log.w("LocalNodeManager", "Legacy peer cleanup failed: ${e.message}")
             }
         }
 
-        // Public gateway discovery is independent of the opt-in local node listener.
+        // Registry discovery and live HTTPS checks do not require the local node listener.
         scope.launch(Dispatchers.IO) {
             try {
-                // Discover public HTTPS gateways independently; these are not P2P peer identities.
                 _publicGatewayStatuses.value = PublicGatewayRegistry.discoverAndCheck()
             } catch (e: CancellationException) {
                 throw e
@@ -109,6 +106,12 @@ class LocalNodeManager(
         }
         observeNetworkState()
 
+    }
+
+    private suspend fun cleanLegacyMockData() {
+        database.contentDao().deleteLegacyMockContents()
+        database.trafficAuditDao().deleteLegacyMockAudits()
+        database.peerDao().deleteLegacyMockPeers()
     }
 
     private fun recalculateSwarmMetrics() {
