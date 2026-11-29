@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -169,38 +170,48 @@ class LocalNodeManager(
     fun startDaemon(ownerScope: CoroutineScope = scope) {
         if (daemonServerSocket != null || daemonJob?.isActive == true) return
         daemonJob = ownerScope.launch(Dispatchers.IO) {
-            var server: ServerSocket? = null
-            try {
-                val listener = ServerSocket(0, 50).also { listeningPort = it.localPort }
-                server = listener
-                daemonServerSocket = listener
-                _metrics.value = _metrics.value.copy(isDaemonRunning = true)
-                recalculateSwarmMetrics()
-                discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId, ownerScope)
-                pingAllPeers()
-                peerRefreshJob = ownerScope.launch(Dispatchers.IO) {
-                    while (daemonServerSocket === listener && !listener.isClosed) {
-                        delay(30_000)
-                        if (daemonServerSocket === listener && !listener.isClosed) pingAllPeers()
+            var retryDelayMs = 1_000L
+            while (isActive) {
+                var listener: ServerSocket? = null
+                try {
+                    listener = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(java.net.InetSocketAddress(0), 50)
                     }
-                }
-                while (daemonServerSocket === listener && !listener.isClosed) {
-                    val client = listener.accept()
-                    ownerScope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
-                }
-            } catch (e: Exception) {
-                if (daemonServerSocket != null && daemonServerSocket?.isClosed != true) {
-                    android.util.Log.w("LocalNodeManager", "Node listener failed: ${e.message}")
-                }
-            } finally {
-                try { server?.close() } catch (_: Exception) {}
-                if (daemonServerSocket === server) {
-                    daemonServerSocket = null
+                    daemonServerSocket = listener
+                    listeningPort = listener.localPort
+                    _metrics.value = _metrics.value.copy(isDaemonRunning = true)
+                    recalculateSwarmMetrics()
+                    discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId, ownerScope)
+                    retryDelayMs = 1_000L
+                    pingAllPeers()
+                    peerRefreshJob?.cancel()
+                    peerRefreshJob = ownerScope.launch(Dispatchers.IO) {
+                        while (isActive && daemonServerSocket === listener && !listener.isClosed) {
+                            delay(30_000)
+                            if (daemonServerSocket === listener && !listener.isClosed) pingAllPeers()
+                        }
+                    }
+                    while (isActive && daemonServerSocket === listener && !listener.isClosed) {
+                        val client = listener.accept()
+                        ownerScope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
+                    }
+                } catch (e: java.net.SocketException) {
+                    if (isActive) android.util.Log.w("LocalNodeManager", "Node listener socket failed; restarting: ${e.message}")
+                } catch (e: Exception) {
+                    if (isActive) android.util.Log.w("LocalNodeManager", "Node listener failed; restarting: ${e.message}")
+                } finally {
+                    try { listener?.close() } catch (_: Exception) {}
+                    if (daemonServerSocket === listener) daemonServerSocket = null
                     peerRefreshJob?.cancel()
                     peerRefreshJob = null
                     discoveryManager.stopLocalDiscovery()
                     _metrics.value = _metrics.value.copy(isDaemonRunning = false)
                     recalculateSwarmMetrics()
+                }
+                if (isActive) {
+                    delay(retryDelayMs)
+                    retryDelayMs = (retryDelayMs * 2).coerceAtMost(30_000L)
                 }
             }
         }
