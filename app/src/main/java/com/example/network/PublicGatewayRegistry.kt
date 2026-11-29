@@ -65,10 +65,14 @@ object PublicGatewayRegistry {
         val gateways = fetchGatewayBases().filter { base ->
             runCatching { URL(base).host.lowercase() }.getOrNull()?.let { it != primaryHost } == true
         }.distinctBy { runCatching { URL(it).host.lowercase() }.getOrNull() }
+        val primaryHash = CryptoUtils.sha256Bytes(primaryBody)
         coroutineScope {
             gateways.take(4).map { gateway ->
                 async(Dispatchers.IO) { fetchFromGateway(gateway, cid) }
-            }.awaitAll().filterNotNull().filter { it.body.contentEquals(primaryBody) }
+            }.awaitAll().filterNotNull().filter { result ->
+                result.sha256.equals(primaryHash, ignoreCase = true) &&
+                    result.body.contentEquals(primaryBody)
+            }
         }
     }
 
