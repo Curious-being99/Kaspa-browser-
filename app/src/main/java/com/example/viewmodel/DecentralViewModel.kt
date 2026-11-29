@@ -411,7 +411,7 @@ class DecentralViewModel(
     private val kaspaWalletService = KaspaWalletService()
     val walletService: KaspaWalletService get() = kaspaWalletService
     private val resolver = DualStackResolver(database, kaspaWalletService)
-    val nodeManager = LocalNodeManager(application, database, viewModelScope)
+    val nodeManager = com.example.network.KaziumNodeRuntime.manager(application)
 
     val metrics: StateFlow<NetworkMetrics> = nodeManager.metrics
     val nsdState = nodeManager.discoveryManager.nsdState
@@ -4974,7 +4974,13 @@ class DecentralViewModel(
     }
 
     fun toggleDaemon() {
-        nodeManager.toggleDaemon()
+        val action = if (metrics.value.isDaemonRunning) {
+            com.example.network.KaziumNodeService.ACTION_STOP
+        } else {
+            com.example.network.KaziumNodeService.ACTION_START
+        }
+        val intent = android.content.Intent(application, com.example.network.KaziumNodeService::class.java).setAction(action)
+        androidx.core.content.ContextCompat.startForegroundService(application, intent)
     }
 
     fun scanLocalNsdNetwork() {
