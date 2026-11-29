@@ -14,15 +14,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.TimeUnit
 
 class LocalNodeManager(
     private val context: Context,
@@ -34,13 +31,6 @@ class LocalNodeManager(
     } catch (e: Exception) {
         CryptoUtils.generatePeerId()
     }
-
-    private val okHttpClient = CronetClientFactory.buildClient(
-        OkHttpClient.Builder()
-            .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(4, TimeUnit.SECONDS)
-    )
 
     private var daemonServerSocket: ServerSocket? = null
     private var daemonJob: Job? = null
@@ -108,14 +98,6 @@ class LocalNodeManager(
             meshHealthPercentage = health,
             isOnline = isOnline
         )
-    }
-
-    private suspend fun cleanLegacyMockData() {
-        try {
-            database.contentDao().deleteLegacyMockContents()
-            database.trafficAuditDao().deleteLegacyMockAudits()
-            database.peerDao().deleteLegacyMockPeers()
-        } catch (_: Exception) {}
     }
 
     private fun observeNetworkState() {
@@ -371,12 +353,6 @@ class LocalNodeManager(
             startLocalDaemon()
             scope.launch(Dispatchers.IO) { pingAllPeers() }
         }
-    }
-
-    fun addP2pBandwidth(bytes: Long) {
-        _metrics.value = _metrics.value.copy(
-            p2pBandwidthSavedBytes = _metrics.value.p2pBandwidthSavedBytes + bytes
-        )
     }
 
 }
