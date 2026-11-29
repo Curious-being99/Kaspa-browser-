@@ -487,7 +487,7 @@ class NetworkDiscoveryManager(
                             )
 
                             // Only connect to peers advertising a peer identity attribute.
-                            if (peerIdAttr.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$"))) {
+                            if (peerIdAttr.matches(Regex("^kz1[a-fA-F0-9]{64}$"))) {
                                 localDiscoveryScope.launch(Dispatchers.IO) {
                                     establishP2PConnection(
                                         host = host,
