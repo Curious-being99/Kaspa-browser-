@@ -115,6 +115,12 @@ class LocalNodeManager(
         database.peerDao().deleteLegacyMockPeers()
     }
 
+    fun recordVerifiedGatewayCrossCheck() {
+        _metrics.value = _metrics.value.copy(
+            hybridCrossVerifications = _metrics.value.hybridCrossVerifications + 1
+        )
+    }
+
     private fun recalculateSwarmMetrics() {
         val isOnline = latestNetworkConnected && _metrics.value.isDaemonRunning
         val directPeers = latestPeers.filter { !it.isBootstrap && it.peerId != localNodeId }
