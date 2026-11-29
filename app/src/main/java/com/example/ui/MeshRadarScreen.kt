@@ -226,7 +226,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Public Gateways",
                         value = if (gatewayRegistryLoaded) "${gatewayStatuses.count { it.reachable }}/${gatewayStatuses.size}" else "Checking",
-                        unit = if (gatewayRegistryLoaded) "Live HTTPS registry and endpoint checks" else "Loading live gateway registry",
+                        unit = if (gatewayRegistryLoaded) "Live registry · real IPFS CID retrieval checks" else "Loading live gateway registry",
                         icon = Icons.Default.Language,
                         color = ElectricCyan,
                         modifier = Modifier.weight(1f)
