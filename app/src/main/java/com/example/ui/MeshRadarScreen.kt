@@ -209,14 +209,14 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Active Peers",
                         value = "${metrics.activePeers}",
-                        unit = if (metrics.activePeers <= 1) "1 Local Node" else "${metrics.activePeers} Swarm Nodes",
+                        unit = if (metrics.activePeers == 0) "No verified remote peers" else "${metrics.activePeers} verified remote peers",
                         icon = Icons.Default.Hub,
                         color = EmeraldMesh,
                         modifier = Modifier.weight(1f)
                     )
                     RealMetricTile(
                         label = "Public Gateways",
-                        value = "${peers.count { it.isBootstrap && it.isOnline }}/${peers.count { it.isBootstrap }.coerceAtLeast(1)}",
+                        value = "${peers.count { it.isBootstrap && it.isOnline }}/${peers.count { it.isBootstrap }}",
                         unit = "Live Relays",
                         icon = Icons.Default.Language,
                         color = ElectricCyan,
@@ -230,7 +230,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Bandwidth Saved",
                         value = "${(metrics.p2pBandwidthSavedBytes / 1024 / 1024.0).let { "%.1f".format(it) }} MB",
-                        unit = "P2P Offloaded",
+                        unit = "Measured P2P savings",
                         icon = Icons.Default.Wifi,
                         color = VioletBridge,
                         modifier = Modifier.weight(1f)
@@ -238,7 +238,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Cross Checks",
                         value = "${metrics.hybridCrossVerifications}",
-                        unit = "Verified Blocks",
+                        unit = "Verified content matches",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
                         modifier = Modifier.weight(1f)
