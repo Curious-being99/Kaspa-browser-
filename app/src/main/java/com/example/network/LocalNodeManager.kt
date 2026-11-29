@@ -28,7 +28,7 @@ class LocalNodeManager(
     private val database: AppDatabase,
     private val scope: CoroutineScope
 ) {
-    val localNodeId: String = CryptoUtils.getOrCreateLocalPeerId(context)
+    val localNodeId: String = NodeIdentity.peerId()
 
     private var daemonServerSocket: ServerSocket? = null
     private var daemonJob: Job? = null
@@ -237,43 +237,60 @@ class LocalNodeManager(
             val remoteHost = client.inetAddress?.hostAddress ?: return@withContext
 
             if (requestLine.startsWith("{")) {
-                val reqJson = JSONObject(requestLine)
-                val incomingPeerId = reqJson.optString("fromPeerId")
-                val incomingNodeName = reqJson.optString("fromNodeName")
-                val incomingPort = reqJson.optInt("listeningPort", -1)
-                val validHandshake = reqJson.optString("cmd") == "P2P_HANDSHAKE" &&
-                    reqJson.optString("protocol") == "/dnet/p2p/1.0.0" &&
-                    incomingPeerId.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$")) &&
-                    incomingPeerId != localNodeId &&
-                    incomingPort in 1..65535
-                if (!validHandshake) {
-                    writer.write(JSONObject().put("status", "ERR").put("error", "Invalid handshake").toString() + "\n")
+                val hello = JSONObject(requestLine)
+                val clientId = hello.optString("peerId")
+                val clientKey = hello.optString("publicKey")
+                val clientNonce = hello.optString("nonce")
+                val clientPort = hello.optInt("listeningPort", -1)
+                val clientName = hello.optString("nodeName")
+                if (hello.optString("cmd") != "P2P_HELLO" ||
+                    clientId != NodeIdentity.peerIdForPublicKey(clientKey) ||
+                    clientId == localNodeId || clientNonce.isBlank() || clientPort !in 1..65535
+                ) {
+                    writer.write(JSONObject().put("status", "ERR").put("error", "Invalid peer identity").toString() + "\n")
                     writer.flush()
                     return@withContext
                 }
-                // Inbound IDs are self-asserted. Record the observation, but keep it offline until
-                // an outbound handshake independently verifies reachability.
-                database.peerDao().insertPeers(listOf(PeerEntity(
-                    peerId = incomingPeerId,
-                    name = incomingNodeName.ifBlank { incomingPeerId },
-                    multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
-                    latencyMs = 0L,
-                    isOnline = false,
-                    blocksShared = 0,
-                    region = "Inbound TCP observed; identity unverified",
-                    isBootstrap = false
-                )))
-                val ack = JSONObject().apply {
-                    put("cmd", "P2P_HANDSHAKE_ACK")
+                val serverNonce = NodeIdentity.nonce()
+                val transcript = NodeIdentity.signedTranscript(clientNonce, serverNonce) +
+                    "|$clientId|$localNodeId".toByteArray(Charsets.UTF_8)
+                val serverSignature = NodeIdentity.sign(transcript)
+                val helloAck = JSONObject().apply {
+                    put("cmd", "P2P_HELLO_ACK")
                     put("status", "OK")
                     put("peerId", localNodeId)
+                    put("publicKey", NodeIdentity.publicKeyBase64())
+                    put("nonce", serverNonce)
+                    put("signature", serverSignature)
                     put("nodeName", "Kazium Node")
                     put("listeningPort", listeningPort)
-                    put("protocol", "/dnet/p2p/1.0.0")
+                    put("protocol", "/kazium/mesh/auth/1.0")
                 }
-                writer.write(ack.toString() + "\n")
+                writer.write(helloAck.toString() + "\n")
                 writer.flush()
-            } else if (requestLine.startsWith("GET /ipfs/") || requestLine.startsWith("GET /block/")) {
+                val proofLine = reader.readLine() ?: return@withContext
+                val proof = JSONObject(proofLine)
+                val clientSignature = proof.optString("signature")
+                if (proof.optString("cmd") != "P2P_AUTH_PROOF" ||
+                    !NodeIdentity.verify(clientKey, transcript, clientSignature)
+                ) {
+                    writer.write(JSONObject().put("status", "ERR").put("error", "Authentication failed").toString() + "\n")
+                    writer.flush()
+                    return@withContext
+                }
+                database.peerDao().insertPeers(listOf(PeerEntity(
+                    peerId = clientId,
+                    name = clientName.ifBlank { clientId },
+                    multiaddress = "/ip4/$remoteHost/tcp/$clientPort",
+                    latencyMs = 0L,
+                    isOnline = true,
+                    blocksShared = 0,
+                    region = "Authenticated direct peer",
+                    isBootstrap = false
+                )))
+                writer.write(JSONObject().put("cmd", "P2P_AUTH_OK").put("status", "OK").toString() + "\n")
+                writer.flush()
+            }            } else if (requestLine.startsWith("GET /ipfs/") || requestLine.startsWith("GET /block/")) {
                 // P2P Block retrieval request
                 val path = requestLine.split(" ").getOrNull(1) ?: ""
                 val rawCid = path.substringAfterLast("/").substringBefore("?").substringBefore("#")
