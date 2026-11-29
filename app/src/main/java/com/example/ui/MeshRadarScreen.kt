@@ -65,7 +65,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -83,7 +82,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PeerEntity
-import com.example.network.PublicGatewayRegistry
 import com.example.network.PublicGatewayStatus
 import com.example.model.NetworkMetrics
 import com.example.ui.theme.AmberCentral
@@ -113,17 +111,8 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
 
     var peerFilter by remember { mutableStateOf("ALL") }
     var showConnectDialog by remember { mutableStateOf(false) }
-    var gatewayStatuses by remember { mutableStateOf<List<PublicGatewayStatus>>(emptyList()) }
-    var gatewayRegistryLoaded by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        try {
-            gatewayStatuses = PublicGatewayRegistry.discoverAndCheck()
-        } catch (_: Exception) {
-            gatewayStatuses = emptyList()
-        } finally {
-            gatewayRegistryLoaded = true
-        }
-    }
+    val gatewayStatuses by viewModel.nodeManager.publicGatewayStatuses.collectAsState()
+    val gatewayRegistryLoaded = gatewayStatuses.isNotEmpty()
 
     val filteredPeers = remember(peers, peerFilter) {
         when (peerFilter) {
