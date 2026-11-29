@@ -199,7 +199,18 @@ class LocalNodeManager(
                     writer.flush()
                     return@withContext
                 }
-                // Inbound IDs are self-asserted; only outbound handshake verification may register a peer.
+                // Inbound IDs are self-asserted. Record the observation, but keep it offline until
+                // an outbound handshake independently verifies reachability.
+                database.peerDao().insertPeers(listOf(PeerEntity(
+                    peerId = incomingPeerId,
+                    name = incomingNodeName.ifBlank { incomingPeerId },
+                    multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
+                    latencyMs = 0L,
+                    isOnline = false,
+                    blocksShared = 0,
+                    region = "Inbound TCP observed; identity unverified",
+                    isBootstrap = false
+                )))
                 val ack = JSONObject().apply {
                     put("cmd", "P2P_HANDSHAKE_ACK")
                     put("status", "OK")
