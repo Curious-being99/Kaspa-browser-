@@ -217,7 +217,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Public Gateways",
                         value = "${peers.count { it.isBootstrap && it.isOnline }}/${peers.count { it.isBootstrap }}",
-                        unit = "Live Relays",
+                        unit = if (peers.any { it.isBootstrap }) "Reachable / registered" else "No gateway registry configured",
                         icon = Icons.Default.Language,
                         color = ElectricCyan,
                         modifier = Modifier.weight(1f)
@@ -230,7 +230,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Bandwidth Saved",
                         value = "${(metrics.p2pBandwidthSavedBytes / 1024 / 1024.0).let { "%.1f".format(it) }} MB",
-                        unit = "Measured P2P savings",
+                        unit = "No verified savings accounting available",
                         icon = Icons.Default.Wifi,
                         color = VioletBridge,
                         modifier = Modifier.weight(1f)
@@ -238,7 +238,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     RealMetricTile(
                         label = "Cross Checks",
                         value = "${metrics.hybridCrossVerifications}",
-                        unit = "Verified content matches",
+                        unit = "Independent source checks unavailable",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
                         modifier = Modifier.weight(1f)
