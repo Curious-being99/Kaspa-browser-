@@ -139,12 +139,6 @@ class LocalNodeManager(
         }
     }
 
-    private fun extractHostFromMultiaddress(multiaddr: String): String {
-        val parts = multiaddr.split("/")
-        val hostIndex = parts.indexOfFirst { it == "dns4" || it == "dns" || it == "ip4" }
-        return if (hostIndex >= 0 && hostIndex + 1 < parts.size) parts[hostIndex + 1] else ""
-    }
-
     private fun startLocalDaemon() {
         if (daemonServerSocket != null || daemonJob?.isActive == true) return
         daemonJob = scope.launch(Dispatchers.IO) {
@@ -351,7 +345,6 @@ class LocalNodeManager(
             stopLocalDaemon()
         } else {
             startLocalDaemon()
-            scope.launch(Dispatchers.IO) { pingAllPeers() }
         }
     }
 
