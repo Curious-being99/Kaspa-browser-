@@ -4849,18 +4849,18 @@ class DecentralViewModel(
             try {
                 if (isHttp) {
                     // For direct HTTP/HTTPS web loading, WebView itself handles network fetching, DNS, and page rendering natively.
-                    // Do NOT overwrite _currentResource with dummy data, which causes Compose to recompose AndroidView and reload the page a 2nd time!
-try {
+                    // WebView network transfer size and latency are not exposed here.
+                    try {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             database.trafficAuditDao().insertAudit(
                                 com.example.data.TrafficAuditEntity(
                                     timestamp = System.currentTimeMillis(),
                                     url = target,
                                     protocol = NetworkProtocol.CENTRALIZED_HTTP.name,
-                                    routeTaken = "Direct High-Speed Web Stack: $httpHost",
-                                    latencyMs = 10L,
-                                    isTamperProof = true,
-                                    verificationSummary = "Status: VERIFIED_TAMPER_PROOF | Hash: ${com.example.network.CryptoUtils.sha256(target).take(12)}..."
+                                    routeTaken = "Direct WebView load; transfer metrics unavailable",
+                                    latencyMs = 0L,
+                                    isTamperProof = false,
+                                    verificationSummary = "HTTP content was not integrity-verified by this audit"
                                 )
                             )
                         }
@@ -4870,13 +4870,6 @@ try {
                     if (_navigationSessionId.value == currentSessionId) {
                         _currentResource.value = result
                         verifyResourceIntegrity(notifyUser = false)
-if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P || 
-                            result.resolvedProtocol == NetworkProtocol.HYBRID_COEXISTENCE) {
-                            if (result.verificationStatus == VerificationStatus.VERIFIED_TAMPER_PROOF ||
-                                result.verificationStatus == VerificationStatus.MIRROR_MATCHED) {
-
-                            }
-                        }
                     }
                 }
                 android.util.Log.d("BrowserGateway", "resolveUrl: finish - target='$target', sessionId=$currentSessionId")
