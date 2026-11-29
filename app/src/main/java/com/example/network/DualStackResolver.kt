@@ -840,7 +840,7 @@ class DualStackResolver(
                 contentType = localContent.contentType,
                 sizeBytes = localContent.sizeBytes,
                 latencyMs = p2pLatency,
-                centralizedUrl = localContent.centralizedMirrorUrl ?: "https://ipfs.io/ipfs/${localContent.cid}",
+                centralizedUrl = localContent.centralizedMirrorUrl,
                 centralizedLatencyMs = centralLatency,
                 centralizedIp = maskedCentralIp,
                 decentralizedPeersCount = onlinePeers,
