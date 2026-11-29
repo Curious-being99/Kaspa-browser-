@@ -91,6 +91,7 @@ class NetworkDiscoveryManager(
     private var discoveryListener: NsdManager.DiscoveryListener? = null
     private var currentListeningPort: Int = 8080
     private var currentLocalPeerId: String = ""
+    @Volatile private var localDiscoveryScope: CoroutineScope = scope
 
     private val resolveMutex = Mutex()
     private var scanTimeoutJob: Job? = null
@@ -255,7 +256,11 @@ class NetworkDiscoveryManager(
     /**
      * Announces this node on the local Wi-Fi/LAN via Android NsdManager (DNS-SD / mDNS).
      */
-    fun startLocalDiscoveryBroadcast(listeningPort: Int, localPeerId: String) {
+    fun startLocalDiscoveryBroadcast(
+        listeningPort: Int,
+        localPeerId: String,
+        ownerScope: CoroutineScope = scope
+    ) {
         if (nsdManager == null) {
             _nsdState.value = _nsdState.value.copy(
                 lastDiscoveryEvent = "NSD Service unavailable on this device subsystem"
@@ -265,6 +270,7 @@ class NetworkDiscoveryManager(
 
         currentListeningPort = listeningPort
         currentLocalPeerId = localPeerId
+        localDiscoveryScope = ownerScope
         acquireMulticastLock()
 
         stopRegistration()
@@ -423,7 +429,7 @@ class NetworkDiscoveryManager(
 
     @Suppress("DEPRECATION")
     private fun resolveDiscoveredService(service: NsdServiceInfo) {
-        scope.launch(Dispatchers.IO) {
+        localDiscoveryScope.launch(Dispatchers.IO) {
             resolveMutex.withLock {
                 try {
                     nsdManager?.resolveService(service, object : NsdManager.ResolveListener {
@@ -453,7 +459,7 @@ class NetworkDiscoveryManager(
 
                             // Only connect to peers advertising a peer identity attribute.
                             if (peerIdAttr.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$"))) {
-                                scope.launch(Dispatchers.IO) {
+                                localDiscoveryScope.launch(Dispatchers.IO) {
                                     establishP2PConnection(
                                         host = host,
                                         port = port,
@@ -583,5 +589,6 @@ class NetworkDiscoveryManager(
             isScanning = false,
             lastDiscoveryEvent = "NSD discovery service stopped"
         )
+        localDiscoveryScope = scope
     }
 }
