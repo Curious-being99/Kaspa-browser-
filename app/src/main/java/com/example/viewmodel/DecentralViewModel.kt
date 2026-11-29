@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.map
 import com.example.model.KaspaWalletState
 import com.example.model.KaspaTransactionItem
 import com.example.model.NetworkMetrics
+import com.example.model.KaspaNetworkStats
 import com.example.model.NetworkProtocol
 import com.example.model.ResolvedResource
 import com.example.model.VerificationStatus
@@ -1710,7 +1711,68 @@ class DecentralViewModel(
             }
         }
     )
+
     val selectedNetwork: StateFlow<String> = _selectedNetwork.asStateFlow()
+
+    private val _kaspaNetworkStats = MutableStateFlow<KaspaNetworkStats?>(null)
+    val kaspaNetworkStats: StateFlow<KaspaNetworkStats?> = _kaspaNetworkStats.asStateFlow()
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastNetwork: String? = null
+            while (isActive) {
+                val network = _selectedNetwork.value
+                if (network != lastNetwork) {
+                    _kaspaNetworkStats.value = null
+                    lastNetwork = network
+                }
+                if (network.contains("Mainnet", ignoreCase = true) || network.contains("Testnet", ignoreCase = true)) {
+                    try {
+                        val dag = kaspaWalletService.getBlockDagInfo(network)
+                        val expectedNetwork = when {
+                            network.contains("Mainnet", ignoreCase = true) -> "kaspa-mainnet"
+                            network.contains("Testnet 11", ignoreCase = true) -> "kaspa-testnet-11"
+                            else -> "kaspa-testnet-10"
+                        }
+                        val reportedNetwork = dag?.optString("networkName")?.takeIf { it.isNotBlank() }
+                        val blockCount = dag?.let { readNonNegativeApiLong(it, "blockCount") }
+                        val headerCount = dag?.let { readNonNegativeApiLong(it, "headerCount") }
+                        val virtualDaaScore = dag?.let { readNonNegativeApiLong(it, "virtualDaaScore") }
+                        if (reportedNetwork == expectedNetwork && blockCount != null && headerCount != null) {
+                            _kaspaNetworkStats.value = KaspaNetworkStats(
+                                networkName = reportedNetwork,
+                                blockCount = blockCount,
+                                headerCount = headerCount,
+                                virtualDaaScore = virtualDaaScore,
+                                updatedAtMs = System.currentTimeMillis()
+                            )
+                        } else {
+                            _kaspaNetworkStats.value = null
+                        }
+                    } catch (_: Exception) {
+                        _kaspaNetworkStats.value = null
+                    }
+                } else {
+                    _kaspaNetworkStats.value = null
+                }
+                delay(30_000L)
+            }
+        }
+    }
+
+    private fun readNonNegativeApiLong(json: org.json.JSONObject, key: String): Long? {
+        if (!json.has(key) || json.isNull(key)) return null
+        val raw = json.opt(key)
+        val parsed = when (raw) {
+            is Number -> {
+                val number = raw.toDouble()
+                if (number.isFinite() && number >= 0.0 && number % 1.0 == 0.0 && number <= Long.MAX_VALUE.toDouble()) number.toLong() else null
+            }
+            is String -> raw.toLongOrNull()
+            else -> null
+        }
+        return parsed?.takeIf { it >= 0L }
+    }
 
     fun isEvmNetwork(networkName: String = _selectedNetwork.value): Boolean {
         return networkName.contains("Kasplex", ignoreCase = true) ||
