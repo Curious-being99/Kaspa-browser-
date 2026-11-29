@@ -5,9 +5,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONArray
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
 data class PublicGatewayStatus(
     val url: String,
@@ -16,19 +19,29 @@ data class PublicGatewayStatus(
     val latencyMs: Long?
 )
 
+data class GatewayCrossCheck(
+    val gateway: String,
+    val body: ByteArray,
+    val sha256: String,
+    val contentType: String
+)
+
 object PublicGatewayRegistry {
     private const val REGISTRY_URL = "https://raw.githubusercontent.com/ipfs/public-gateway-checker/main/gateways.json"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(12, TimeUnit.SECONDS)
+        .build()
 
     suspend fun discoverAndCheck(): List<PublicGatewayStatus> = withContext(Dispatchers.IO) {
-        val gatewayUrls = readRegistry()
+        val gatewayUrls = fetchGatewayBases()
         coroutineScope {
-            gatewayUrls.map { gateway ->
-                async(Dispatchers.IO) { checkGateway(gateway) }
-            }.awaitAll()
+            gatewayUrls.map { gateway -> async(Dispatchers.IO) { checkGateway(gateway) } }.awaitAll()
         }
     }
 
-    private fun readRegistry(): List<String> {
+    suspend fun fetchGatewayBases(): List<String> = withContext(Dispatchers.IO) {
         val connection = (URL(REGISTRY_URL).openConnection() as HttpURLConnection).apply {
             connectTimeout = 8000
             readTimeout = 8000
@@ -36,16 +49,69 @@ object PublicGatewayRegistry {
             setRequestProperty("Accept", "application/json")
         }
         try {
-            if (connection.responseCode !in 200..299) return emptyList()
-            val text = connection.inputStream.bufferedReader().use { it.readText() }
-            val array = JSONArray(text)
-            return (0 until array.length()).mapNotNull { index ->
-                array.optString(index).takeIf { it.startsWith("https://") }
+            if (connection.responseCode !in 200..299) return@withContext emptyList()
+            val array = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+            (0 until array.length()).mapNotNull { i ->
+                array.optString(i).trim().trimEnd('/').takeIf { it.startsWith("https://") }
             }.distinct()
         } finally {
             connection.disconnect()
         }
     }
+
+    suspend fun crossCheck(cid: String, primaryGateway: String, primaryBody: ByteArray): List<GatewayCrossCheck> = withContext(Dispatchers.IO) {
+        if (!isIpfsCid(cid) || primaryBody.size > MAX_CONTENT_BYTES) return@withContext emptyList()
+        val primaryHost = runCatching { URL(primaryGateway).host.lowercase() }.getOrNull() ?: return@withContext emptyList()
+        val gateways = fetchGatewayBases().filter { base ->
+            runCatching { URL(base).host.lowercase() }.getOrNull()?.let { it != primaryHost } == true
+        }.distinctBy { runCatching { URL(it).host.lowercase() }.getOrNull() }
+        coroutineScope {
+            gateways.take(4).map { gateway ->
+                async(Dispatchers.IO) { fetchFromGateway(gateway, cid) }
+            }.awaitAll().filterNotNull().filter { it.body.contentEquals(primaryBody) }
+        }
+    }
+
+    private fun isIpfsCid(cid: String): Boolean =
+        cid.matches(Regex("Qm[1-9A-HJ-NP-Za-km-z]{44}")) ||
+            cid.matches(Regex("b[a-z2-7]{20,120}"))
+
+    private fun fetchFromGateway(gateway: String, cid: String): GatewayCrossCheck? {
+        val request = Request.Builder().url("$gateway/ipfs/$cid").get().build()
+        return try {
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val bodyStream = response.body ?: return null
+                val contentLength = bodyStream.contentLength()
+                if (contentLength > MAX_CONTENT_BYTES) return null
+                val bytes = bodyStream.byteStream().readBounded(MAX_CONTENT_BYTES) ?: return null
+                GatewayCrossCheck(
+                    gateway = gateway,
+                    body = bytes,
+                    sha256 = CryptoUtils.sha256Bytes(bytes),
+                    contentType = response.header("Content-Type") ?: "application/octet-stream"
+                )
+            }
+        } catch (_: Exception) {
+        } finally {
+        }
+    }
+
+    private fun java.io.InputStream.readBounded(limit: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > limit) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private const val MAX_CONTENT_BYTES = 8 * 1024 * 1024
 
     private fun checkGateway(gateway: String): PublicGatewayStatus {
         val connection = try {
@@ -53,7 +119,7 @@ object PublicGatewayRegistry {
                 connectTimeout = 3500
                 readTimeout = 3500
                 requestMethod = "HEAD"
-                instanceFollowRedirects = false
+                instanceFollowRedirects = true
             }
         } catch (_: Exception) {
             return PublicGatewayStatus(gateway, false, null, null)
