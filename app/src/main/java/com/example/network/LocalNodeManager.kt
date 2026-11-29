@@ -65,6 +65,9 @@ class LocalNodeManager(
     private val _publicGatewayStatuses = MutableStateFlow<List<PublicGatewayStatus>>(emptyList())
     val publicGatewayStatuses: StateFlow<List<PublicGatewayStatus>> = _publicGatewayStatuses.asStateFlow()
 
+    private val _gatewayDiscoveryComplete = MutableStateFlow(false)
+    val gatewayDiscoveryComplete: StateFlow<Boolean> = _gatewayDiscoveryComplete.asStateFlow()
+
     val discoveryManager = NetworkDiscoveryManager(context, database, scope)
 
     init {
@@ -90,6 +93,8 @@ class LocalNodeManager(
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("LocalNodeManager", "Public gateway discovery failed: ${e.message}")
+            } finally {
+                _gatewayDiscoveryComplete.value = true
             }
         }
 
