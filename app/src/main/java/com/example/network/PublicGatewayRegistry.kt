@@ -118,12 +118,17 @@ object PublicGatewayRegistry {
     private const val MAX_CONTENT_BYTES = 8 * 1024 * 1024
 
     private fun checkGateway(gateway: String): PublicGatewayStatus {
+        // Probe an actual, publicly documented IPFS CID. A response from the
+        // hostname root (including HTTP 404) proves only that a web server exists,
+        // not that the endpoint can serve IPFS content.
+        val probeUrl = "$gateway/ipfs/bafybeicn7i3soqdgr7dwnrwytgq4zxy7a5jpkizrvhm5mv6bgjd32wm3q4"
         val connection = try {
-            (URL(gateway).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3500
-                readTimeout = 3500
+            (URL(probeUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 8000
                 requestMethod = "HEAD"
                 instanceFollowRedirects = true
+                setRequestProperty("Accept", "application/octet-stream")
             }
         } catch (_: Exception) {
             return PublicGatewayStatus(gateway, false, null, null)
@@ -132,7 +137,7 @@ object PublicGatewayRegistry {
         return try {
             val code = connection.responseCode
             val latency = (System.nanoTime() - start) / 1_000_000
-            PublicGatewayStatus(gateway, code in 200..499, code, latency)
+            PublicGatewayStatus(gateway, code in 200..299, code, latency)
         } catch (_: Exception) {
             PublicGatewayStatus(gateway, false, null, null)
         } finally {
