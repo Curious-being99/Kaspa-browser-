@@ -139,9 +139,9 @@ class NetworkDiscoveryManager(
     private fun monitorNetworkConnectivity() {
         if (connectivityManager == null) return
 
-        val request = NetworkRequest.Builder()
-            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-            .build()
+        // Discover local-only Wi-Fi and Ethernet networks too. Mesh discovery must
+        // work when the network has no upstream Internet capability.
+        val request = NetworkRequest.Builder().build()
 
         try {
             connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
@@ -171,7 +171,12 @@ class NetworkDiscoveryManager(
 
             val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
             val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-            val isConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+            // A local link is sufficient for direct peer-to-peer browsing; Internet
+            // access is not a prerequisite for an active Wi-Fi/LAN mesh.
+            val isConnected = caps != null && (
+                isWifi || isCellular ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            )
 
             val realIp = getRealLocalIpAddress()
             val iface = getRealActiveInterfaceName()
@@ -179,7 +184,7 @@ class NetworkDiscoveryManager(
 
             val natType = when {
                 !isConnected -> "Offline / Disconnected"
-                isWifi -> "Full Cone (Wi-Fi Local Subnet)"
+                isWifi -> "Local Wi-Fi mesh (upstream not required)"
                 isCellular -> "Carrier-Grade NAT (CGNAT)"
                 else -> "Direct Link (${iface})"
             }
