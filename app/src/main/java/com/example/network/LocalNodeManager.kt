@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -34,6 +35,7 @@ class LocalNodeManager(
 
     private var daemonServerSocket: ServerSocket? = null
     private var daemonJob: Job? = null
+    private var peerRefreshJob: Job? = null
     var listeningPort: Int = 0
         private set
 
@@ -153,6 +155,12 @@ class LocalNodeManager(
                 recalculateSwarmMetrics()
                 discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
                 pingAllPeers()
+                peerRefreshJob = scope.launch(Dispatchers.IO) {
+                    while (daemonServerSocket === listener && !listener.isClosed) {
+                        delay(30_000)
+                        if (daemonServerSocket === listener && !listener.isClosed) pingAllPeers()
+                    }
+                }
                 while (daemonServerSocket === listener && !listener.isClosed) {
                     val client = listener.accept()
                     scope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
@@ -165,6 +173,8 @@ class LocalNodeManager(
                 try { server?.close() } catch (_: Exception) {}
                 if (daemonServerSocket === server) {
                     daemonServerSocket = null
+                    peerRefreshJob?.cancel()
+                    peerRefreshJob = null
                     discoveryManager.stopLocalDiscovery()
                     _metrics.value = _metrics.value.copy(isDaemonRunning = false)
                     recalculateSwarmMetrics()
@@ -275,6 +285,8 @@ class LocalNodeManager(
             daemonServerSocket?.close()
         } catch (_: Exception) {}
         daemonServerSocket = null
+        peerRefreshJob?.cancel()
+        peerRefreshJob = null
         daemonJob?.cancel()
         daemonJob = null
         _metrics.value = _metrics.value.copy(isDaemonRunning = false)
