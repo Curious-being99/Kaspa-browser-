@@ -126,8 +126,9 @@ object PublicGatewayRegistry {
             (URL(probeUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
                 readTimeout = 8000
-                requestMethod = "HEAD"
+                requestMethod = "GET"
                 instanceFollowRedirects = true
+                setRequestProperty("Range", "bytes=0-0")
                 setRequestProperty("Accept", "application/octet-stream")
             }
         } catch (_: Exception) {
@@ -136,8 +137,13 @@ object PublicGatewayRegistry {
         val start = System.nanoTime()
         return try {
             val code = connection.responseCode
+            val hasContent = if (code in 200..299) {
+                connection.inputStream.use { it.read() >= 0 }
+            } else {
+                false
+            }
             val latency = (System.nanoTime() - start) / 1_000_000
-            PublicGatewayStatus(gateway, code in 200..299, code, latency)
+            PublicGatewayStatus(gateway, hasContent, code, latency)
         } catch (_: Exception) {
             PublicGatewayStatus(gateway, false, null, null)
         } finally {
