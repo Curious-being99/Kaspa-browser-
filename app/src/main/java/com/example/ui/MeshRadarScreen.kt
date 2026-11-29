@@ -210,9 +210,15 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RealMetricTile(
-                        label = "Reachable Peers (Unverified)",
-                        value = "${metrics.activePeers}",
-                        unit = if (metrics.activePeers == 0) "No peers responded to a TCP handshake" else "TCP handshake responses; peer identity is not cryptographically authenticated",
+                        label = "Active Nodes (Local + Remote)",
+                        value = "${metrics.activeConnectedNodesCount}",
+                        unit = if (!metrics.isDaemonRunning) {
+                            "Local node stopped"
+                        } else if (metrics.activePeers == 0) {
+                            "1 local node; no remote peers responded"
+                        } else {
+                            "1 local node + ${metrics.activePeers} reachable remote peers"
+                        },
                         icon = Icons.Default.Hub,
                         color = EmeraldMesh,
                         modifier = Modifier.weight(1f)
