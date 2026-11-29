@@ -166,9 +166,9 @@ class LocalNodeManager(
         }
     }
 
-    fun startDaemon() {
+    fun startDaemon(ownerScope: CoroutineScope = scope) {
         if (daemonServerSocket != null || daemonJob?.isActive == true) return
-        daemonJob = scope.launch(Dispatchers.IO) {
+        daemonJob = ownerScope.launch(Dispatchers.IO) {
             var server: ServerSocket? = null
             try {
                 val listener = ServerSocket(0, 50).also { listeningPort = it.localPort }
@@ -176,9 +176,9 @@ class LocalNodeManager(
                 daemonServerSocket = listener
                 _metrics.value = _metrics.value.copy(isDaemonRunning = true)
                 recalculateSwarmMetrics()
-                discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
+                discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId, ownerScope)
                 pingAllPeers()
-                peerRefreshJob = scope.launch(Dispatchers.IO) {
+                peerRefreshJob = ownerScope.launch(Dispatchers.IO) {
                     while (daemonServerSocket === listener && !listener.isClosed) {
                         delay(30_000)
                         if (daemonServerSocket === listener && !listener.isClosed) pingAllPeers()
@@ -186,7 +186,7 @@ class LocalNodeManager(
                 }
                 while (daemonServerSocket === listener && !listener.isClosed) {
                     val client = listener.accept()
-                    scope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
+                    ownerScope.launch(Dispatchers.IO) { handleIncomingConnection(client) }
                 }
             } catch (e: Exception) {
                 if (daemonServerSocket != null && daemonServerSocket?.isClosed != true) {
