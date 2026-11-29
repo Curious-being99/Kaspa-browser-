@@ -112,7 +112,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
     var peerFilter by remember { mutableStateOf("ALL") }
     var showConnectDialog by remember { mutableStateOf(false) }
     val gatewayStatuses by viewModel.nodeManager.publicGatewayStatuses.collectAsState()
-    val gatewayRegistryLoaded = gatewayStatuses.isNotEmpty()
+    val gatewayRegistryLoaded by viewModel.nodeManager.gatewayDiscoveryComplete.collectAsState()
 
     val filteredPeers = remember(peers, peerFilter) {
         when (peerFilter) {
@@ -377,6 +377,51 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                 }
             )
             Spacer(modifier = Modifier.height(8.dp))
+        }
+
+        if (peerFilter == "ALL" || peerFilter == "BOOTSTRAP") {
+            item {
+                Text(
+                    text = "Public HTTPS Gateways (${gatewayStatuses.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    ),
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+            items(gatewayStatuses, key = { it.url }) { gateway ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                    shape = RoundedCornerShape(12.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Language,
+                            contentDescription = null,
+                            tint = if (gateway.reachable) EmeraldMesh else AmberCentral
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(gateway.url, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text(
+                                text = if (gateway.reachable) {
+                                    "HTTPS reachable · HTTP ${gateway.responseCode} · ${gateway.latencyMs} ms"
+                                } else {
+                                    "HTTPS endpoint unreachable"
+                                },
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         item {
