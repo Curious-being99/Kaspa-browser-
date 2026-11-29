@@ -27,7 +27,7 @@ object NodeIdentity {
              .setDigests(KeyProperties.DIGEST_SHA256).build())
             generator.generateKeyPair()
         }
-        return KeyPair(store.getKey(KEY_ALIAS, null) as java.security.PrivateKey, store.getCertificate(KEY_ALIAS).publicKey)
+        return KeyPair(store.getCertificate(KEY_ALIAS).publicKey, store.getKey(KEY_ALIAS, null) as java.security.PrivateKey)
     }
 
     fun publicKeyBase64(): String = Base64.getEncoder().encodeToString(keyPair().public.encoded)
