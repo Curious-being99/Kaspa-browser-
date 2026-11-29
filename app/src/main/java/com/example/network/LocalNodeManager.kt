@@ -208,7 +208,7 @@ class LocalNodeManager(
             writer = OutputStreamWriter(client.getOutputStream())
             val requestLine = reader.readLine() ?: ""
 
-            val remoteHost = client.inetAddress?.hostAddress ?: "127.0.0.1"
+            val remoteHost = client.inetAddress?.hostAddress ?: return@withContext
 
             if (requestLine.startsWith("{")) {
                 val reqJson = JSONObject(requestLine)
@@ -246,7 +246,6 @@ class LocalNodeManager(
                 writer.write(ack.toString() + "\n")
                 writer.flush()
             } else if (requestLine.startsWith("GET /ipfs/") || requestLine.startsWith("GET /block/")) {
- || requestLine.startsWith("GET /block/")) {
                 // P2P Block retrieval request
                 val path = requestLine.split(" ").getOrNull(1) ?: ""
                 val rawCid = path.substringAfterLast("/").substringBefore("?").substringBefore("#")
