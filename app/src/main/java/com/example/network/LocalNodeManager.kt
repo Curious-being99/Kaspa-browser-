@@ -371,9 +371,4 @@ class LocalNodeManager(
         )
     }
 
-    fun incrementCrossVerifications() {
-        _metrics.value = _metrics.value.copy(
-            hybridCrossVerifications = _metrics.value.hybridCrossVerifications + 1
-        )
-    }
 }
