@@ -361,7 +361,10 @@ class LocalNodeManager(
         val cid = CryptoUtils.generateCid(content)
         val cleanSlug = DomainConstants.removeDomainSuffix(slugOrName.trim().lowercase().replace(" ", "-"))
         val protocolPrefix = if (cleanSlug.isNotEmpty()) "mesh://$cleanSlug | ${DomainConstants.formatDomain(cleanSlug)}" else "ipfs://$cid"
-        val gatewayUrl = "https://ipfs.io/ipfs/$cid"
+        val gatewayUrl = _publicGatewayStatuses.value
+            .firstOrNull { it.reachable }
+            ?.url
+            ?.let { "$it/ipfs/$cid" }
 
         val entity = ContentEntity(
             cid = cid,
