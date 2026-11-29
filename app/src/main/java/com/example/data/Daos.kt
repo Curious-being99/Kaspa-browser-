@@ -79,6 +79,9 @@ interface PeerDao {
     @Query("DELETE FROM peer_nodes WHERE isBootstrap = 0")
     suspend fun clearDiscoveredPeers()
 
+    @Query("DELETE FROM peer_nodes WHERE isBootstrap = 1")
+    suspend fun deleteBootstrapPeers()
+
     @Query("DELETE FROM peer_nodes WHERE name LIKE '%Fake%' OR name LIKE '%This Phone%'")
     suspend fun deleteLegacyMockPeers()
 }
