@@ -667,7 +667,7 @@ class DualStackResolver(
                     if (response.isSuccessful) {
                         val gLatency = System.currentTimeMillis() - gStart
                         val bodyBytes = response.body?.bytes() ?: ByteArray(0)
-                        if (bodyBytes.isEmpty()) continue
+                        if (bodyBytes.isEmpty()) throw java.io.IOException("Gateway returned an empty body")
                         val body = String(bodyBytes, Charsets.UTF_8)
                         val hash = CryptoUtils.sha256Bytes(bodyBytes)
                         val realIp = try {
