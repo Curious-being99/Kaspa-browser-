@@ -4850,9 +4850,7 @@ class DecentralViewModel(
                 if (isHttp) {
                     // For direct HTTP/HTTPS web loading, WebView itself handles network fetching, DNS, and page rendering natively.
                     // Do NOT overwrite _currentResource with dummy data, which causes Compose to recompose AndroidView and reload the page a 2nd time!
-                    val bytesTransferred = 420 * 1024L
-                    nodeManager.recordBrowserTraffic(bytesTransferred, target)
-                    try {
+try {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             database.trafficAuditDao().insertAudit(
                                 com.example.data.TrafficAuditEntity(
@@ -4872,15 +4870,11 @@ class DecentralViewModel(
                     if (_navigationSessionId.value == currentSessionId) {
                         _currentResource.value = result
                         verifyResourceIntegrity(notifyUser = false)
-                        
-                        val bytesTransferred = if (result.sizeBytes > 0L) result.sizeBytes else (420 * 1024L)
-                        nodeManager.recordBrowserTraffic(bytesTransferred, target)
-                        
-                        if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P || 
+if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P || 
                             result.resolvedProtocol == NetworkProtocol.HYBRID_COEXISTENCE) {
                             if (result.verificationStatus == VerificationStatus.VERIFIED_TAMPER_PROOF ||
                                 result.verificationStatus == VerificationStatus.MIRROR_MATCHED) {
-                                nodeManager.incrementCrossVerifications()
+
                             }
                         }
                     }
@@ -4905,7 +4899,7 @@ class DecentralViewModel(
 
     fun recordBrowserTraffic(url: String, estimatedBytes: Long = 0L) {
         val bytes = if (estimatedBytes > 0L) estimatedBytes else (350 * 1024L)
-        nodeManager.recordBrowserTraffic(bytes, url)
+
     }
 
     fun publishNewContent(title: String, content: String, slug: String, onComplete: () -> Unit) {
@@ -4963,7 +4957,7 @@ class DecentralViewModel(
             if (notifyUser) {
                 _statusMessage.value = "Cryptographic Verification Passed: SHA-256 matches Merkle root ($calculatedHash)."
             }
-            nodeManager.incrementCrossVerifications()
+
         } else {
             if (notifyUser) {
                 _statusMessage.value = "Warning: Hash mismatch detected between payload and Merkle root."
