@@ -4974,8 +4974,9 @@ class DecentralViewModel(
     }
 
     fun toggleDaemon() {
+        val appContext = getApplication<Application>()
         val intent = android.content.Intent(
-            application,
+            appContext,
             com.example.network.KaziumNodeService::class.java
         ).setAction(
             if (metrics.value.isDaemonRunning) {
@@ -4985,9 +4986,9 @@ class DecentralViewModel(
             }
         )
         if (metrics.value.isDaemonRunning) {
-            application.startService(intent)
+            appContext.startService(intent)
         } else {
-            androidx.core.content.ContextCompat.startForegroundService(application, intent)
+            androidx.core.content.ContextCompat.startForegroundService(appContext, intent)
         }
     }
 
