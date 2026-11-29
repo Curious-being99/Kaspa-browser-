@@ -55,18 +55,18 @@ class LocalNodeManager(
     private val _metrics = MutableStateFlow(
         NetworkMetrics(
             localNodeId = localNodeId,
-            activePeers = 1,
+            activePeers = 0,
             totalPinnedBlocks = 0,
             p2pBandwidthSavedBytes = 0L,
             centralRequestsResolved = 0,
             decentralizedRequestsResolved = 0,
             hybridCrossVerifications = 0,
             meshHealthPercentage = 0,
-            isDaemonRunning = true,
-            isOnline = false,
+            isDaemonRunning = false,
+            isOnline = false
             currentStreamSpeedKbps = 0.0,
             totalDataStreamedBytes = 0L,
-            activeConnectedNodesCount = 1,
+            activeConnectedNodesCount = 0
             streamHistory = emptyList()
         )
     )
@@ -75,18 +75,8 @@ class LocalNodeManager(
     val discoveryManager = NetworkDiscoveryManager(context, database, scope)
 
     init {
-        scope.launch(Dispatchers.IO) {
-            try {
-                cleanLegacyMockData()
-                seedPublicGatewaysIfEmpty()
-                startLocalDaemon()
-                pingAllPeers()
-            } catch (e: CancellationException) {
-                // Expected when scope is cancelled on teardown
-            } catch (e: Exception) {
-                android.util.Log.w("LocalNodeManager", "Init error: ${e.message}")
-            }
-        }
+        // Node startup is user-controlled; browser launch must not open node sockets.
+
         scope.launch(Dispatchers.IO) {
             try {
                 observePeersAndContent()
@@ -394,8 +384,10 @@ class LocalNodeManager(
                     ServerSocket(0, 50).also { listeningPort = it.localPort }
                 }
                 daemonServerSocket = server
+                _metrics.value = _metrics.value.copy(isDaemonRunning = true)
+                recalculateSwarmMetrics()
 
-                // Announce node on local subnet via mDNS using NsdManager
+                // Announce node on local subnet via NsdManager
                 discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
 
                 while (daemonServerSocket != null && !server.isClosed) {
@@ -518,9 +510,11 @@ class LocalNodeManager(
         daemonServerSocket = null
         daemonJob?.cancel()
         daemonJob = null
+        _metrics.value = _metrics.value.copy(isDaemonRunning = false)
+        recalculateSwarmMetrics()
     }
 
-    fun scanLocalNetwork() {
+    fun scanLocalNetwork {
         discoveryManager.scanLocalNetwork()
     }
 
@@ -581,18 +575,12 @@ class LocalNodeManager(
     }
 
     fun toggleDaemon() {
-        val current = _metrics.value.isDaemonRunning
-        val newState = !current
-        if (newState) {
+        if (_metrics.value.isDaemonRunning) {
+            stopLocalDaemon()
+        } else {
             startLocalDaemon()
             scope.launch(Dispatchers.IO) { pingAllPeers() }
-        } else {
-            stopLocalDaemon()
         }
-        _metrics.value = _metrics.value.copy(
-            isDaemonRunning = newState
-        )
-        recalculateSwarmMetrics()
     }
 
     fun addP2pBandwidth(bytes: Long) {
