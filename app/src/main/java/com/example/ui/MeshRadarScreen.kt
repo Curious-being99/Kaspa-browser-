@@ -207,17 +207,17 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RealMetricTile(
-                        label = "Active Peers",
+                        label = "Handshake-Responsive Peers",
                         value = "${metrics.activePeers}",
-                        unit = if (metrics.activePeers == 0) "No verified remote peers" else "${metrics.activePeers} verified remote peers",
+                        unit = if (metrics.activePeers == 0) "No responsive peers recorded" else "Responded to TCP handshake; identity unverified",
                         icon = Icons.Default.Hub,
                         color = EmeraldMesh,
                         modifier = Modifier.weight(1f)
                     )
                     RealMetricTile(
                         label = "Public Gateways",
-                        value = "${peers.count { it.isBootstrap && it.isOnline }}/${peers.count { it.isBootstrap }}",
-                        unit = if (peers.any { it.isBootstrap }) "Reachable / registered" else "No gateway registry configured",
+                        value = "Unavailable",
+                        unit = "No verified gateway registry source",
                         icon = Icons.Default.Language,
                         color = ElectricCyan,
                         modifier = Modifier.weight(1f)
@@ -229,16 +229,16 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                 ) {
                     RealMetricTile(
                         label = "Bandwidth Saved",
-                        value = "${(metrics.p2pBandwidthSavedBytes / 1024 / 1024.0).let { "%.1f".format(it) }} MB",
-                        unit = "No verified savings accounting available",
+                        value = "Unavailable",
+                        unit = "No measured savings baseline or byte accounting",
                         icon = Icons.Default.Wifi,
                         color = VioletBridge,
                         modifier = Modifier.weight(1f)
                     )
                     RealMetricTile(
                         label = "Cross Checks",
-                        value = "${metrics.hybridCrossVerifications}",
-                        unit = "Independent source checks unavailable",
+                        value = "Unavailable",
+                        unit = "No verified independent-source comparison engine",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
                         modifier = Modifier.weight(1f)
