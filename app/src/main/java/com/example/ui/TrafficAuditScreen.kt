@@ -1481,7 +1481,7 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                         ) {
                             Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)) {
                                 Text(
-                                    text = "Cross-Verified",
+                                    text = "Gateway Matches",
                                     fontSize = 10.sp,
                                     color = TextMuted,
                                     maxLines = 1,
