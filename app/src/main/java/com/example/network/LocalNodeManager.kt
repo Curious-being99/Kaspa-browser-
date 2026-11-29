@@ -28,11 +28,7 @@ class LocalNodeManager(
     private val database: AppDatabase,
     private val scope: CoroutineScope
 ) {
-    val localNodeId: String = try {
-        CryptoUtils.getOrCreateLocalPeerId(context)
-    } catch (e: Exception) {
-        CryptoUtils.generatePeerId()
-    }
+    val localNodeId: String = CryptoUtils.getOrCreateLocalPeerId(context)
 
     private var daemonServerSocket: ServerSocket? = null
     private var daemonJob: Job? = null
