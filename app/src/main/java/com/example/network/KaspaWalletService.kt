@@ -2683,9 +2683,14 @@ class KaspaWalletService(
     }
 
     /** GET /info/blockdag */
-    suspend fun getBlockDagInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
+    suspend fun getBlockDagInfo(networkName: String): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = when {
+                networkName.contains("Mainnet", ignoreCase = true) -> API_MAINNET
+                networkName.contains("Testnet 11", ignoreCase = true) -> API_TESTNET_11
+                networkName.contains("Testnet", ignoreCase = true) -> API_TESTNET
+                else -> return@withContext null
+            }
             val req = Request.Builder().url("$base/info/blockdag").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2700,21 +2705,28 @@ class KaspaWalletService(
     }
 
     /** GET /info/virtual-chain-blue-score */
-    suspend fun getVirtualChainBlueScore(isTestnet: Boolean = false): Long = withContext(Dispatchers.IO) {
+    suspend fun getVirtualChainBlueScore(networkName: String): Long? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = when {
+                networkName.contains("Mainnet", ignoreCase = true) -> API_MAINNET
+                networkName.contains("Testnet 11", ignoreCase = true) -> API_TESTNET_11
+                networkName.contains("Testnet", ignoreCase = true) -> API_TESTNET
+                else -> return@withContext null
+            }
             val req = Request.Builder().url("$base/info/virtual-chain-blue-score").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val body = resp.body?.string()
                     if (!body.isNullOrBlank()) {
                         val json = JSONObject(body)
-                        return@withContext json.optLong("blueScore", 0L)
+                        val raw = json.opt("blueScore")
+                        val score = when (raw) { is Number -> raw.toLong(); is String -> raw.toLongOrNull(); else -> null }
+                        return@withContext score?.takeIf { it >= 0L }
                     }
                 }
             }
         } catch (_: Exception) {}
-        0L
+        null
     }
 
     /** GET /info/network */
