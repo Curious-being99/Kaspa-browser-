@@ -42,7 +42,7 @@ class KaziumNodeService : Service() {
         // Android requires promotion immediately after startForegroundService().
         promoteToForeground("Starting Kazium local node")
         val manager = KaziumNodeRuntime.manager(applicationContext)
-        manager.startDaemon()
+        manager.startDaemon(serviceScope)
         statusJob?.cancel()
         statusJob = serviceScope.launch {
             manager.metrics.collect { metrics ->
