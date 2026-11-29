@@ -2683,6 +2683,20 @@ class KaspaWalletService(
     }
 
     /** GET /info/blockdag */
+    suspend fun getBlockDagInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
+        try {
+            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val req = Request.Builder().url("$base/info/blockdag").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) return@withContext JSONObject(body)
+                }
+            }
+        } catch (_: Exception) {}
+        null
+    }
+
     suspend fun getBlockDagInfo(networkName: String): JSONObject? = withContext(Dispatchers.IO) {
         try {
             val base = when {
@@ -2705,6 +2719,20 @@ class KaspaWalletService(
     }
 
     /** GET /info/virtual-chain-blue-score */
+    suspend fun getVirtualChainBlueScore(isTestnet: Boolean = false): Long = withContext(Dispatchers.IO) {
+        try {
+            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val req = Request.Builder().url("$base/info/virtual-chain-blue-score").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) return@withContext JSONObject(body).optLong("blueScore", 0L)
+                }
+            }
+        } catch (_: Exception) {}
+        0L
+    }
+
     suspend fun getVirtualChainBlueScore(networkName: String): Long? = withContext(Dispatchers.IO) {
         try {
             val base = when {
