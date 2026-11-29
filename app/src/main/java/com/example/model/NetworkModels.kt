@@ -66,6 +66,14 @@ data class NetworkMetrics(
     val streamHistory: List<Float> = emptyList()
 )
 
+data class KaspaNetworkStats(
+    val networkName: String,
+    val blockCount: Long,
+    val headerCount: Long,
+    val virtualDaaScore: Long?,
+    val updatedAtMs: Long
+)
+
 data class KaspaProof(
     val address: String,
     val blockDagTxHash: String,
