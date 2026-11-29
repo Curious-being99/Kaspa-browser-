@@ -520,65 +520,57 @@ class NetworkDiscoveryManager(
         val startTime = System.currentTimeMillis()
         var socket: Socket? = null
         try {
-            socket = Socket().apply {
-                connect(InetSocketAddress(host, port), 4000)
-                soTimeout = 4000
+            socket = Socket().apply { connect(InetSocketAddress(host, port), 5000); soTimeout = 5000 }
+            val writer = OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8)
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val clientNonce = NodeIdentity.nonce()
+            val clientId = NodeIdentity.peerId()
+            val clientKey = NodeIdentity.publicKeyBase64()
+            val hello = JSONObject().apply {
+                put("cmd", "P2P_HELLO"); put("peerId", clientId); put("publicKey", clientKey)
+                put("nonce", clientNonce); put("nodeName", "Kazium Node")
+                put("listeningPort", currentListeningPort); put("protocol", "/kazium/mesh/auth/1.0")
             }
-            val writer = OutputStreamWriter(socket.getOutputStream())
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-            val handshake = JSONObject().apply {
-                put("cmd", "P2P_HANDSHAKE")
-                put("fromPeerId", currentLocalPeerId)
-                put("fromNodeName", "Kazium Node")
-                put("listeningPort", currentListeningPort)
-                put("protocol", "/dnet/p2p/1.0.0")
-            }
-            writer.write(handshake.toString() + "\n")
+            writer.write(hello.toString() + "\n"); writer.flush()
+            val ack = JSONObject(reader.readLine() ?: throw java.io.IOException("Peer closed during hello"))
+            val remoteId = ack.optString("peerId")
+            val remoteKey = ack.optString("publicKey")
+            val remoteNonce = ack.optString("nonce")
+            val remoteName = ack.optString("nodeName")
+            val remotePort = ack.optInt("listeningPort", -1)
+            if (ack.optString("cmd") != "P2P_HELLO_ACK" || ack.optString("status") != "OK" ||
+                ack.optString("protocol") != "/kazium/mesh/auth/1.0" ||
+                remoteId != NodeIdentity.peerIdForPublicKey(remoteKey) || remoteId == clientId ||
+                remoteNonce.isBlank() || remotePort !in 1..65535 ||
+                (peerIdHint != null && peerIdHint != remoteId)
+            ) throw java.io.IOException("Peer identity validation failed")
+            val transcript = NodeIdentity.signedTranscript(clientNonce, remoteNonce) +
+                "|$clientId|$remoteId".toByteArray(Charsets.UTF_8)
+            if (!NodeIdentity.verify(remoteKey, transcript, ack.optString("signature")))
+                throw java.io.IOException("Peer signature verification failed")
+            writer.write(JSONObject().put("cmd", "P2P_AUTH_PROOF")
+                .put("signature", NodeIdentity.sign(transcript)).toString() + "\n")
             writer.flush()
-            val responseLine = reader.readLine() ?: throw java.io.IOException("Peer closed without handshake response")
-            val response = JSONObject(responseLine)
-            val remotePeerId = response.optString("peerId")
-            val remoteNodeName = response.optString("nodeName")
-            val remotePort = response.optInt("listeningPort", -1)
-            val validAck = response.optString("cmd") == "P2P_HANDSHAKE_ACK" &&
-                response.optString("status") == "OK" &&
-                response.optString("protocol") == "/dnet/p2p/1.0.0" &&
-                remotePeerId.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$")) &&
-                remotePeerId != currentLocalPeerId &&
-                remotePort in 1..65535 &&
-                (peerIdHint == null || peerIdHint == remotePeerId)
-            if (!validAck) throw java.io.IOException("Peer handshake validation failed")
+            val proofAck = JSONObject(reader.readLine() ?: throw java.io.IOException("Peer closed before auth confirmation"))
+            if (proofAck.optString("cmd") != "P2P_AUTH_OK" || proofAck.optString("status") != "OK")
+                throw java.io.IOException("Peer rejected authentication proof")
             val latency = System.currentTimeMillis() - startTime
             database.peerDao().insertPeers(listOf(PeerEntity(
-                peerId = remotePeerId,
-                name = remoteNodeName.ifBlank { remotePeerId },
-                multiaddress = "/ip4/$host/tcp/$port",
-                latencyMs = latency,
-                isOnline = true,
-                blocksShared = 0,
-                region = "Direct TCP peer",
-                isBootstrap = false
+                peerId = remoteId, name = remoteName.ifBlank { remoteId },
+                multiaddress = "/ip4/$host/tcp/$port", latencyMs = latency, isOnline = true,
+                blocksShared = 0, region = "Authenticated Kazium mesh peer", isBootstrap = false
             )))
             _networkState.value = _networkState.value.copy(
                 discoveredLocalServices = _networkState.value.discoveredLocalServices + 1
             )
             _nsdState.value = _nsdState.value.copy(
-                lastDiscoveryEvent = "Peer handshake succeeded with $remoteNodeName (${latency}ms)"
+                lastDiscoveryEvent = "Authenticated peer connection with $remoteName (\${latency}ms)"
             )
-            P2PHandshakeResult(true, remotePeerId, remoteNodeName, host, port, latency)
+            P2PHandshakeResult(true, remoteId, remoteName, host, port, latency)
         } catch (e: Exception) {
-            P2PHandshakeResult(
-                success = false,
-                peerId = peerIdHint ?: "",
-                nodeName = nodeNameHint ?: "",
-                host = host,
-                port = port,
-                latencyMs = System.currentTimeMillis() - startTime,
-                errorMessage = e.message ?: "Handshake failed"
-            )
-        } finally {
-            try { socket?.close() } catch (_: Exception) {}
-        }
+            P2PHandshakeResult(false, peerIdHint ?: "", nodeNameHint ?: "", host, port,
+                System.currentTimeMillis() - startTime, e.message ?: "Authenticated handshake failed")
+        } finally { try { socket?.close() } catch (_: Exception) {} }
     }
 
     private fun stopRegistration() {
