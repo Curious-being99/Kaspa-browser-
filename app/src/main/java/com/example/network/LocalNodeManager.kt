@@ -141,7 +141,7 @@ class LocalNodeManager(
         }
     }
 
-    private fun startLocalDaemon() {
+    fun startDaemon() {
         if (daemonServerSocket != null || daemonJob?.isActive == true) return
         daemonJob = scope.launch(Dispatchers.IO) {
             var server: ServerSocket? = null
@@ -271,7 +271,7 @@ class LocalNodeManager(
         }
     }
 
-    private fun stopLocalDaemon() {
+    fun stopDaemon() {
         discoveryManager.stopLocalDiscovery()
         try {
             daemonServerSocket?.close()
@@ -344,9 +344,9 @@ class LocalNodeManager(
 
     fun toggleDaemon() {
         if (_metrics.value.isDaemonRunning || daemonJob?.isActive == true) {
-            stopLocalDaemon()
+            stopDaemon()
         } else {
-            startLocalDaemon()
+            startDaemon()
         }
     }
 
