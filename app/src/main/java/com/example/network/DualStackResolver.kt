@@ -687,9 +687,22 @@ class DualStackResolver(
                         val maskedIp = maskIpAddress(realIp)
                         val kProof = CryptoUtils.verifyKaspaLinkProof(body, url)
 
-                        // A gateway response body is not verified against an IPFS CID here.
-                        // Raw-body SHA-256 is not sufficient to validate a UnixFS DAG CID.
-                        val vStatus = VerificationStatus.UNVERIFIED
+                        // Compare the complete fetched bytes against a different gateway host.
+                        // This establishes byte equality between sources, not IPFS CID validity.
+                        val crossCheckMatches = try {
+                            PublicGatewayRegistry.crossCheck(
+                                cleanQuery,
+                                gateway,
+                                body.toByteArray(Charsets.UTF_8)
+                            )
+                        } catch (_: Exception) {
+                            emptyList()
+                        }
+                        val vStatus = if (crossCheckMatches.isNotEmpty()) {
+                            VerificationStatus.MIRROR_MATCHED
+                        } else {
+                            VerificationStatus.UNVERIFIED
+                        }
 
                         // Auto-seed resolved P2P CID block into local database
                         try {
@@ -727,7 +740,11 @@ class DualStackResolver(
                             decentralizedLatencyMs = gLatency,
                             verificationStatus = vStatus,
                             cryptographicHash = hash,
-                            routedVia = "Decentralized P2P DHT Swarm: $gateway ($gLatency ms) [Verified CID]",
+                            routedVia = if (crossCheckMatches.isNotEmpty()) {
+                                "IPFS gateway fetch ($gLatency ms); SHA-256 matched independent gateway ${crossCheckMatches.first().gateway}"
+                            } else {
+                                "IPFS gateway fetch ($gLatency ms); no independent byte-match confirmation"
+                            },
                             kaspaProof = kProof,
                             kaspaVerificationSummary = "Kaspa DAG Tx ${kProof.blockDagTxHash.take(10)}... | Height #${kProof.blockHeight}"
                         )
