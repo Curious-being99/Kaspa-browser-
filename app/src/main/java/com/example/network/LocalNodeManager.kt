@@ -63,7 +63,7 @@ class LocalNodeManager(
             hybridCrossVerifications = 0,
             meshHealthPercentage = 0,
             isDaemonRunning = false,
-            isOnline = false
+            isOnline = false,
             currentStreamSpeedKbps = 0.0,
             totalDataStreamedBytes = 0L,
             activeConnectedNodesCount = 0
@@ -514,7 +514,7 @@ class LocalNodeManager(
         recalculateSwarmMetrics()
     }
 
-    fun scanLocalNetwork {
+    fun scanLocalNetwork() {
         discoveryManager.scanLocalNetwork()
     }
 
