@@ -473,7 +473,7 @@ class NetworkDiscoveryManager(
 
     /**
      * Establishes a real P2P TCP connection to the discovered local node,
-     * conducts a cryptographic handshake, verifies reachability, measures real RTT latency,
+     * conducts a protocol handshake, verifies TCP reachability, measures real RTT latency,
      * and saves the peer to the local database.
      */
     suspend fun establishP2PConnection(
