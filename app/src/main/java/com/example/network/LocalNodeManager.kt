@@ -62,6 +62,9 @@ class LocalNodeManager(
     )
     val metrics: StateFlow<NetworkMetrics> = _metrics.asStateFlow()
 
+    private val _publicGatewayStatuses = MutableStateFlow<List<PublicGatewayStatus>>(emptyList())
+    val publicGatewayStatuses: StateFlow<List<PublicGatewayStatus>> = _publicGatewayStatuses.asStateFlow()
+
     val discoveryManager = NetworkDiscoveryManager(context, database, scope)
 
     init {
@@ -82,7 +85,7 @@ class LocalNodeManager(
         scope.launch(Dispatchers.IO) {
             try {
                 // Discover public HTTPS gateways independently; these are not P2P peer identities.
-                PublicGatewayRegistry.discoverAndCheck()
+                _publicGatewayStatuses.value = PublicGatewayRegistry.discoverAndCheck()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
