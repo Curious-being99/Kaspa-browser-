@@ -483,95 +483,65 @@ class NetworkDiscoveryManager(
     ): P2PHandshakeResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
         var socket: Socket? = null
-
         try {
-            socket = Socket()
-            socket.connect(InetSocketAddress(host, port), 4000)
-            socket.soTimeout = 4000
-
+            socket = Socket().apply {
+                connect(InetSocketAddress(host, port), 4000)
+                soTimeout = 4000
+            }
             val writer = OutputStreamWriter(socket.getOutputStream())
             val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-
-            // Construct real P2P handshake command
-            val handshakeJson = JSONObject().apply {
+            val handshake = JSONObject().apply {
                 put("cmd", "P2P_HANDSHAKE")
                 put("fromPeerId", currentLocalPeerId)
-                put("fromNodeName", "AndroidNode-${Build.MODEL}")
+                put("fromNodeName", "Kazium Node")
                 put("listeningPort", currentListeningPort)
                 put("protocol", "/dnet/p2p/1.0.0")
-                put("timestamp", System.currentTimeMillis())
             }
-
-            writer.write(handshakeJson.toString() + "\n")
+            writer.write(handshake.toString() + "\n")
             writer.flush()
-
-            val responseLine = reader.readLine()
+            val responseLine = reader.readLine() ?: throw java.io.IOException("Peer closed without handshake response")
+            val response = JSONObject(responseLine)
+            val remotePeerId = response.optString("peerId")
+            val remoteNodeName = response.optString("nodeName")
+            val remotePort = response.optInt("listeningPort", -1)
+            val validAck = response.optString("cmd") == "P2P_HANDSHAKE_ACK" &&
+                response.optString("status") == "OK" &&
+                response.optString("protocol") == "/dnet/p2p/1.0.0" &&
+                remotePeerId.matches(Regex("^12D3KooW[a-fA-F0-9]{24}$")) &&
+                remotePeerId != currentLocalPeerId &&
+                remotePort in 1..65535 &&
+                (peerIdHint == null || peerIdHint == remotePeerId)
+            if (!validAck) throw java.io.IOException("Peer handshake validation failed")
             val latency = System.currentTimeMillis() - startTime
-
-            var remotePeerId = peerIdHint ?: "12D3KooWLAN${host.replace(".", "")}"
-            var remoteNodeName = nodeNameHint ?: "LAN Node ($host:$port)"
-            var blocksShared = 1
-
-            if (!responseLine.isNullOrBlank()) {
-                try {
-                    val respJson = JSONObject(responseLine)
-                    remotePeerId = respJson.optString("peerId", remotePeerId)
-                    remoteNodeName = respJson.optString("nodeName", remoteNodeName)
-                    blocksShared = respJson.optInt("blocks", 1)
-                } catch (_: Exception) {
-                    // Raw string response fallback
-                }
-            }
-
-            // Do not insert self into peer list
-            if (remotePeerId != currentLocalPeerId && !(host == _networkState.value.localIpV4Address && port == currentListeningPort)) {
-                val peerEntity = PeerEntity(
-                    peerId = remotePeerId,
-                    name = remoteNodeName,
-                    multiaddress = "/ip4/$host/tcp/$port",
-                    latencyMs = latency,
-                    isOnline = true,
-                    blocksShared = blocksShared,
-                    region = "Local Subnet (NSD / mDNS)",
-                    isBootstrap = false
-                )
-
-                database.peerDao().insertPeers(listOf(peerEntity))
-            }
-
+            database.peerDao().insertPeers(listOf(PeerEntity(
+                peerId = remotePeerId,
+                name = remoteNodeName.ifBlank { remotePeerId },
+                multiaddress = "/ip4/$host/tcp/$port",
+                latencyMs = latency,
+                isOnline = true,
+                blocksShared = 0,
+                region = "Direct TCP peer",
+                isBootstrap = false
+            )))
             _networkState.value = _networkState.value.copy(
                 discoveredLocalServices = _networkState.value.discoveredLocalServices + 1
             )
-
             _nsdState.value = _nsdState.value.copy(
-                lastDiscoveryEvent = "P2P Connection Established with $remoteNodeName (${latency}ms)"
+                lastDiscoveryEvent = "Peer handshake succeeded with $remoteNodeName (${latency}ms)"
             )
-
-            P2PHandshakeResult(
-                success = true,
-                peerId = remotePeerId,
-                nodeName = remoteNodeName,
-                host = host,
-                port = port,
-                latencyMs = latency
-            )
+            P2PHandshakeResult(true, remotePeerId, remoteNodeName, host, port, latency)
         } catch (e: Exception) {
-            val latency = System.currentTimeMillis() - startTime
-            Log.d(TAG, "P2P Handshake connection to $host:$port (stale/offline): ${e.message}")
-
             P2PHandshakeResult(
                 success = false,
                 peerId = peerIdHint ?: "",
-                nodeName = nodeNameHint ?: "Unknown",
+                nodeName = nodeNameHint ?: "",
                 host = host,
                 port = port,
-                latencyMs = latency,
-                errorMessage = e.message ?: "Connection failed"
+                latencyMs = System.currentTimeMillis() - startTime,
+                errorMessage = e.message ?: "Handshake failed"
             )
         } finally {
-            try {
-                socket?.close()
-            } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
         }
     }
 
