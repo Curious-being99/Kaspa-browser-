@@ -183,6 +183,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
             RealDaemonStatusCard(
                 metrics = metrics,
                 daemonPort = viewModel.nodeManager.listeningPort,
+                onToggleNode = { viewModel.toggleDaemon() },
                 onCopyNodeId = {
                     clipboardManager.setText(AnnotatedString(fullLocalMultiaddr))
                 }
@@ -382,9 +383,14 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
 }
 
 @Composable
-fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopyNodeId: () -> Unit) {
+fun RealDaemonStatusCard(
+    metrics: NetworkMetrics,
+    daemonPort: Int = 8080,
+    onToggleNode: () -> Unit,
+    onCopyNodeId: () -> Unit
+) {
     var expanded by remember { mutableStateOf(true) }
-    val isNodeActive = metrics.isOnline && metrics.isDaemonRunning
+    val isNodeActive = metrics.isDaemonRunning
 
     Card(
         modifier = Modifier
@@ -446,6 +452,23 @@ fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopy
                     imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (expanded) "Collapse" else "Expand",
                     tint = TextSecondary
+                )
+            }
+
+            Button(
+                onClick = onToggleNode,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("node_start_stop_button"),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (metrics.isDaemonRunning) AmberCentral else EmeraldMesh
+                ),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(
+                    text = if (metrics.isDaemonRunning) "Stop Node" else "Start Node",
+                    fontWeight = FontWeight.Bold,
+                    color = ObsidianBg
                 )
             }
 
