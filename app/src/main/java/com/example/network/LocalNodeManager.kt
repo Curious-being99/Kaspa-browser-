@@ -78,6 +78,17 @@ class LocalNodeManager(
             }
         }
 
+        // Public gateway discovery is independent of the opt-in local node listener.
+        scope.launch(Dispatchers.IO) {
+            try {
+                refreshPublicGateways()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                android.util.Log.w("LocalNodeManager", "Public gateway discovery failed: ${e.message}")
+            }
+        }
+
         scope.launch(Dispatchers.IO) {
             try {
                 observePeersAndContent()
@@ -89,6 +100,81 @@ class LocalNodeManager(
         }
         observeNetworkState()
 
+    }
+
+    private suspend fun refreshPublicGateways() = withContext(Dispatchers.IO) {
+        val registryUrl = java.net.URL(
+            "https://raw.githubusercontent.com/ipfs/public-gateway-checker/main/gateways.json"
+        )
+        val registryConnection = registryUrl.openConnection() as? java.net.HttpURLConnection
+            ?: throw java.io.IOException("Gateway registry did not provide an HTTP connection")
+        val registryEntries = try {
+            registryConnection.requestMethod = "GET"
+            registryConnection.connectTimeout = 8_000
+            registryConnection.readTimeout = 8_000
+            registryConnection.setRequestProperty("Accept", "application/json")
+            registryConnection.setRequestProperty("User-Agent", "Kazium-Browser")
+            if (registryConnection.responseCode != java.net.HttpURLConnection.HTTP_OK) {
+                throw java.io.IOException("Gateway registry returned HTTP ${registryConnection.responseCode}")
+            }
+            val body = registryConnection.inputStream.bufferedReader().use { it.readText() }
+            org.json.JSONArray(body)
+        } finally {
+            registryConnection.disconnect()
+        }
+
+        val gateways = linkedMapOf<String, PeerEntity>()
+        for (index in 0 until registryEntries.length()) {
+            val rawEntry = registryEntries.optString(index).trim()
+            val uri = try { java.net.URI(rawEntry).normalize() } catch (_: Exception) { continue }
+            val host = uri.host?.lowercase()?.removeSuffix(".") ?: continue
+            if (uri.scheme != "https" || uri.userInfo != null ||
+                uri.query != null || uri.fragment != null ||
+                uri.port != -1 && uri.port != 443 ||
+                uri.path.isNotEmpty() && uri.path != "/" ||
+                host == "localhost" || host.endsWith(".localhost")) {
+                continue
+            }
+
+            val gatewayUrl = "https://$host"
+            val gatewayId = "gateway:$host"
+            val reachable = isPublicGatewayEndpointReachable(gatewayUrl)
+            gateways[gatewayId] = PeerEntity(
+                peerId = gatewayId,
+                name = host,
+                multiaddress = gatewayUrl,
+                latencyMs = 0L,
+                isOnline = reachable,
+                blocksShared = 0,
+                region = "Public HTTPS gateway; not an authenticated P2P peer",
+                isBootstrap = true
+            )
+        }
+
+        if (gateways.isNotEmpty()) {
+            database.peerDao().insertPeers(gateways.values.toList())
+        }
+    }
+
+    private fun isPublicGatewayEndpointReachable(gatewayUrl: String): Boolean {
+        val connection = try {
+            (java.net.URL("$gatewayUrl/").openConnection() as? java.net.HttpURLConnection)
+                ?: return false
+        } catch (_: Exception) {
+            return false
+        }
+        return try {
+            connection.requestMethod = "HEAD"
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 5_000
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "Kazium-Browser")
+            connection.responseCode in 200..399
+        } catch (_: Exception) {
+            false
+        } finally {
+            connection.disconnect()
+        }
     }
 
     private fun recalculateSwarmMetrics() {
