@@ -2839,7 +2839,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         }
                                         val cur = view?.url ?: ""
                                         if (cur.isNotBlank() && !cur.startsWith("data:") && !cur.startsWith("about:")) {
-                                            viewModel.recordBrowserTraffic(cur, 220 * 1024L)
+                                            viewModel.recordBrowserTraffic(cur, 0L)
                                         }
                                     } else if (!hasMainPageFinished && !isWebLoading) {
                                         isWebLoading = true
@@ -2871,7 +2871,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             return
                                         }
 
-                                        // Explicitly reject unknown future resources: only support audio and video
+                                        // Allow EME Protected Media ID (Widevine/DRM video playback) on verified same-origin HTTPS pages
+                                        val isProtectedMediaOnly = request.resources.isNotEmpty() && request.resources.all {
+                                            it == android.webkit.PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                        }
+                                        if (isProtectedMediaOnly) {
+                                            request.grant(request.resources)
+                                            return
+                                        }
+
+                                        // Explicitly reject unknown future resources: only support audio and video capture (+ protected media above)
                                         val requestedKnownResources = request.resources.filter {
                                             it == android.webkit.PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
                                             it == android.webkit.PermissionRequest.RESOURCE_VIDEO_CAPTURE
@@ -3605,6 +3614,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                  override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                     if (request == null) return null
 
+                                    // Opt-in Encrypted Mesh Exit Peer routing: runs on Chromium's background I/O thread
+                                    // without blocking UI or triggering WebView SELinux 127.0.0.1 loopback limits.
+                                    if (viewModel.nodeManager.isBrowserExitRoutingActive()) {
+                                        val method = request.method ?: "GET"
+                                        if (method.equals("GET", ignoreCase = true) || method.equals("HEAD", ignoreCase = true)) {
+                                            val proxied = viewModel.nodeManager.executeExitProxiedRequest(request)
+                                            if (proxied != null) return proxied
+                                        }
+                                    }
+
                                     // CRITICAL HIGH PERFORMANCE: Main frame requests MUST load natively via Chromium's direct socket engine without blocking.
                                     if (request.isForMainFrame) {
                                         return null
@@ -3688,11 +3707,13 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         reqUrlLower.contains("stream") ||
                                         reqUrlLower.contains("blob:")
 
-                                    if (isVideoOrAudioStream || isMediaStreamEndpoint) {
+                                    val hasRangeHeader = request.requestHeaders?.keys?.any {
+                                        it.equals("Range", ignoreCase = true)
+                                    } == true
+
+                                    if (isVideoOrAudioStream || isMediaStreamEndpoint || hasRangeHeader || isMediaAccept) {
                                         return null
                                     }
-
-
 
                                     if (com.example.network.WebViewAssetLruCache.shouldCache(reqUrl, request.method, request.isForMainFrame)) {
                                         val isCriticalStatic = isStyleOrFont || path.endsWith(".js") || path.endsWith(".mjs")
@@ -3721,7 +3742,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         }
                                     }
 
-                                    if (isStyleOrFont || isImageOrGraphic || isGameOrWasmAsset || isMediaAccept) {
+                                    if (isStyleOrFont || isImageOrGraphic || isGameOrWasmAsset) {
                                         return null
                                     }
 
@@ -5121,8 +5142,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 .zIndex(9999f)
         ) {
             AndroidView(
-                factory = { _ ->
-                    customVideoView ?: android.view.View(context)
+                factory = { ctx ->
+                    (customVideoView?.parent as? ViewGroup)?.removeView(customVideoView)
+                    customVideoView ?: android.view.View(ctx)
                 },
                 modifier = Modifier.fillMaxSize()
             )

@@ -384,9 +384,20 @@ class Kcc20KasivoService(
                 .firstOrNull()
 
             val candidateKinds = when (claimedTpl) {
-                Kcc20ReferenceProtocol.REF_TEMPLATE_HASH -> listOf(Kcc20ReferenceProtocol.TemplateKind.REFERENCE)
-                Kcc20ReferenceProtocol.KB_TEMPLATE_HASH -> listOf(Kcc20ReferenceProtocol.TemplateKind.KB_10X10)
-                null -> listOf(Kcc20ReferenceProtocol.TemplateKind.REFERENCE, Kcc20ReferenceProtocol.TemplateKind.KB_10X10)
+                Kcc20ReferenceProtocol.REF_TEMPLATE_HASH,
+                Kcc20ReferenceProtocol.REF_VIEW_TEMPLATE_HASH ->
+                    listOf(Kcc20ReferenceProtocol.TemplateKind.REFERENCE)
+                Kcc20ReferenceProtocol.Q4_TEMPLATE_HASH,
+                Kcc20ReferenceProtocol.Q4_VIEW_TEMPLATE_HASH ->
+                    listOf(Kcc20ReferenceProtocol.TemplateKind.Q4)
+                Kcc20ReferenceProtocol.KB_TEMPLATE_HASH,
+                Kcc20ReferenceProtocol.KB_VIEW_TEMPLATE_HASH ->
+                    listOf(Kcc20ReferenceProtocol.TemplateKind.KB_10X10)
+                null -> listOf(
+                    Kcc20ReferenceProtocol.TemplateKind.REFERENCE,
+                    Kcc20ReferenceProtocol.TemplateKind.Q4,
+                    Kcc20ReferenceProtocol.TemplateKind.KB_10X10
+                )
                 else -> return emptyList()
             }
 
@@ -1175,6 +1186,16 @@ class Kcc20KasivoService(
                             } else {
                                 recoverySem.withPermit {
                                     val creatingTx = extractTxJson(meta.txid) ?: return@withPermit emptyList()
+                                    val inputsArr = creatingTx.optJSONArray("inputs")
+                                    if (inputsArr != null) {
+                                        Kcc20NoteScanner.TEMPLATES["q4"]?.let { q4Tpl ->
+                                            if (Kcc20NoteScanner.getDynamicCodeHex("q4") == null) {
+                                                Kcc20NoteScanner.extractCodeFromInputs(inputsArr, q4Tpl)?.let { code ->
+                                                    Kcc20NoteScanner.registerDynamicCode("q4", code)
+                                                }
+                                            }
+                                        }
+                                    }
                                     val leaderNotes = Kcc20NoteScanner.extractLeaderDecodedNotes(
                                         tx = creatingTx,
                                         txId = meta.txid,
@@ -1182,9 +1203,20 @@ class Kcc20KasivoService(
                                         ownerPubKeyHex = owner,
                                         addressPrefix = networkPrefix
                                     )
-                                    leaderNotes
+                                    val fromLeader = leaderNotes
                                         .filter { it.outputIndex == meta.idx && it.covenantId.equals(tokenId, ignoreCase = true) && it.redeemScriptHex.isNotBlank() }
                                         .map { it.redeemScriptHex }
+                                    if (fromLeader.isNotEmpty()) {
+                                        fromLeader
+                                    } else {
+                                        extractCandidateProgramHexesFromCellJson(
+                                            cellJson = meta.cellJson,
+                                            ownerPubKeyHex = owner,
+                                            networkPrefix = networkPrefix,
+                                            txid = meta.txid,
+                                            vout = meta.idx
+                                        )
+                                    }
                                 }
                             }
                             if (programHexes.isEmpty()) return@async emptyList<Kcc20ReferenceProtocol.CandidateCell>()

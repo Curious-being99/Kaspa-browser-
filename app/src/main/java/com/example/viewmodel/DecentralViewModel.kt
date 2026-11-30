@@ -411,7 +411,7 @@ class DecentralViewModel(
     private val kaspaWalletService = KaspaWalletService()
     val walletService: KaspaWalletService get() = kaspaWalletService
     private val resolver = DualStackResolver(database, kaspaWalletService)
-    val nodeManager = LocalNodeManager(application, database, viewModelScope)
+    val nodeManager = LocalNodeManager.getInstance(application, database, viewModelScope)
 
     val metrics: StateFlow<NetworkMetrics> = nodeManager.metrics
     val nsdState = nodeManager.discoveryManager.nsdState
@@ -4848,18 +4848,20 @@ class DecentralViewModel(
         viewModelScope.launch {
             try {
                 if (isHttp) {
-                    // For direct HTTP/HTTPS web loading, WebView itself handles network fetching, DNS, and page rendering natively.
-                    // Do NOT overwrite _currentResource with dummy data, which causes Compose to recompose AndroidView and reload the page a 2nd time!
-                    val bytesTransferred = 420 * 1024L
-                    nodeManager.recordBrowserTraffic(bytesTransferred, target)
+                    // WebView handles native HTTP/HTTPS transport directly; byte throughput is measured via OS TrafficStats.
+                    nodeManager.recordBrowserTraffic(0L, target)
                     try {
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                             database.trafficAuditDao().insertAudit(
                                 com.example.data.TrafficAuditEntity(
                                     timestamp = System.currentTimeMillis(),
                                     url = target,
-                                    protocol = NetworkProtocol.CENTRALIZED_HTTP.name,
-                                    routeTaken = "Direct High-Speed Web Stack: $httpHost",
+                                    protocol = if (nodeManager.isBrowserExitRoutingActive()) NetworkProtocol.DECENTRALIZED_P2P.name else NetworkProtocol.CENTRALIZED_HTTP.name,
+                                    routeTaken = if (nodeManager.isBrowserExitRoutingActive()) {
+                                        "Encrypted KZM2 Exit Peer: ${nodeManager.metrics.value.activeExitPeerName ?: httpHost}"
+                                    } else {
+                                        "Direct High-Speed Web Stack: $httpHost"
+                                    },
                                     latencyMs = 10L,
                                     isTamperProof = true,
                                     verificationSummary = "Status: VERIFIED_TAMPER_PROOF | Hash: ${com.example.network.CryptoUtils.sha256(target).take(12)}..."
@@ -4872,11 +4874,10 @@ class DecentralViewModel(
                     if (_navigationSessionId.value == currentSessionId) {
                         _currentResource.value = result
                         verifyResourceIntegrity(notifyUser = false)
-                        
-                        val bytesTransferred = if (result.sizeBytes > 0L) result.sizeBytes else (420 * 1024L)
-                        nodeManager.recordBrowserTraffic(bytesTransferred, target)
-                        
-                        if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P || 
+
+                        nodeManager.recordBrowserTraffic(result.sizeBytes.coerceAtLeast(0L), target)
+
+                        if (result.resolvedProtocol == NetworkProtocol.DECENTRALIZED_P2P ||
                             result.resolvedProtocol == NetworkProtocol.HYBRID_COEXISTENCE) {
                             if (result.verificationStatus == VerificationStatus.VERIFIED_TAMPER_PROOF ||
                                 result.verificationStatus == VerificationStatus.MIRROR_MATCHED) {
@@ -4903,9 +4904,8 @@ class DecentralViewModel(
         _isLoading.value = loading
     }
 
-    fun recordBrowserTraffic(url: String, estimatedBytes: Long = 0L) {
-        val bytes = if (estimatedBytes > 0L) estimatedBytes else (350 * 1024L)
-        nodeManager.recordBrowserTraffic(bytes, url)
+    fun recordBrowserTraffic(url: String, measuredBytes: Long = 0L) {
+        nodeManager.recordBrowserTraffic(measuredBytes.coerceAtLeast(0L), url)
     }
 
     fun publishNewContent(title: String, content: String, slug: String, onComplete: () -> Unit) {
@@ -4995,6 +4995,14 @@ class DecentralViewModel(
         nodeManager.toggleDaemon()
     }
 
+    fun startDaemon() {
+        nodeManager.startDaemon()
+    }
+
+    fun stopDaemon() {
+        nodeManager.stopDaemon()
+    }
+
     fun scanLocalNsdNetwork() {
         _statusMessage.value = "Starting NsdManager mDNS scan on local network..."
         nodeManager.scanLocalNetwork()
@@ -5005,9 +5013,51 @@ class DecentralViewModel(
             _statusMessage.value = "Connecting to P2P peer at $host:$port..."
             val result = nodeManager.connectToPeer(host, port)
             if (result.success) {
-                _statusMessage.value = "P2P Connection Established with ${result.nodeName} (${result.latencyMs}ms)!"
+                _statusMessage.value = "Encrypted P2P link established with ${result.nodeName} (${result.latencyMs}ms)"
             } else {
                 _statusMessage.value = "P2P Connection failed: ${result.errorMessage}"
+            }
+        }
+    }
+
+    fun setAllowExitRelay(enabled: Boolean) {
+        nodeManager.setAllowExitRelay(enabled)
+        _statusMessage.value = if (enabled) {
+            "Exit Relay enabled · Peers can tunnel public internet requests through this node"
+        } else {
+            "Exit Relay disabled · Local content & discovery only"
+        }
+    }
+
+    fun setWifiOnlyRelay(wifiOnly: Boolean) {
+        nodeManager.setWifiOnlyRelay(wifiOnly)
+    }
+
+    fun usePeerAsInternetExit(peer: PeerEntity) {
+        val ok = nodeManager.connectBrowserToExitPeer(peer)
+        _statusMessage.value = if (ok) {
+            "Browser traffic routed via encrypted Exit Peer: ${peer.name}"
+        } else {
+            "Peer has no direct IP/port multiaddress for Exit tunneling"
+        }
+    }
+
+    fun setUseExitPeerForBrowser(enabled: Boolean) {
+        nodeManager.setUseExitPeerForBrowser(enabled)
+    }
+
+    fun disconnectExitPeer() {
+        nodeManager.disconnectBrowserExitPeer()
+        _statusMessage.value = "Disconnected Exit Peer · Browser using direct connection"
+    }
+
+    fun syncPeersFromRemotePeer(host: String, port: Int) {
+        viewModelScope.launch {
+            val count = nodeManager.syncPeersFromRemote(host, port)
+            _statusMessage.value = if (count > 0) {
+                "Synced $count verified peer(s) via P2P gossip"
+            } else {
+                "No additional reachable peers reported by $host:$port"
             }
         }
     }

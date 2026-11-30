@@ -363,4 +363,41 @@ class GeneralKcc20TransferTest {
         )
         assertEquals(listOf("KRON"), kronScan)
     }
+
+    @Test
+    fun q4TemplatePropertiesAndKaha20RegistryConformance() {
+        val q4Kind = Kcc20ReferenceProtocol.TemplateKind.Q4
+        assertEquals(5092, q4Kind.programLength)
+        assertEquals(4946, q4Kind.suffixLength)
+        assertEquals(4, q4Kind.maxInputs)
+        assertEquals(4, q4Kind.maxOutputs)
+        assertEquals(Kcc20ReferenceProtocol.Q4_TEMPLATE_HASH, q4Kind.templateHash)
+        assertEquals(Kcc20ReferenceProtocol.Q4_VIEW_TEMPLATE_HASH, q4Kind.viewTemplateHash)
+        assertEquals(Kcc20ReferenceProtocol.Q4_SUFFIX_BLAKE2B_HASH, q4Kind.suffixHash)
+
+        // KAHA20 covenant from user screenshot is registered
+        val kahaCov = "0282cf6d53023ec08e241919c150d742f54b6f61bac2f1b8f81b7e6343845b9f"
+        val knownKaha = com.example.network.kaspa.Kcc20NoteScanner.KNOWN_TOKENS[kahaCov]
+        assertNotNull(knownKaha)
+        assertEquals("KAHA20", knownKaha!!.ticker)
+        assertEquals("KAHA20", knownKaha.name)
+
+        // Note scanner template definition matches protocol constants
+        val scannerQ4 = com.example.network.kaspa.Kcc20NoteScanner.TEMPLATES["q4"]
+        assertNotNull(scannerQ4)
+        assertEquals("6b20${Kcc20ReferenceProtocol.Q4_TEMPLATE_HASH}", scannerQ4!!.pre)
+        assertEquals(Kcc20ReferenceProtocol.Q4_SUFFIX_BLAKE2B_HASH, scannerQ4.suf)
+        assertEquals(Kcc20ReferenceProtocol.Q4_VIEW_TEMPLATE_HASH, scannerQ4.tpl)
+
+        // identifyTemplate error message mentions 5092 as an expected valid length
+        try {
+            val dummyShort = ByteArray(5000) { 0 }
+            dummyShort[0] = 0x6b.toByte()
+            dummyShort[1] = 0x20.toByte()
+            Kcc20ReferenceProtocol.identifyTemplate(dummyShort)
+            org.junit.Assert.fail("identifyTemplate should reject length 5000")
+        } catch (e: IllegalArgumentException) {
+            assertTrue(e.message!!.contains("expected 4031, 5092, or 11458"))
+        }
+    }
 }

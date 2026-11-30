@@ -31,6 +31,9 @@ interface ContentDao {
     @Query("SELECT COUNT(*) FROM pinned_contents")
     fun getContentCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM pinned_contents")
+    suspend fun getContentCountSync(): Int
+
     @Query("DELETE FROM pinned_contents WHERE cid IN ('bafybeiedbgbehecgcjgehddigfibcifhebfeh', 'bafybeiabecahcdjidbadaddfahcffabeijbjeh', 'bafybeidaabbbecdaffeiccddjdebedbidebgbj') OR protocolPrefix IN ('mesh://manifesto', 'mesh://freedom.wiki', 'mesh://news', 'mesh://wiki')")
     suspend fun deleteLegacyMockContents()
 
@@ -81,6 +84,12 @@ interface PeerDao {
 
     @Query("DELETE FROM peer_nodes WHERE name LIKE '%Fake%' OR name LIKE '%This Phone%'")
     suspend fun deleteLegacyMockPeers()
+
+    @Query("DELETE FROM peer_nodes WHERE isBootstrap = 1 OR region IN ('Global Edge Gateway', 'Public Relay Gateway', 'BlockDAG RPC Gateway', 'Decentralized Web Relay', 'Dedicated IPFS Cluster', 'Global P2P WAN Node')")
+    suspend fun deleteLegacyBootstrapPlaceholders()
+
+    @Query("UPDATE peer_nodes SET blocksShared = blocksShared + :delta WHERE peerId = :peerId")
+    suspend fun incrementBlocksShared(peerId: String, delta: Int)
 }
 
 @Dao

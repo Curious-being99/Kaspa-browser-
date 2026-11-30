@@ -57,13 +57,26 @@ data class NetworkMetrics(
     val meshHealthPercentage: Int,
     val isDaemonRunning: Boolean,
     val activeInterface: String = "Detecting...",
-    val localIp: String = "127.0.0.1",
-    val natType: String = "Local Subnet / Direct",
-    val isOnline: Boolean = true,
+    val localIp: String = "",
+    val natType: String = "Checking...",
+    val isOnline: Boolean = false,
     val currentStreamSpeedKbps: Double = 0.0,
     val totalDataStreamedBytes: Long = 0L,
     val activeConnectedNodesCount: Int = 0,
-    val streamHistory: List<Float> = emptyList()
+    val streamHistory: List<Float> = emptyList(),
+    val p2pRxBytes: Long = 0L,
+    val p2pTxBytes: Long = 0L,
+    val allowExitRelay: Boolean = false,
+    val wifiOnlyRelay: Boolean = false,
+    val useExitPeerForBrowser: Boolean = false,
+    val activeExitPeerId: String? = null,
+    val activeExitPeerName: String? = null,
+    val activeExitHost: String? = null,
+    val activeExitPort: Int = 0,
+    val activeExitRelayTunnels: Int = 0,
+    val daemonStatusText: String = "Stopped",
+    val serviceIsolatedActive: Boolean = false,
+    val nodeX25519PubKeyHex: String = ""
 )
 
 data class KaspaProof(

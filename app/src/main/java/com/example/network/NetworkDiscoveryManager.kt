@@ -37,8 +37,8 @@ data class RealNetworkState(
     val isWifi: Boolean = false,
     val isCellular: Boolean = false,
     val interfaceName: String = "Detecting...",
-    val localIpV4Address: String = "127.0.0.1",
-    val natType: String = "Direct / Local Subnet",
+    val localIpV4Address: String = "",
+    val natType: String = "Checking...",
     val discoveredLocalServices: Int = 0
 )
 
@@ -94,6 +94,8 @@ class NetworkDiscoveryManager(
 
     private val resolveMutex = Mutex()
     private var scanTimeoutJob: Job? = null
+    private val discoveredNsdPeerKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val discoveredHandshakeKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         monitorNetworkConnectivity()
@@ -230,14 +232,14 @@ class NetworkDiscoveryManager(
                 while (addresses.hasMoreElements()) {
                     val addr = addresses.nextElement()
                     if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                        return addr.hostAddress ?: "127.0.0.1"
+                        return addr.hostAddress ?: ""
                     }
                 }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error enumerating network interfaces: ${e.message}")
         }
-        return "127.0.0.1"
+        return ""
     }
 
     private fun getRealActiveInterfaceName(): String {
@@ -447,8 +449,9 @@ class NetworkDiscoveryManager(
 
                             Log.d(TAG, "NSD Service resolved: $nodeNameAttr at $host:$port (PeerID: $peerIdAttr)")
 
+                            discoveredNsdPeerKeys.add("$host:$port")
                             _nsdState.value = _nsdState.value.copy(
-                                activeLocalNodesCount = _nsdState.value.activeLocalNodesCount + 1,
+                                activeLocalNodesCount = discoveredNsdPeerKeys.size,
                                 lastDiscoveryEvent = "Discovered peer $nodeNameAttr on $host:$port"
                             )
 
@@ -479,51 +482,101 @@ class NetworkDiscoveryManager(
         host: String,
         port: Int,
         peerIdHint: String? = null,
-        nodeNameHint: String? = null
+        nodeNameHint: String? = null,
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
     ): P2PHandshakeResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
         var socket: Socket? = null
 
         try {
-            socket = Socket()
-            socket.connect(InetSocketAddress(host, port), 4000)
-            socket.soTimeout = 4000
+            val localKeyPair = try {
+                MeshTunnelProtocol.getOrCreateNodeKeyPair(context)
+            } catch (_: Exception) { null }
+            val pinnedCount = try {
+                database.contentDao().getContentCountSync()
+            } catch (_: Exception) { 0 }
 
-            val writer = OutputStreamWriter(socket.getOutputStream())
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+            val encryptedResult = if (localKeyPair != null) {
+                MeshTunnelProtocol.probeEncryptedHandshake(
+                    host = host,
+                    port = port,
+                    localPeerId = currentLocalPeerId,
+                    localNodeName = "Kazium-${Build.MODEL.take(16)}",
+                    listeningPort = currentListeningPort,
+                    localPubKeyHex = localKeyPair.publicKeyHex,
+                    pinnedBlocks = pinnedCount,
+                    allowExitRelay = false,
+                    onBytesMoved = onBytesMoved
+                )
+            } else null
 
-            // Construct real P2P handshake command
-            val handshakeJson = JSONObject().apply {
-                put("cmd", "P2P_HANDSHAKE")
-                put("fromPeerId", currentLocalPeerId)
-                put("fromNodeName", "AndroidNode-${Build.MODEL}")
-                put("listeningPort", currentListeningPort)
-                put("protocol", "/dnet/p2p/1.0.0")
-                put("timestamp", System.currentTimeMillis())
-            }
+            val remotePeerId: String
+            val remoteNodeName: String
+            val latency: Long
+            val blocksShared: Int
+            val regionLabel: String
 
-            writer.write(handshakeJson.toString() + "\n")
-            writer.flush()
-
-            val responseLine = reader.readLine()
-            val latency = System.currentTimeMillis() - startTime
-
-            var remotePeerId = peerIdHint ?: "12D3KooWLAN${host.replace(".", "")}"
-            var remoteNodeName = nodeNameHint ?: "LAN Node ($host:$port)"
-            var blocksShared = 1
-
-            if (!responseLine.isNullOrBlank()) {
-                try {
-                    val respJson = JSONObject(responseLine)
-                    remotePeerId = respJson.optString("peerId", remotePeerId)
-                    remoteNodeName = respJson.optString("nodeName", remoteNodeName)
-                    blocksShared = respJson.optInt("blocks", 1)
-                } catch (_: Exception) {
-                    // Raw string response fallback
+            if (encryptedResult != null) {
+                val (rtt, caps) = encryptedResult
+                latency = rtt
+                remotePeerId = caps.peerId.ifBlank { peerIdHint ?: "12D3KooWP2P${host.replace(".", "")}" }
+                remoteNodeName = caps.nodeName.ifBlank { nodeNameHint ?: "Kazium Peer ($host:$port)" }
+                blocksShared = caps.pinnedBlocks.coerceAtLeast(0)
+                regionLabel = buildString {
+                    append(if (caps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2")
+                    if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
+                        append(" · Local Subnet (NSD)")
+                    }
                 }
+            } else {
+                socket = Socket()
+                socket.connect(InetSocketAddress(host, port), 4000)
+                socket.soTimeout = 4000
+
+                val writer = OutputStreamWriter(socket.getOutputStream())
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+
+                val handshakeJson = JSONObject().apply {
+                    put("cmd", "P2P_HANDSHAKE")
+                    put("fromPeerId", currentLocalPeerId)
+                    put("fromNodeName", "Kazium-${Build.MODEL.take(16)}")
+                    put("listeningPort", currentListeningPort)
+                    put("protocol", "/dnet/p2p/1.0.0")
+                    put("timestamp", System.currentTimeMillis())
+                }
+
+                val payloadText = handshakeJson.toString() + "\n"
+                writer.write(payloadText)
+                writer.flush()
+                onBytesMoved(0L, payloadText.toByteArray(Charsets.UTF_8).size.toLong())
+
+                val responseLine = reader.readLine()
+                if (!responseLine.isNullOrEmpty()) {
+                    onBytesMoved(responseLine.toByteArray(Charsets.UTF_8).size.toLong(), 0L)
+                }
+                latency = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
+
+                var parsedPeerId = peerIdHint ?: "12D3KooWLAN${host.replace(".", "")}"
+                var parsedNodeName = nodeNameHint ?: "Peer ($host:$port)"
+                var parsedBlocks = 0
+                var exitSupported = false
+
+                if (!responseLine.isNullOrBlank()) {
+                    try {
+                        val respJson = JSONObject(responseLine)
+                        parsedPeerId = respJson.optString("peerId", parsedPeerId)
+                        parsedNodeName = respJson.optString("nodeName", parsedNodeName)
+                        parsedBlocks = respJson.optInt("blocks", 0).coerceAtLeast(0)
+                        exitSupported = respJson.optBoolean("supportsExitRelay", false)
+                    } catch (_: Exception) {}
+                }
+
+                remotePeerId = parsedPeerId
+                remoteNodeName = parsedNodeName
+                blocksShared = parsedBlocks
+                regionLabel = if (exitSupported) "Exit Relay · Local Subnet (NSD / mDNS)" else "Local Subnet (NSD / mDNS)"
             }
 
-            // Do not insert self into peer list
             if (remotePeerId != currentLocalPeerId && !(host == _networkState.value.localIpV4Address && port == currentListeningPort)) {
                 val peerEntity = PeerEntity(
                     peerId = remotePeerId,
@@ -532,15 +585,15 @@ class NetworkDiscoveryManager(
                     latencyMs = latency,
                     isOnline = true,
                     blocksShared = blocksShared,
-                    region = "Local Subnet (NSD / mDNS)",
+                    region = regionLabel,
                     isBootstrap = false
                 )
-
                 database.peerDao().insertPeers(listOf(peerEntity))
+                discoveredHandshakeKeys.add("$host:$port")
             }
 
             _networkState.value = _networkState.value.copy(
-                discoveredLocalServices = _networkState.value.discoveredLocalServices + 1
+                discoveredLocalServices = discoveredHandshakeKeys.size
             )
 
             _nsdState.value = _nsdState.value.copy(
@@ -557,12 +610,12 @@ class NetworkDiscoveryManager(
             )
         } catch (e: Exception) {
             val latency = System.currentTimeMillis() - startTime
-            Log.d(TAG, "P2P Handshake connection to $host:$port (stale/offline): ${e.message}")
+            Log.d(TAG, "P2P Handshake connection to $host:$port: ${e.message}")
 
             P2PHandshakeResult(
                 success = false,
                 peerId = peerIdHint ?: "",
-                nodeName = nodeNameHint ?: "Unknown",
+                nodeName = nodeNameHint ?: "Unreachable",
                 host = host,
                 port = port,
                 latencyMs = latency,

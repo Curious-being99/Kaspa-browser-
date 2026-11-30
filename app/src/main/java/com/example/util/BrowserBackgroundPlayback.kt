@@ -77,10 +77,12 @@ object BrowserBackgroundPlayback {
                                 .putExtra(BrowserMediaPlaybackService.EXTRA_URL, lastUrl)
                                 .putExtra(BrowserMediaPlaybackService.EXTRA_POSITION, positionMs)
                                 .putExtra(BrowserMediaPlaybackService.EXTRA_DURATION, durationMs)
-                            if (playing) {
-                                androidx.core.content.ContextCompat.startForegroundService(context, intent)
-                            } else {
-                                context.startService(intent)
+                            runCatching {
+                                if (playing) {
+                                    androidx.core.content.ContextCompat.startForegroundService(context, intent)
+                                } else {
+                                    context.startService(intent)
+                                }
                             }
                         }
                     }
@@ -93,10 +95,17 @@ object BrowserBackgroundPlayback {
     fun getBackgroundPlaybackScript(): String = BRAVE_BG_PLAYBACK_SCRIPT
 
     fun configure(context: Context, webView: WebView?, isEnabled: Boolean) {
+        val previousWebView = webViewRef?.get()
         appContext = context.applicationContext
         webViewRef = webView?.let(::WeakReference)
         enabled = isEnabled
         handler.removeCallbacks(poll)
+        if (previousWebView !== webView) {
+            hasObservedPlayback = false
+            lastPlaying = false
+            lastDurationMs = 0L
+            lastServiceUpdateMs = 0L
+        }
         if (isEnabled) {
             webView?.post {
                 webView.evaluateJavascript(BRAVE_BG_PLAYBACK_SCRIPT, null)
@@ -107,7 +116,10 @@ object BrowserBackgroundPlayback {
             lastPlaying = false
             lastTitle = ""
             lastUrl = ""
-            context.stopService(Intent(context, BrowserMediaPlaybackService::class.java))
+            lastDurationMs = 0L
+            runCatching {
+                context.stopService(Intent(context, BrowserMediaPlaybackService::class.java))
+            }
         }
     }
 
@@ -253,6 +265,7 @@ object BrowserBackgroundPlayback {
             }
 
             var lastUserInteractionTime = 0;
+            var lastVisibilityTransitionTime = 0;
             var hooksInstalled = false;
 
             function installPlaybackHooks() {
@@ -289,8 +302,16 @@ object BrowserBackgroundPlayback {
                 } catch (e) {}
 
                 try {
-                    window.addEventListener('pagehide', function(e) {
+                    document.addEventListener('visibilitychange', function(e) {
+                        lastVisibilityTransitionTime = Date.now();
                         if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
+                    }, true);
+                    window.addEventListener('pagehide', function(e) {
+                        lastVisibilityTransitionTime = Date.now();
+                        if (e && e.stopImmediatePropagation) e.stopImmediatePropagation();
+                    }, true);
+                    window.addEventListener('blur', function() {
+                        lastVisibilityTransitionTime = Date.now();
                     }, true);
                 } catch (e) {}
 
@@ -303,11 +324,13 @@ object BrowserBackgroundPlayback {
 
                     var origPause = HTMLMediaElement.prototype.pause;
                     HTMLMediaElement.prototype.pause = function() {
-                        var isUserTriggered = window.__kaspa_user_pause_allowed || ((Date.now() - lastUserInteractionTime) < 600);
-                        if (isUserTriggered) {
-                            return origPause.apply(this, arguments);
+                        var now = Date.now();
+                        var recentlyBackgrounded = (now - lastVisibilityTransitionTime) < 1500;
+                        var isUserTriggered = window.__kaspa_user_pause_allowed || ((now - lastUserInteractionTime) < 800);
+                        if (recentlyBackgrounded && !isUserTriggered) {
+                            return;
                         }
-                        return;
+                        return origPause.apply(this, arguments);
                     };
                 } catch (e) {}
 
@@ -317,11 +340,13 @@ object BrowserBackgroundPlayback {
                         var origSuspend = AudioCtx.prototype.suspend;
                         if (origSuspend) {
                             AudioCtx.prototype.suspend = function() {
-                                var isUserTriggered = window.__kaspa_user_pause_allowed || ((Date.now() - lastUserInteractionTime) < 600);
-                                if (isUserTriggered) {
-                                    return origSuspend.apply(this, arguments);
+                                var now = Date.now();
+                                var recentlyBackgrounded = (now - lastVisibilityTransitionTime) < 1500;
+                                var isUserTriggered = window.__kaspa_user_pause_allowed || ((now - lastUserInteractionTime) < 800);
+                                if (recentlyBackgrounded && !isUserTriggered) {
+                                    return Promise.resolve();
                                 }
-                                return Promise.resolve();
+                                return origSuspend.apply(this, arguments);
                             };
                         }
                     }

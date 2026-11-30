@@ -1080,6 +1080,14 @@ fun PwaStandaloneScreen(
                                         return
                                     }
 
+                                    val isProtectedMediaOnly = request.resources.isNotEmpty() && request.resources.all {
+                                        it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                    }
+                                    if (isProtectedMediaOnly) {
+                                        request.grant(request.resources)
+                                        return
+                                    }
+
                                     // Explicitly reject unknown future resources: only support audio and video
                                     val requestedKnownResources = request.resources.filter {
                                         it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
@@ -1359,7 +1367,10 @@ fun PwaStandaloneScreen(
                         .navigationBarsPadding()
                 ) {
                     AndroidView(
-                        factory = { videoView },
+                        factory = {
+                            (videoView.parent as? android.view.ViewGroup)?.removeView(videoView)
+                            videoView
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                     IconButton(

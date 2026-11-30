@@ -31,6 +31,17 @@ object Kcc20ReferenceProtocol {
     const val REF_MAX_TOKEN_INPUTS = 3
     const val REF_MAX_TOKEN_OUTPUTS = 3
 
+    const val Q4_TEMPLATE_HASH =
+        "b9be0a8b1c3de1d2ddbddaee1478f8147b9f57ba22c8500b75d542c31221a796"
+    const val Q4_VIEW_TEMPLATE_HASH =
+        "5a93ff33a4791c1c4c2c0da21a24476aa3e06c0f62e3ceaadc491d72efa80b45"
+    const val Q4_SUFFIX_BLAKE2B_HASH =
+        "11356bd4fd3f553e63b46efa5b2d37231658ada3877460b276b6f31ac797c049"
+    const val Q4_PROGRAM_LEN = 5092
+    const val Q4_SUFFIX_LEN = 4946
+    const val Q4_MAX_TOKEN_INPUTS = 4
+    const val Q4_MAX_TOKEN_OUTPUTS = 4
+
     const val KB_TEMPLATE_HASH = KbKcc20Protocol.TEMPLATE_HASH
     const val KB_VIEW_TEMPLATE_HASH = KbKcc20Protocol.VIEW_TEMPLATE_HASH
     const val KB_PROGRAM_LEN = 11458
@@ -60,7 +71,8 @@ object Kcc20ReferenceProtocol {
         val programLength: Int,
         val suffixLength: Int,
         val maxInputs: Int,
-        val maxOutputs: Int
+        val maxOutputs: Int,
+        val suffixHash: String? = null
     ) {
         REFERENCE(
             id = "ref",
@@ -69,7 +81,18 @@ object Kcc20ReferenceProtocol {
             programLength = REF_PROGRAM_LEN,
             suffixLength = REF_SUFFIX_LEN,
             maxInputs = REF_MAX_TOKEN_INPUTS,
-            maxOutputs = REF_MAX_TOKEN_OUTPUTS
+            maxOutputs = REF_MAX_TOKEN_OUTPUTS,
+            suffixHash = "4f3c7aea48bde5ab8468fe4bbf0b1861758e776972af453a73805fa75d4db508"
+        ),
+        Q4(
+            id = "q4",
+            templateHash = Q4_TEMPLATE_HASH,
+            viewTemplateHash = Q4_VIEW_TEMPLATE_HASH,
+            programLength = Q4_PROGRAM_LEN,
+            suffixLength = Q4_SUFFIX_LEN,
+            maxInputs = Q4_MAX_TOKEN_INPUTS,
+            maxOutputs = Q4_MAX_TOKEN_OUTPUTS,
+            suffixHash = Q4_SUFFIX_BLAKE2B_HASH
         ),
         KB_10X10(
             id = "kb",
@@ -78,7 +101,8 @@ object Kcc20ReferenceProtocol {
             programLength = KB_PROGRAM_LEN,
             suffixLength = KB_SUFFIX_LEN,
             maxInputs = KB_MAX_TOKEN_INPUTS,
-            maxOutputs = KB_MAX_TOKEN_OUTPUTS
+            maxOutputs = KB_MAX_TOKEN_OUTPUTS,
+            suffixHash = "b361e9dec692209f6ad5e086f09041cc06476c2642d3c0a3e2321c9341ce81a7"
         )
     }
 
@@ -188,8 +212,45 @@ object Kcc20ReferenceProtocol {
         }
     }
 
+    @Volatile
+    private var verifiedQ4Suffix: ByteArray? = null
+
+    fun registerVerifiedQ4Suffix(suffix: ByteArray): Boolean {
+        if (suffix.size != Q4_SUFFIX_LEN) return false
+        val actualB2 = KbKcc20ScriptCodec.bytesToHex(CryptoUtils.blake2b256(suffix))
+        if (actualB2 != Q4_SUFFIX_BLAKE2B_HASH) return false
+        val actualTpl = KbKcc20ScriptCodec.bytesToHex(templateHash(byteArrayOf(0x6b.toByte()), suffix))
+        if (actualTpl != Q4_TEMPLATE_HASH) return false
+        verifiedQ4Suffix = suffix.copyOf()
+        return true
+    }
+
+    val pinnedQ4Program: ByteArray?
+        get() {
+            val suffix = verifiedQ4Suffix ?: run {
+                val cachedHex = Kcc20NoteScanner.getDynamicCodeHex("q4") ?: return null
+                val bytes = runCatching { KbKcc20ScriptCodec.hexToBytes(cachedHex) }.getOrNull() ?: return null
+                if (!registerVerifiedQ4Suffix(bytes)) return null
+                verifiedQ4Suffix ?: return null
+            }
+            val placeholderState = encodeState145(
+                CellState(
+                    templateHashHex = Q4_TEMPLATE_HASH,
+                    amount = BigInteger.ZERO,
+                    owner = ByteArray(32),
+                    ownerScheme = 0,
+                    borrowScheme = 0,
+                    borrowGuard = ByteArray(32),
+                    extensionCommitment = ByteArray(32)
+                ),
+                templateHashHex = Q4_TEMPLATE_HASH
+            )
+            return byteArrayOf(0x6b.toByte()) + placeholderState + suffix
+        }
+
     fun pinnedProgramFor(kind: TemplateKind): ByteArray? = when (kind) {
         TemplateKind.REFERENCE -> pinnedRefProgram
+        TemplateKind.Q4 -> pinnedQ4Program
         TemplateKind.KB_10X10 -> pinnedKbProgram
     }
 
@@ -300,11 +361,11 @@ object Kcc20ReferenceProtocol {
 
     fun identifyTemplate(program: ByteArray): TemplateKind {
         require(program.size >= REF_STATE_START + REF_STATE_LEN) { "KCC-20 program is too short" }
+        val kind = TemplateKind.entries.firstOrNull { it.programLength == program.size }
+            ?: throw IllegalArgumentException("Unrecognized KCC-20 program length ${program.size} (expected 4031, 5092, or 11458)")
+
         require(program[0] == 0x6b.toByte()) { "Unexpected Argent prefix opcode" }
         require(program[1] == 0x20.toByte()) { "Missing 32-byte Argent template slot" }
-
-        val kind = TemplateKind.entries.firstOrNull { it.programLength == program.size }
-            ?: throw IllegalArgumentException("Unrecognized KCC-20 program length ${program.size} (expected 4031 or 11458)")
 
         val prefix1 = program.copyOfRange(0, REF_STATE_START)
         val suffix = program.copyOfRange(REF_STATE_START + REF_STATE_LEN, program.size)
@@ -325,6 +386,13 @@ object Kcc20ReferenceProtocol {
             "State-view hash $computedView does not match pinned ${kind.id} (${kind.viewTemplateHash})"
         }
 
+        kind.suffixHash?.let { expectedSuffixHash ->
+            val actualSuffixHash = KbKcc20ScriptCodec.bytesToHex(CryptoUtils.blake2b256(suffix))
+            require(actualSuffixHash == expectedSuffixHash) {
+                "Suffix BLAKE2b-256 $actualSuffixHash does not match pinned ${kind.id} ($expectedSuffixHash)"
+            }
+        }
+
         val pinned = pinnedProgramFor(kind)
         if (pinned != null) {
             require(program[0] == pinned[0]) { "Program prefix mismatch vs pinned ${kind.id}" }
@@ -333,6 +401,10 @@ object Kcc20ReferenceProtocol {
             ) {
                 "Not the pinned ${kind.id} KCC-20 program outside the 145-byte state window"
             }
+        } else if (kind == TemplateKind.Q4) {
+            // Cryptographic template/view/suffix hashes all passed above; memoize verified Q4 bytecode
+            registerVerifiedQ4Suffix(suffix)
+            Kcc20NoteScanner.registerDynamicCode("q4", KbKcc20ScriptCodec.bytesToHex(suffix))
         }
         return kind
     }
@@ -561,7 +633,11 @@ object Kcc20ReferenceProtocol {
         // Check 1: exact pinned program outside the 145-byte state window
         val kind = identifyTemplate(program)
         val pinned = pinnedProgramFor(kind)
-            ?: throw IllegalStateException("Pinned KCC-20 ${kind.id} program bytes missing from resources")
+            ?: if (kind == TemplateKind.Q4) {
+                program
+            } else {
+                throw IllegalStateException("Pinned KCC-20 ${kind.id} program bytes missing from resources")
+            }
 
         // Check 2: window parses as the seven canonical pushes, template matches pinned hash, amount >= 0
         val state = stateOf(program)

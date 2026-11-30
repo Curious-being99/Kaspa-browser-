@@ -8,9 +8,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -31,7 +28,6 @@ class BrowserMediaPlaybackService : Service() {
     private var pageUrl = ""
     private var positionMs = 0L
     private var durationMs = 0L
-    private var audioFocusRequest: Any? = null
     private var playbackWakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
@@ -73,7 +69,6 @@ class BrowserMediaPlaybackService : Service() {
                 durationMs = intent.getLongExtra(EXTRA_DURATION, 0L)
                 updateSession()
                 if (playing) {
-                    requestAudioFocus()
                     acquirePlaybackWakeLock()
                     startForegroundCompat()
                 } else {
@@ -84,7 +79,6 @@ class BrowserMediaPlaybackService : Service() {
                 }
             }
             ACTION_PLAY -> {
-                requestAudioFocus()
                 BrowserBackgroundPlayback.control(true)
             }
             ACTION_PAUSE -> {
@@ -94,7 +88,6 @@ class BrowserMediaPlaybackService : Service() {
             ACTION_PREVIOUS -> BrowserBackgroundPlayback.skipToPrevious()
             ACTION_STOP -> {
                 releasePlaybackWakeLock()
-                abandonAudioFocus()
                 BrowserBackgroundPlayback.control(false)
                 stopForegroundInternal(removeNotification = true)
                 stopSelf()
@@ -150,50 +143,6 @@ class BrowserMediaPlaybackService : Service() {
                 @Suppress("DEPRECATION")
                 stopForeground(false)
             }
-        }
-    }
-
-    private fun requestAudioFocus() {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener { focusChange ->
-                    when (focusChange) {
-                        AudioManager.AUDIOFOCUS_LOSS -> BrowserBackgroundPlayback.control(false)
-                        AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> BrowserBackgroundPlayback.control(false)
-                    }
-                }
-                .build()
-            audioFocusRequest = req
-            am.requestAudioFocus(req)
-        } else {
-            @Suppress("DEPRECATION")
-            am.requestAudioFocus(
-                { focusChange ->
-                    if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                        BrowserBackgroundPlayback.control(false)
-                    }
-                },
-                AudioManager.STREAM_MUSIC,
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            (audioFocusRequest as? AudioFocusRequest)?.let { am.abandonAudioFocusRequest(it) }
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            am.abandonAudioFocus(null)
         }
     }
 
@@ -313,7 +262,6 @@ class BrowserMediaPlaybackService : Service() {
 
     override fun onDestroy() {
         releasePlaybackWakeLock()
-        abandonAudioFocus()
         mediaSession?.run {
             isActive = false
             release()

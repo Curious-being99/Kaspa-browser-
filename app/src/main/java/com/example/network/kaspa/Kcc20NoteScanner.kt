@@ -259,7 +259,16 @@ object Kcc20NoteScanner {
     )
 
     // Memory cache for dynamic and embedded contract codes (suffix bytes keyed by template lineage)
-    private val codeCache = mutableMapOf<String, String>()
+    private val codeCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun getDynamicCodeHex(lineage: String): String? = codeCache[lineage]
+
+    fun registerDynamicCode(lineage: String, codeHex: String) {
+        val clean = codeHex.trim().lowercase()
+        if (clean.isNotBlank()) {
+            codeCache[lineage] = clean
+        }
+    }
 
     // Global thread-safe memory cache of discovered and reconstructed note redeem scripts
     // Keys: targetScriptHash (64-char hex) and/or "${txId.lowercase()}:$outputIndex"
@@ -987,6 +996,9 @@ object Kcc20NoteScanner {
             val hash = CryptoUtils.blake2b256(hexToBytes(candidateCode))
                 .joinToString("") { "%02x".format(it) }
             if (hash.equals(template.suf, ignoreCase = true)) {
+                if (template.lineage == "q4") {
+                    Kcc20ReferenceProtocol.registerVerifiedQ4Suffix(hexToBytes(candidateCode))
+                }
                 return candidateCode
             }
         }

@@ -1,8 +1,7 @@
-// Trigger rebuild
 package com.example.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,34 +22,27 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Cable
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.NetworkCheck
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Router
 import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Wifi
-import androidx.compose.material.icons.filled.CastConnected
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SensorsOff
-import androidx.compose.material.icons.filled.Cable
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.SettingsEthernet
-import androidx.compose.material.icons.filled.Smartphone
-import androidx.compose.material.icons.filled.ElectricBolt
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,10 +52,15 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -79,10 +76,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.PeerEntity
 import com.example.model.NetworkMetrics
+import com.example.network.NsdDiscoveryState
 import com.example.ui.theme.AmberCentral
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
@@ -95,12 +95,13 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletBridge
+import com.example.viewmodel.AppTab
 import com.example.viewmodel.DecentralViewModel
 
 @Composable
 fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier) {
     androidx.activity.compose.BackHandler {
-        viewModel.setTab(com.example.viewmodel.AppTab.BROWSER_GATEWAY)
+        viewModel.setTab(AppTab.BROWSER_GATEWAY)
     }
 
     val metrics by viewModel.metrics.collectAsState()
@@ -113,9 +114,18 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
 
     val filteredPeers = remember(peers, peerFilter) {
         when (peerFilter) {
-            "LAN" -> peers.filter { it.region.contains("NSD") || it.region.contains("Local Subnet") || (!it.isBootstrap && !it.multiaddress.contains("dns4")) }
-            "DIRECT" -> peers.filter { !it.isBootstrap }
-            "BOOTSTRAP" -> peers.filter { it.isBootstrap }
+            "LAN" -> peers.filter {
+                it.region.contains("NSD", ignoreCase = true) ||
+                    it.region.contains("Local Subnet", ignoreCase = true)
+            }
+            "BLE" -> peers.filter {
+                it.region.contains("Bluetooth", ignoreCase = true) ||
+                    it.multiaddress.startsWith("/bluetooth/")
+            }
+            "EXIT" -> peers.filter {
+                it.region.contains("Exit Relay", ignoreCase = true) ||
+                    it.peerId == metrics.activeExitPeerId
+            }
             else -> peers
         }
     }
@@ -134,61 +144,124 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg.copy(alpha = 0.35f))
-            
+            .padding(horizontal = 12.dp)
     ) {
         item {
             Spacer(modifier = Modifier.height(12.dp))
 
             // Screen Header
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { viewModel.setTab(com.example.viewmodel.AppTab.BROWSER_GATEWAY) }) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "Back to Browser",
-                        tint = TextPrimary
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (metrics.isDaemonRunning) EmeraldMesh else AmberCentral)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Peer Nodes & Gateways",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    IconButton(
+                        onClick = { viewModel.setTab(AppTab.BROWSER_GATEWAY) },
+                        modifier = Modifier.minimumInteractiveComponentSize()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to Browser",
+                            tint = TextPrimary
                         )
                     }
-                    Text(
-                        text = "Local mDNS Discovery & Public Relays",
-                        style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary)
-                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            metrics.isOnline && metrics.isDaemonRunning -> EmeraldMesh
+                                            metrics.isDaemonRunning -> ElectricCyan
+                                            else -> AmberCentral
+                                        }
+                                    )
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Decentralized Mesh Node",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = TextPrimary
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Text(
+                            text = if (metrics.serviceIsolatedActive) {
+                                "Foreground Service Active · KZM2 Encrypted"
+                            } else {
+                                "Background-Priority Engine · KZM2 Encrypted"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { viewModel.refreshPeerLatencies() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("refresh_peers_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Probe Peer Reachability",
+                            tint = ElectricCyan
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.toggleDaemon() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("toggle_daemon_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PowerSettingsNew,
+                            contentDescription = if (metrics.isDaemonRunning) "Stop Mesh Node" else "Start Mesh Node",
+                            tint = if (metrics.isDaemonRunning) EmeraldMesh else AmberCentral
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Real System Daemon Status Hero Card
-            val fullLocalMultiaddr = "/ip4/${metrics.localIp}/tcp/${viewModel.nodeManager.listeningPort}/p2p/${metrics.localNodeId}"
+            // Real Node Status Hero Card
+            val localIpLabel = metrics.localIp.ifBlank { "127.0.0.1" }
+            val fullLocalMultiaddr = "/ip4/$localIpLabel/tcp/${viewModel.nodeManager.listeningPort}/p2p/${metrics.localNodeId}"
             RealDaemonStatusCard(
                 metrics = metrics,
                 daemonPort = viewModel.nodeManager.listeningPort,
                 onCopyNodeId = {
                     clipboardManager.setText(AnnotatedString(fullLocalMultiaddr))
+                    viewModel.setStatusMessage("Copied multiaddress to clipboard")
                 }
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Real Internet Connection & Exit Relay Controls
+            MeshInternetConnectionCard(
+                metrics = metrics,
+                onToggleAllowExitRelay = { viewModel.setAllowExitRelay(it) },
+                onToggleWifiOnly = { viewModel.setWifiOnlyRelay(it) },
+                onToggleBrowserExit = { viewModel.setUseExitPeerForBrowser(it) },
+                onDisconnectExit = { viewModel.disconnectExitPeer() }
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
 
             // Real NsdManager Discovery Service Card (mDNS / DNS-SD P2P Node Discovery)
             NsdDiscoveryCard(
@@ -197,27 +270,32 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                 onManualConnect = { showConnectDialog = true }
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Telemetry Metrics Grid (2x2 spacious high contrast layout)
+            // Real Telemetry Metrics Grid (Zero Synthetic Math)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     RealMetricTile(
-                        label = "Active Peers",
+                        label = "Remote Peers",
                         value = "${metrics.activePeers}",
-                        unit = if (metrics.activePeers <= 1) "1 Local Node" else "${metrics.activePeers} Swarm Nodes",
+                        unit = if (metrics.activePeers == 0) "0 Online" else "${metrics.activePeers} Verified",
                         icon = Icons.Default.Hub,
-                        color = EmeraldMesh,
+                        color = if (metrics.activePeers > 0) EmeraldMesh else TextSecondary,
                         modifier = Modifier.weight(1f)
                     )
+                    val speedFormatted = if (metrics.currentStreamSpeedKbps >= 1024.0) {
+                        "${"%.1f".format(metrics.currentStreamSpeedKbps / 1024.0)} MB/s"
+                    } else {
+                        "${"%.1f".format(metrics.currentStreamSpeedKbps)} KB/s"
+                    }
                     RealMetricTile(
-                        label = "Public Gateways",
-                        value = "${peers.count { it.isBootstrap && it.isOnline }}/${peers.count { it.isBootstrap }.coerceAtLeast(1)}",
-                        unit = "Live Relays",
-                        icon = Icons.Default.Language,
+                        label = "Live Throughput",
+                        value = speedFormatted,
+                        unit = "OS UID + Socket Delta",
+                        icon = Icons.Default.Speed,
                         color = ElectricCyan,
                         modifier = Modifier.weight(1f)
                     )
@@ -226,18 +304,19 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val p2pTotal = metrics.p2pRxBytes + metrics.p2pTxBytes
                     RealMetricTile(
-                        label = "Bandwidth Saved",
-                        value = "${(metrics.p2pBandwidthSavedBytes / 1024 / 1024.0).let { "%.1f".format(it) }} MB",
-                        unit = "P2P Offloaded",
-                        icon = Icons.Default.Wifi,
+                        label = "P2P Traffic",
+                        value = formatByteCount(p2pTotal),
+                        unit = "RX ${formatByteCount(metrics.p2pRxBytes)} · TX ${formatByteCount(metrics.p2pTxBytes)}",
+                        icon = Icons.Default.SwapVert,
                         color = VioletBridge,
                         modifier = Modifier.weight(1f)
                     )
                     RealMetricTile(
-                        label = "Cross Checks",
-                        value = "${metrics.hybridCrossVerifications}",
-                        unit = "Verified Blocks",
+                        label = "P2P / Cache Saved",
+                        value = formatByteCount(metrics.p2pBandwidthSavedBytes),
+                        unit = "Verified Checks: ${metrics.hybridCrossVerifications}",
                         icon = Icons.Default.Security,
                         color = AmberCentral,
                         modifier = Modifier.weight(1f)
@@ -247,67 +326,59 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Peer Swarm Section Header & Filter Tabs
-            val onlineCount = peers.count { it.isOnline }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            // Peer Swarm Section Header & Real Filter Chips
+            val onlineCount = peers.count { it.isOnline && it.peerId != metrics.localNodeId }
+            Column(modifier = Modifier.fillMaxWidth()) {
                 Text(
-                    text = "Connected Peers & Gateways ($onlineCount/${peers.size} Online)",
+                    text = "Discovered & Connected Peers ($onlineCount/${peers.size} Online)",
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
                 )
-
+                Spacer(modifier = Modifier.height(8.dp))
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = { viewModel.refreshPeerLatencies() },
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("refresh_peers_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = "Refresh Gateways",
-                            tint = ElectricCyan,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
                     FilterChip(
                         selected = peerFilter == "ALL",
                         onClick = { peerFilter = "ALL" },
-                        label = { Text("All", fontSize = 11.sp) },
+                        label = { Text("All (${peers.size})", fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = TextPrimary
-                        ),
-                        modifier = Modifier.height(30.dp)
+                        )
                     )
                     FilterChip(
                         selected = peerFilter == "LAN",
                         onClick = { peerFilter = "LAN" },
-                        label = { Text("LAN (NSD)", fontSize = 11.sp) },
+                        label = { Text("LAN (mDNS)", fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = EmeraldMesh
-                        ),
-                        modifier = Modifier.height(30.dp)
+                        )
                     )
                     FilterChip(
-                        selected = peerFilter == "BOOTSTRAP",
-                        onClick = { peerFilter = "BOOTSTRAP" },
-                        label = { Text("Relays", fontSize = 11.sp) },
+                        selected = peerFilter == "BLE",
+                        onClick = { peerFilter = "BLE" },
+                        label = { Text("Bluetooth", fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SurfaceElevated,
+                            selectedLabelColor = ElectricCyan
+                        )
+                    )
+                    FilterChip(
+                        selected = peerFilter == "EXIT",
+                        onClick = { peerFilter = "EXIT" },
+                        label = { Text("Exit Nodes", fontSize = 11.sp) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = VioletBridge
-                        ),
-                        modifier = Modifier.height(30.dp)
+                        )
                     )
                 }
             }
@@ -320,7 +391,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = SurfaceDark,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder),
+                    border = BorderStroke(1.dp, SurfaceCardBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -328,24 +399,33 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Icon(
-                            Icons.Default.SensorsOff,
-                            contentDescription = null,
+                            imageVector = Icons.Default.SensorsOff,
+                            contentDescription = "No peers discovered",
                             tint = TextMuted,
                             modifier = Modifier.size(32.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = if (peerFilter == "LAN") "No LAN Peers Found" else "No Nodes in Current Filter",
+                            text = when (peerFilter) {
+                                "LAN" -> "No LAN Peers Found"
+                                "BLE" -> "No Bluetooth Mesh Peers Found"
+                                "EXIT" -> "No Exit Relay Peers Available"
+                                else -> "0 Live P2P Peers Connected"
+                            },
                             fontWeight = FontWeight.Bold,
                             fontSize = 13.sp,
                             color = TextPrimary
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = if (peerFilter == "LAN") "Run a local scan or tap 'Direct Connect' above to connect to another device running this app on your Wi-Fi." else "Tap 'Refresh' or switch filters above to view active gateways.",
+                            text = when (peerFilter) {
+                                "EXIT" -> "Connect to another Kazium device with 'Share Internet Connection (Exit Relay)' turned on."
+                                "BLE" -> "Enable Bluetooth Mesh in the Privacy & Security tab to scan for nearby BLE nodes."
+                                else -> "Run a LAN mDNS scan or tap 'Direct Connect' above to link directly with another Kazium node."
+                            },
                             fontSize = 11.sp,
                             color = TextSecondary,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            textAlign = TextAlign.Center,
                             lineHeight = 15.sp
                         )
                     }
@@ -353,23 +433,29 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
             }
         }
 
-        items(filteredPeers) { peer ->
+        items(filteredPeers, key = { it.peerId }) { peer ->
+            val hostPort = remember(peer.multiaddress) { extractIpAndPort(peer.multiaddress) }
             RealPeerItemCard(
                 peer = peer,
+                isActiveExit = peer.peerId == metrics.activeExitPeerId && metrics.useExitPeerForBrowser,
                 onCopyAddress = {
                     clipboardManager.setText(AnnotatedString(peer.multiaddress))
+                    viewModel.setStatusMessage("Copied peer multiaddress")
                 },
                 onPingPeer = {
-                    val parts = peer.multiaddress.split("/")
-                    val ipIdx = parts.indexOfFirst { it == "ip4" }
-                    val tcpIdx = parts.indexOfFirst { it == "tcp" }
-                    if (ipIdx != -1 && tcpIdx != -1 && ipIdx + 1 < parts.size && tcpIdx + 1 < parts.size) {
-                        val host = parts[ipIdx + 1]
-                        val port = parts[tcpIdx + 1].toIntOrNull() ?: 8080
-                        viewModel.connectToP2PPeer(host, port)
+                    if (hostPort != null) {
+                        viewModel.connectToP2PPeer(hostPort.first, hostPort.second)
                     } else {
                         viewModel.refreshPeerLatencies()
                     }
+                },
+                onSyncPeers = {
+                    if (hostPort != null) {
+                        viewModel.syncPeersFromRemotePeer(hostPort.first, hostPort.second)
+                    }
+                },
+                onSelectAsExit = {
+                    viewModel.usePeerAsInternetExit(peer)
                 }
             )
             Spacer(modifier = Modifier.height(8.dp))
@@ -382,9 +468,13 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
 }
 
 @Composable
-fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopyNodeId: () -> Unit) {
+fun RealDaemonStatusCard(
+    metrics: NetworkMetrics,
+    daemonPort: Int,
+    onCopyNodeId: () -> Unit
+) {
     var expanded by remember { mutableStateOf(true) }
-    val isNodeActive = metrics.isOnline && metrics.isDaemonRunning
+    val isNodeActive = metrics.isDaemonRunning && metrics.isOnline
 
     Card(
         modifier = Modifier
@@ -392,7 +482,7 @@ fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopy
             .testTag("node_telemetry_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
         shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.dp, SurfaceCardBorder)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -403,18 +493,31 @@ fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopy
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(36.dp)
                             .clip(CircleShape)
-                            .background(if (isNodeActive) EmeraldMesh.copy(alpha = 0.15f) else AmberCentral.copy(alpha = 0.15f)),
+                            .background(
+                                when {
+                                    isNodeActive -> EmeraldMesh.copy(alpha = 0.15f)
+                                    metrics.isDaemonRunning -> ElectricCyan.copy(alpha = 0.15f)
+                                    else -> AmberCentral.copy(alpha = 0.15f)
+                                }
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Hub,
-                            contentDescription = "Active Node",
-                            tint = if (isNodeActive) EmeraldMesh else AmberCentral,
+                            contentDescription = "Local Node Status",
+                            tint = when {
+                                isNodeActive -> EmeraldMesh
+                                metrics.isDaemonRunning -> ElectricCyan
+                                else -> AmberCentral
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -422,23 +525,33 @@ fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopy
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Active Node",
+                                text = "Local Mesh Node",
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
                                 fontSize = 14.sp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (isNodeActive) "ONLINE" else "OFFLINE",
-                                fontSize = 11.sp,
+                                text = when {
+                                    isNodeActive -> "ONLINE"
+                                    metrics.isDaemonRunning -> "BOUND (0 PEERS / LAN)"
+                                    else -> "STOPPED"
+                                },
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isNodeActive) EmeraldMesh else AmberCentral
+                                color = when {
+                                    isNodeActive -> EmeraldMesh
+                                    metrics.isDaemonRunning -> ElectricCyan
+                                    else -> AmberCentral
+                                }
                             )
                         }
                         Text(
-                            text = if (isNodeActive) "P2P Daemon Listening • Port $daemonPort" else "Node Offline • Tap Power to Connect",
+                            text = metrics.daemonStatusText,
                             fontSize = 11.sp,
-                            color = TextSecondary
+                            color = TextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -450,118 +563,341 @@ fun RealDaemonStatusCard(metrics: NetworkMetrics, daemonPort: Int = 8080, onCopy
             }
 
             if (expanded) {
-                Column {
-                    Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                    // Clean Node Swarm Address
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.dp, SurfaceCardBorder)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Node Multiaddress (${metrics.localIp.ifBlank { "No LAN IP" }})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = TextSecondary
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (metrics.localIp.isNotBlank()) {
+                                    "/ip4/${metrics.localIp}/tcp/$daemonPort/p2p/${metrics.localNodeId}"
+                                } else {
+                                    "p2p/${metrics.localNodeId}"
+                                },
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricCyan,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (metrics.nodeX25519PubKeyHex.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "X25519: ${metrics.nodeX25519PubKeyHex.take(16)}...",
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = onCopyNodeId,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("copy_node_id_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ContentCopy,
+                                contentDescription = "Copy Node Multiaddress",
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = SurfaceDark,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+                        shape = RoundedCornerShape(6.dp),
+                        color = SurfaceElevated,
+                        modifier = Modifier.weight(1f)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Node Multiaddress",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = TextSecondary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "p2p/${metrics.localNodeId}",
-                                    fontSize = 12.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ElectricCyan,
-                                    maxLines = 1
-                                )
-                            }
+                            Text(text = "Interface:", fontSize = 10.sp, color = TextSecondary)
+                            Text(
+                                text = metrics.activeInterface.substringBefore(" "),
+                                fontSize = 10.sp,
+                                color = TextPrimary,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = SurfaceElevated,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(text = "Health:", fontSize = 10.sp, color = TextSecondary)
+                            Text(
+                                text = "${metrics.meshHealthPercentage}%",
+                                fontSize = 10.sp,
+                                color = when {
+                                    metrics.meshHealthPercentage >= 75 -> EmeraldMesh
+                                    metrics.meshHealthPercentage >= 40 -> ElectricCyan
+                                    else -> AmberCentral
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
 
-                            IconButton(
-                                onClick = onCopyNodeId,
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .testTag("copy_node_id_button")
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "NAT: ${metrics.natType}",
+                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Pinned Blocks: ${metrics.totalPinnedBlocks}",
+                        fontSize = 11.sp,
+                        color = ElectricCyan,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MeshInternetConnectionCard(
+    metrics: NetworkMetrics,
+    onToggleAllowExitRelay: (Boolean) -> Unit,
+    onToggleWifiOnly: (Boolean) -> Unit,
+    onToggleBrowserExit: (Boolean) -> Unit,
+    onDisconnectExit: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("mesh_internet_connection_card"),
+        colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (metrics.allowExitRelay || metrics.useExitPeerForBrowser) {
+                EmeraldMesh.copy(alpha = 0.45f)
+            } else {
+                SurfaceCardBorder
+            }
+        )
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Router,
+                    contentDescription = "Decentralized Internet Routing",
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Decentralized Internet Connection",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 14.sp,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = "Encrypted KZM2 Tunnel · Browser UI Isolated",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Option 1: Act as an Exit Relay Peer
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, SurfaceCardBorder)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Share Internet Connection (Exit Relay)",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (metrics.allowExitRelay) {
+                                    "Active · ${metrics.activeExitRelayTunnels}/8 tunnel(s) · LAN SSRF blocked"
+                                } else {
+                                    "Off · Only serving discovery & local blocks"
+                                },
+                                fontSize = 10.sp,
+                                color = if (metrics.allowExitRelay) EmeraldMesh else TextSecondary
+                            )
+                        }
+                        Switch(
+                            checked = metrics.allowExitRelay,
+                            onCheckedChange = onToggleAllowExitRelay,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = ObsidianBg,
+                                checkedTrackColor = EmeraldMesh
+                            ),
+                            modifier = Modifier.testTag("exit_relay_switch")
+                        )
+                    }
+
+                    if (metrics.allowExitRelay) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = SurfaceCardBorder)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.ContentCopy,
-                                    contentDescription = "Copy Node Multiaddress",
-                                    tint = ElectricCyan,
+                                    imageVector = Icons.Default.Wifi,
+                                    contentDescription = null,
+                                    tint = if (metrics.wifiOnlyRelay) ElectricCyan else AmberCentral,
                                     modifier = Modifier.size(16.dp)
                                 )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SurfaceElevated,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(text = "Protocol:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
-                                Text(text = "/dnet/p2p/1.0", fontSize = 11.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = SurfaceElevated,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(text = "Mesh State:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (isNodeActive) "${metrics.meshHealthPercentage}% ACTIVE" else "0% OFFLINE",
+                                    text = "Pause relay on metered cellular (Wi-Fi only)",
                                     fontSize = 11.sp,
-                                    color = if (isNodeActive) EmeraldMesh else AmberCentral,
-                                    fontWeight = FontWeight.Bold
+                                    color = TextSecondary
                                 )
                             }
+                            Switch(
+                                checked = metrics.wifiOnlyRelay,
+                                onCheckedChange = onToggleWifiOnly,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianBg,
+                                    checkedTrackColor = ElectricCyan
+                                ),
+                                modifier = Modifier.testTag("wifi_only_relay_switch")
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Option 2: Route Browser through an Exit Peer
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, SurfaceCardBorder)
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Browser Exit Peer Tunnel",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (!metrics.activeExitHost.isNullOrBlank()) {
+                                    "Target: ${metrics.activeExitPeerName ?: metrics.activeExitHost} (${metrics.activeExitHost}:${metrics.activeExitPort})"
+                                } else {
+                                    "No Exit Peer selected · Choose 'Use Exit' on a peer below"
+                                },
+                                fontSize = 10.sp,
+                                color = if (metrics.useExitPeerForBrowser) ElectricCyan else TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (!metrics.activeExitHost.isNullOrBlank()) {
+                            Switch(
+                                checked = metrics.useExitPeerForBrowser,
+                                onCheckedChange = onToggleBrowserExit,
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianBg,
+                                    checkedTrackColor = ElectricCyan
+                                ),
+                                modifier = Modifier.testTag("browser_exit_tunnel_switch")
+                            )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Transport: TCP Swarm Socket",
-                            fontSize = 11.sp,
-                            color = TextSecondary,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = "Port: $daemonPort",
-                            fontSize = 11.sp,
-                            color = ElectricCyan,
-                            fontWeight = FontWeight.Medium
-                        )
+                    if (!metrics.activeExitHost.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onDisconnectExit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .testTag("disconnect_exit_peer_button"),
+                            border = BorderStroke(1.dp, AmberCentral.copy(alpha = 0.5f)),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Disconnect Exit Peer (Restore Direct Browsing)",
+                                fontSize = 11.sp,
+                                color = AmberCentral,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -582,7 +918,7 @@ fun RealMetricTile(
         modifier = modifier,
         shape = RoundedCornerShape(12.dp),
         color = SurfaceCard,
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.dp, SurfaceCardBorder)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -619,118 +955,19 @@ fun RealMetricTile(
                 text = value,
                 fontSize = 18.sp,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = unit,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Medium,
-                color = color
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-        }
-    }
-}
-
-@Composable
-fun BridgeTopologyOverviewCard(daemonPort: Int = 8080) {
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("topology_radar_card"),
-        colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Text(
-                text = "Decentralized Internet Configuration & Routing",
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary,
-                fontSize = 14.sp
-            )
-            Text(
-                text = "P2P daemon and decentralized gateway topologies operating in parallel",
-                fontSize = 11.sp,
-                color = TextSecondary
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            // Visual pathway rows (Real network architecture layout)
-            PathwayRow(
-                title = "1. Local P2P Node (LAN / mDNS)",
-                protocol = "NsdManager DNS-SD / Direct TCP (Port $daemonPort)",
-                status = "Primary Zero-Trust",
-                statusColor = EmeraldMesh,
-                icon = Icons.Default.Hub
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            PathwayRow(
-                title = "2. Cryptographic Bridge Gateway",
-                protocol = "Local Daemon Proxy (Port $daemonPort)",
-                status = "Bridging Protocols",
-                statusColor = VioletBridge,
-                icon = Icons.Default.Router
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            PathwayRow(
-                title = "3. Centralized Edge CDNs & Mirrors",
-                protocol = "TLS 1.3 / Cloudflare / HTTPS",
-                status = "Edge Mirror",
-                statusColor = AmberCentral,
-                icon = Icons.Default.Cloud
-            )
-        }
-    }
-}
-
-@Composable
-fun PathwayRow(
-    title: String,
-    protocol: String,
-    status: String,
-    statusColor: Color,
-    icon: androidx.compose.ui.graphics.vector.ImageVector
-) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = SurfaceDark,
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(imageVector = icon, contentDescription = null, tint = statusColor, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(10.dp))
-                Column {
-                    Text(text = title, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = TextPrimary)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(text = protocol, fontSize = 10.sp, color = TextSecondary, fontFamily = FontFamily.Monospace)
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = statusColor.copy(alpha = 0.15f)
-            ) {
-                Text(
-                    text = status,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = statusColor,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
         }
     }
 }
@@ -738,10 +975,16 @@ fun PathwayRow(
 @Composable
 fun RealPeerItemCard(
     peer: PeerEntity,
+    isActiveExit: Boolean,
     onCopyAddress: () -> Unit,
-    onPingPeer: () -> Unit = {}
+    onPingPeer: () -> Unit = {},
+    onSyncPeers: () -> Unit = {},
+    onSelectAsExit: () -> Unit = {}
 ) {
-    val isNsdPeer = peer.region.contains("NSD") || peer.region.contains("Local Subnet")
+    val isNsdPeer = peer.region.contains("NSD", ignoreCase = true) || peer.region.contains("Local Subnet", ignoreCase = true)
+    val isBlePeer = peer.region.contains("Bluetooth", ignoreCase = true) || peer.multiaddress.startsWith("/bluetooth/")
+    val isExitCapable = peer.region.contains("Exit Relay", ignoreCase = true)
+    val canDirectDial = !isBlePeer && extractIpAndPort(peer.multiaddress) != null
 
     Card(
         modifier = Modifier
@@ -749,106 +992,137 @@ fun RealPeerItemCard(
             .testTag("peer_card_${peer.peerId}"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
         shape = RoundedCornerShape(14.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(
+            1.dp,
+            if (isActiveExit) ElectricCyan.copy(alpha = 0.65f) else SurfaceCardBorder
+        )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                peer.isBootstrap -> VioletBridge.copy(alpha = 0.15f)
-                                isNsdPeer -> EmeraldMesh.copy(alpha = 0.15f)
-                                else -> ElectricCyan.copy(alpha = 0.15f)
-                            }
-                        ),
-                    contentAlignment = Alignment.Center
+        Column(modifier = Modifier.padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(
-                        imageVector = when {
-                            peer.isBootstrap -> Icons.Default.Cloud
-                            isNsdPeer -> Icons.Default.Sensors
-                            else -> Icons.Default.Hub
-                        },
-                        contentDescription = null,
-                        tint = when {
-                            peer.isBootstrap -> VioletBridge
-                            isNsdPeer -> EmeraldMesh
-                            else -> ElectricCyan
-                        },
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = peer.name,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            fontSize = 13.sp
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    isActiveExit -> ElectricCyan.copy(alpha = 0.2f)
+                                    isExitCapable -> VioletBridge.copy(alpha = 0.15f)
+                                    isBlePeer -> ElectricCyan.copy(alpha = 0.15f)
+                                    isNsdPeer -> EmeraldMesh.copy(alpha = 0.15f)
+                                    else -> SurfaceElevated
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = when {
+                                isExitCapable || isActiveExit -> Icons.Default.Public
+                                isBlePeer -> Icons.Default.Bluetooth
+                                isNsdPeer -> Icons.Default.Sensors
+                                else -> Icons.Default.Hub
+                            },
+                            contentDescription = "Peer Type",
+                            tint = when {
+                                isActiveExit -> ElectricCyan
+                                isExitCapable -> VioletBridge
+                                isBlePeer -> ElectricCyan
+                                isNsdPeer -> EmeraldMesh
+                                else -> TextPrimary
+                            },
+                            modifier = Modifier.size(18.dp)
                         )
-                        if (peer.isBootstrap) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = VioletBridge.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "RELAY",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = VioletBridge,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
-                        } else if (isNsdPeer) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = EmeraldMesh.copy(alpha = 0.2f)
-                            ) {
-                                Text(
-                                    text = "mDNS / NSD",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = EmeraldMesh,
-                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
                     }
 
-                    Spacer(modifier = Modifier.height(2.dp))
+                    Spacer(modifier = Modifier.width(12.dp))
 
-                    Text(
-                        text = "p2p/${peer.peerId}",
-                        fontSize = 11.sp,
-                        color = TextSecondary,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = peer.name,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isExitCapable) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = VioletBridge.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "EXIT",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = VioletBridge,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (isBlePeer) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = ElectricCyan.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "BLE",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = ElectricCyan,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            } else if (isNsdPeer) {
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = EmeraldMesh.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        text = "mDNS",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldMesh,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
 
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Blocks: ${peer.blocksShared}",
-                        fontSize = 10.sp,
-                        color = TextMuted
-                    )
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        Text(
+                            text = peer.multiaddress,
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable { onCopyAddress() }
+                        )
+
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "Pinned Blocks: ${peer.blocksShared} · ${peer.region}",
+                            fontSize = 10.sp,
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            }
 
-            Row(verticalAlignment = Alignment.CenterVertically) {
+                Spacer(modifier = Modifier.width(8.dp))
+
                 Column(horizontalAlignment = Alignment.End) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
@@ -859,32 +1133,87 @@ fun RealPeerItemCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = "${peer.latencyMs}ms",
+                            text = when {
+                                !peer.isOnline -> "--"
+                                peer.latencyMs > 0L -> "${peer.latencyMs}ms"
+                                else -> "Live"
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary
+                            color = if (peer.isOnline) TextPrimary else TextMuted
                         )
                     }
                     Text(
-                        text = if (peer.isOnline) "Connected" else "Standby",
+                        text = if (peer.isOnline) "Connected" else "Unreachable",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (peer.isOnline) EmeraldMesh else TextMuted
+                        color = if (peer.isOnline) EmeraldMesh else AmberCentral
                     )
                 }
+            }
 
-                Spacer(modifier = Modifier.width(8.dp))
-
-                IconButton(
-                    onClick = onPingPeer,
-                    modifier = Modifier.size(32.dp)
+            if (canDirectDial) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.PlayArrow,
-                        contentDescription = "Handshake Peer",
-                        tint = if (isNsdPeer) EmeraldMesh else ElectricCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    OutlinedButton(
+                        onClick = onPingPeer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize(),
+                        border = BorderStroke(1.dp, SurfaceCardBorder),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = "Handshake Peer",
+                            tint = EmeraldMesh,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Handshake", fontSize = 11.sp, color = TextPrimary)
+                    }
+
+                    OutlinedButton(
+                        onClick = onSyncPeers,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize(),
+                        border = BorderStroke(1.dp, SurfaceCardBorder),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Sync,
+                            contentDescription = "Sync Peers via Gossip",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Sync Peers", fontSize = 11.sp, color = TextPrimary)
+                    }
+
+                    Button(
+                        onClick = onSelectAsExit,
+                        enabled = !isActiveExit,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize(),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isActiveExit) ElectricCyan.copy(alpha = 0.25f) else VioletBridge.copy(alpha = 0.25f)
+                        ),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = if (isActiveExit) "Active Exit" else "Use Exit",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isActiveExit) ElectricCyan else TextPrimary,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -893,7 +1222,7 @@ fun RealPeerItemCard(
 
 @Composable
 fun NsdDiscoveryCard(
-    nsdState: com.example.network.NsdDiscoveryState,
+    nsdState: NsdDiscoveryState,
     onScanLocalNetwork: () -> Unit,
     onManualConnect: () -> Unit
 ) {
@@ -905,7 +1234,7 @@ fun NsdDiscoveryCard(
             .testTag("nsd_discovery_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
         shape = RoundedCornerShape(16.dp),
-        border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.dp, SurfaceCardBorder)
     ) {
         Column(
             modifier = Modifier
@@ -930,7 +1259,7 @@ fun NsdDiscoveryCard(
                     ) {
                         Icon(
                             imageVector = if (nsdState.isBroadcasting) Icons.Default.Sensors else Icons.Default.SensorsOff,
-                            contentDescription = null,
+                            contentDescription = "mDNS Status",
                             tint = if (nsdState.isBroadcasting) EmeraldMesh else AmberCentral,
                             modifier = Modifier.size(20.dp)
                         )
@@ -944,7 +1273,7 @@ fun NsdDiscoveryCard(
                             color = TextPrimary
                         )
                         Text(
-                            text = "Zero-Config LAN Peer Resolution",
+                            text = "Zero-Config LAN Peer Discovery (${nsdState.activeLocalNodesCount} Found)",
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
@@ -958,118 +1287,120 @@ fun NsdDiscoveryCard(
             }
 
             if (expanded) {
-                Column {
-                    Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-                    Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = SurfaceDark,
-                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp)
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = SurfaceDark,
+                    border = BorderStroke(1.dp, SurfaceCardBorder)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp)
                     ) {
-                        Text(text = "Service Type:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = nsdState.serviceType,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = ElectricCyan
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Registered As:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = nsdState.registeredServiceName ?: "Initializing...",
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(text = "Status Feed:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = nsdState.lastDiscoveryEvent,
-                            fontSize = 11.sp,
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Medium,
-                            color = if (nsdState.isScanning) ElectricCyan else TextPrimary,
-                            maxLines = 1
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(text = "Service Type:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = nsdState.serviceType,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = ElectricCyan
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(text = "Registered As:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = nsdState.registeredServiceName ?: "Not Broadcasting",
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(text = "Status Feed:", fontSize = 11.sp, color = TextSecondary, fontWeight = FontWeight.Medium)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = nsdState.lastDiscoveryEvent,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Medium,
+                                color = if (nsdState.isScanning) ElectricCyan else TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(12.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onScanLocalNetwork,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("scan_local_nsd_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (nsdState.isScanning) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(14.dp),
-                            color = ElectricCyan,
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Scanning...", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    } else {
+                    Button(
+                        onClick = onScanLocalNetwork,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("scan_local_nsd_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SurfaceCardBorder)
+                    ) {
+                        if (nsdState.isScanning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = ElectricCyan,
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Scanning...", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Sensors,
+                                contentDescription = null,
+                                tint = ElectricCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(text = "Scan LAN (NSD)", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Button(
+                        onClick = onManualConnect,
+                        modifier = Modifier
+                            .weight(1f)
+                            .minimumInteractiveComponentSize()
+                            .testTag("manual_p2p_connect_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SurfaceCardBorder)
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Sensors,
+                            imageVector = Icons.Default.Cable,
                             contentDescription = null,
-                            tint = ElectricCyan,
+                            tint = EmeraldMesh,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(text = "Scan LAN (NSD)", color = ElectricCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text(text = "Direct Connect", color = EmeraldMesh, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
-                }
-
-                Button(
-                    onClick = onManualConnect,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("manual_p2p_connect_button"),
-                    colors = ButtonDefaults.buttonColors(containerColor = SurfaceElevated),
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Cable,
-                        contentDescription = null,
-                        tint = EmeraldMesh,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Direct Connect", color = EmeraldMesh, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
                 }
             }
         }
@@ -1081,14 +1412,14 @@ fun ManualP2PConnectionDialog(
     onDismiss: () -> Unit,
     onConnect: (String, Int) -> Unit
 ) {
-    var host by remember { mutableStateOf("192.168.1.") }
+    var host by remember { mutableStateOf("") }
     var portText by remember { mutableStateOf("8080") }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = "Manual P2P Connection",
+                text = "Direct P2P Node Connection",
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
             )
@@ -1096,7 +1427,7 @@ fun ManualP2PConnectionDialog(
         text = {
             Column {
                 Text(
-                    text = "Initiate a direct TCP cryptographic handshake with another node on the local subnet or network.",
+                    text = "Initiate an encrypted X25519 + ChaCha20-Poly1305 handshake with another Kazium node on LAN or WAN.",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -1104,7 +1435,8 @@ fun ManualP2PConnectionDialog(
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("Peer Host / IP Address") },
+                    label = { Text("Peer IP / Hostname") },
+                    placeholder = { Text("e.g. 192.168.1.42") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ElectricCyan,
@@ -1154,28 +1486,25 @@ fun ManualP2PConnectionDialog(
     )
 }
 
-private fun maskIpAddress(ip: String): String {
-    if (ip.isBlank()) return "Unknown"
-    if (ip == "127.0.0.1" || ip.lowercase() == "localhost") return "127.0.0.x"
-    val parts = ip.split(".")
-    if (parts.size == 4) {
-        return "${parts[0]}.${parts[1]}.x.x"
-    }
-    return "[Protected Address]"
+private fun extractIpAndPort(multiaddr: String): Pair<String, Int>? {
+    if (multiaddr.startsWith("/bluetooth/")) return null
+    val parts = multiaddr.split("/")
+    val hostIdx = parts.indexOfFirst { it == "ip4" || it == "dns4" || it == "dns" || it == "ip6" }
+    val portIdx = parts.indexOfFirst { it == "tcp" || it == "udp" }
+    if (hostIdx == -1 || hostIdx + 1 >= parts.size) return null
+    val host = parts[hostIdx + 1].trim()
+    if (host.isBlank()) return null
+    val port = if (portIdx != -1 && portIdx + 1 < parts.size) {
+        parts[portIdx + 1].toIntOrNull() ?: 8080
+    } else 8080
+    return Pair(host, port)
 }
 
-private fun maskMultiaddress(addr: String): String {
-    if (addr.isBlank()) return ""
-    val parts = addr.split("/")
-    val ipIdx = parts.indexOfFirst { it == "ip4" }
-    if (ipIdx != -1 && ipIdx + 1 < parts.size) {
-        val ip = parts[ipIdx + 1]
-        val masked = maskIpAddress(ip)
-        val mutableParts = parts.toMutableList()
-        mutableParts[ipIdx + 1] = masked
-        return mutableParts.joinToString("/")
+private fun formatByteCount(bytes: Long): String {
+    return when {
+        bytes < 1024L -> "$bytes B"
+        bytes < 1024L * 1024L -> "${"%.1f".format(bytes / 1024.0)} KB"
+        bytes < 1024L * 1024L * 1024L -> "${"%.2f".format(bytes / (1024.0 * 1024.0))} MB"
+        else -> "${"%.2f".format(bytes / (1024.0 * 1024.0 * 1024.0))} GB"
     }
-    return addr
 }
-
-

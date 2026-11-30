@@ -140,9 +140,25 @@ object WebViewAssetLruCache {
                 path.endsWith(".webp") || path.endsWith(".svg") || path.endsWith(".ico") ||
                 path.endsWith(".gif") || path.endsWith(".avif") || path.endsWith(".json")
 
-        // Never cache WASM or Kaspa API/dynamic nodes to ensure real-time data flows
-        if (path.endsWith(".wasm") || lowerUrl.contains("/api/") || lowerUrl.contains("kaspa") ||
-            lowerUrl.contains("linktr.ee") || lowerUrl.contains("igralabs")) return false
+        // Never cache WASM, video/audio streams, or Kaspa API/dynamic nodes
+        val isMediaExtension = path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".m4s") ||
+                path.endsWith(".webm") || path.endsWith(".ts") || path.endsWith(".m3u8") ||
+                path.endsWith(".mpd") || path.endsWith(".mov") || path.endsWith(".mkv") ||
+                path.endsWith(".avi") || path.endsWith(".flv") || path.endsWith(".ogv") ||
+                path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".ogg") ||
+                path.endsWith(".opus") || path.endsWith(".wav") || path.endsWith(".aac") ||
+                path.endsWith(".flac")
+        if (isMediaExtension ||
+            lowerUrl.contains("videoplayback") ||
+            lowerUrl.contains("/video/") ||
+            lowerUrl.contains("/videos/") ||
+            lowerUrl.contains("/audio/") ||
+            path.endsWith(".wasm") ||
+            lowerUrl.contains("/api/") ||
+            lowerUrl.contains("kaspa") ||
+            lowerUrl.contains("linktr.ee") ||
+            lowerUrl.contains("igralabs")
+        ) return false
 
         val isDecentralizedStaticAsset = lowerUrl.contains("/ipfs/") || lowerUrl.contains("/ipns/") ||
                 lowerUrl.contains("/kns/") || lowerUrl.contains(".kas/") ||
