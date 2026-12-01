@@ -26,7 +26,7 @@ private val A24_CURVE25519: BigInteger = BigInteger.valueOf(121665)
  * KrpRelayDaemon
  *
  * In-process KRP/1 Local Cryptographic Relay Daemon.
- * Binds TCP ServerSockets on localhost (127.0.0.1):
+ * Binds TCP ServerSockets on loopback using OS-assigned ports:
  * - Entry Relay ServerSocket (default port 8443)
  * - Exit Relay ServerSocket (default port 8444)
  *
@@ -51,10 +51,10 @@ object KrpRelayDaemon {
     val exitPrivateKey: ByteArray by lazy { ByteArray(32).apply { secureRandom.nextBytes(this) } }
     val exitPublicKey: ByteArray by lazy { x25519PublicFromPrivate(exitPrivateKey) }
 
-    var entryPort: Int = 8443
+    var entryPort: Int = 0
         private set
 
-    var exitPort: Int = 8444
+    var exitPort: Int = 0
         private set
 
     private var entryServerSocket: ServerSocket? = null
@@ -96,15 +96,11 @@ object KrpRelayDaemon {
 
         try {
             // Bind Entry ServerSocket
-            entryServerSocket = runCatching { ServerSocket(8443, 50, InetAddress.getByName("127.0.0.1")) }.getOrElse {
-                ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-            }
+            entryServerSocket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
             entryPort = entryServerSocket!!.localPort
 
             // Bind Exit ServerSocket
-            exitServerSocket = runCatching { ServerSocket(8444, 50, InetAddress.getByName("127.0.0.1")) }.getOrElse {
-                ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-            }
+            exitServerSocket = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
             exitPort = exitServerSocket!!.localPort
 
             isRunning.set(true)
@@ -119,7 +115,7 @@ object KrpRelayDaemon {
                 runEntryRelayLoop()
             }
 
-            Log.i(TAG, "KRP/1 Real Relay Daemons started: Entry=127.0.0.1:$entryPort, Exit=127.0.0.1:$exitPort")
+            Log.i(TAG, "KRP/1 Relay listeners started on loopback with OS-assigned ports: Entry=$entryPort, Exit=$exitPort")
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start KRP Relay Daemons: ${t.message}")
         }
