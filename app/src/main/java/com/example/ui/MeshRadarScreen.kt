@@ -1650,7 +1650,7 @@ fun ManualP2PConnectionDialog(
                     value = host,
                     onValueChange = { host = it },
                     label = { Text("Peer IP / Hostname") },
-                    placeholder = { Text("e.g. 192.168.1.42") },
+                    placeholder = { Text("Enter peer hostname") },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = ElectricCyan,
