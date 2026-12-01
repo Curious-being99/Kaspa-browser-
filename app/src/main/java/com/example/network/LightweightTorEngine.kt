@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Local Loopback SOCKS5 Relay Forwarder.
  *
- * Provides a local RFC 1928 SOCKS5 listener on 127.0.0.1 (port 9155 or dynamic fallback)
+ * Provides a local RFC 1928 SOCKS5 listener on an OS-assigned loopback port.
  * that resolves domain targets through KaspaPrivacyRelayEngine's encrypted DoH resolver
  * before opening outbound sockets, avoiding plaintext system DNS lookups on relayed streams.
  *
@@ -35,8 +35,6 @@ import java.util.concurrent.atomic.AtomicLong
  */
 object LightweightTorEngine {
     private const val TAG = "LightweightTorEngine"
-    private const val DEFAULT_SOCKS_PORT = 9155
-    private const val FALLBACK_SOCKS_PORT = 9156
 
     private val secureRandom = SecureRandom()
     private val scope = CoroutineScope(Dispatchers.IO + Job())
@@ -71,7 +69,7 @@ object LightweightTorEngine {
     private val _activeOnionCircuit = MutableStateFlow(generateNewCircuit())
     val activeOnionCircuit: StateFlow<OnionCircuit> = _activeOnionCircuit.asStateFlow()
 
-    private val _activePort = MutableStateFlow(DEFAULT_SOCKS_PORT)
+    private val _activePort = MutableStateFlow(0)
     val activePort: StateFlow<Int> = _activePort.asStateFlow()
 
     @Volatile
@@ -87,32 +85,21 @@ object LightweightTorEngine {
         if (_isTorRunning.value) return
         isEnabled = true
 
-        var boundPort = DEFAULT_SOCKS_PORT
-        var server: ServerSocket? = null
-
+        val server: ServerSocket
+        val boundPort: Int
         try {
-            server = ServerSocket(DEFAULT_SOCKS_PORT, 50, InetAddress.getByName("127.0.0.1"))
-            boundPort = DEFAULT_SOCKS_PORT
-        } catch (_: Throwable) {
-            try {
-                server = ServerSocket(FALLBACK_SOCKS_PORT, 50, InetAddress.getByName("127.0.0.1"))
-                boundPort = FALLBACK_SOCKS_PORT
-            } catch (_: Throwable) {
-                try {
-                    server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-                    boundPort = server.localPort
-                } catch (e: Throwable) {
-                    Log.w(TAG, "Failed to bind local SOCKS5 socket: ${e.message}")
-                    isEnabled = false
-                    return
-                }
-            }
+            server = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
+            boundPort = server.localPort
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to bind local SOCKS5 socket: ${e.message}")
+            isEnabled = false
+            return
         }
 
         serverSocket = server
         _activePort.value = boundPort
         _isTorRunning.value = true
-        Log.i(TAG, "Local DoH SOCKS5 listener bound on 127.0.0.1:$boundPort")
+        Log.i(TAG, "Local DoH SOCKS5 listener bound on loopback port $boundPort")
 
         listenJob = scope.launch {
             while (isActive && _isTorRunning.value) {
@@ -162,7 +149,7 @@ object LightweightTorEngine {
         val guard = OnionHop(
             id = "ingress-$cid",
             role = "Local Ingress",
-            name = "Loopback SOCKS5 Socket (127.0.0.1)",
+            name = "Loopback SOCKS5 Socket",
             countryCode = "LOC",
             countryName = "On-Device Loopback",
             publicKeyHex = entryPub,
