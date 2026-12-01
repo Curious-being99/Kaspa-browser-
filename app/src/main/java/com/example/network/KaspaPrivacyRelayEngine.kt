@@ -101,32 +101,8 @@ object KaspaPrivacyRelayEngine {
         private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
         private const val CACHE_TTL_MS = 300_000L
 
-        private val bootstrapHosts = setOf(
-            "cloudflare-dns.com",
-            "dns.quad9.net",
-            "dns.google"
-        )
-
-        private fun resolveBootstrap(hostname: String): List<InetAddress> {
-            if (hostname !in bootstrapHosts) {
-                throw java.io.IOException("DoH bootstrap blocked for unlisted host: $hostname")
-            }
-            return try {
-                InetAddress.getAllByName(hostname).toList()
-            } catch (e: Exception) {
-                throw java.io.IOException("DoH bootstrap hostname resolution failed: $hostname", e)
-            }
-        }
-
         private val dohClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
-                .dns(object : Dns {
-                    override fun lookup(hostname: String): List<InetAddress> {
-                        resolveBootstrap(hostname.lowercase(java.util.Locale.ROOT)).let { return it }
-                        if (isNumericIpLiteral(hostname)) return listOf(InetAddress.getByName(hostname))
-                        throw java.io.IOException("DoH bootstrap blocked for unlisted host: $hostname")
-                    }
-                })
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
                 .build()
