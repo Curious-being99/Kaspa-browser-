@@ -4938,7 +4938,7 @@ class DecentralViewModel(
         savedStateHandle["active_tab_url"] = target
         savedStateHandle["active_tab_title"] = displayInput
 
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
                 if (isHttp) {
                     // WebView handles native HTTP/HTTPS transport directly; byte throughput is measured via OS TrafficStats.
@@ -5165,7 +5165,7 @@ class DecentralViewModel(
     }
 
     fun clearAuditLogs() {
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             database.trafficAuditDao().clearAudits()
             _statusMessage.value = "Audit logs cleared."
         }
