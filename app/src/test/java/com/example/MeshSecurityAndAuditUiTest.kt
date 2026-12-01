@@ -133,7 +133,7 @@ class MeshSecurityAndAuditUiTest {
     fun normalHttpLoadIsNeverMarkedTamperProofInTrafficAuditOrVerifyIntegrity() = runBlocking {
         val app = RuntimeEnvironment.getApplication()
         val vm = DecentralViewModel(app, androidx.lifecycle.SavedStateHandle())
-        vm.clearAuditLogs()
+        vm.clearAuditLogs().join()
 
         vm.resolveUrl("https://example.com")
         // Allow coroutine IO audit write to complete
