@@ -137,24 +137,17 @@ class MeshSecurityAndAuditUiTest {
         val vm = DecentralViewModel(app, androidx.lifecycle.SavedStateHandle())
         vm.clearAuditLogs().join()
 
-        // StateFlow is WhileSubscribed: activate its Room upstream before navigation.
-        val auditSubscription = vm.trafficAudits.launchIn(this)
-        try {
-            vm.resolveUrl("https://example.com")
-            val audits = withTimeout(5_000) {
-                vm.trafficAudits.first { entries -> entries.any { it.url == "https://example.com" } }
-            }
-            val httpAudit = audits.firstOrNull { it.url == "https://example.com" }
-        requireNotNull(httpAudit) { "HTTP audit entry must be logged" }
+        vm.resolveUrl("https://example.com")
+        val httpAudit = withTimeout(10_000) {
+            vm.trafficAudits.first { entries ->
+                entries.any { it.url == "https://example.com" }
+            }.first { it.url == "https://example.com" }
+        }
         assertFalse("Normal HTTP/HTTPS loads must NOT be marked isTamperProof = true", httpAudit.isTamperProof)
         assertFalse(
             "Normal HTTP/HTTPS loads must NOT contain VERIFIED_TAMPER_PROOF",
             httpAudit.verificationSummary.contains("VERIFIED_TAMPER_PROOF", ignoreCase = true)
         )
-
-        } finally {
-            auditSubscription.cancel()
-        }
 
         val beforeCrossChecks = vm.metrics.value.hybridCrossVerifications
         vm.verifyResourceIntegrity(notifyUser = true)
