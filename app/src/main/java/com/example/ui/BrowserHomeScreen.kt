@@ -1254,7 +1254,6 @@ fun BrowserHomeScreen(
     }
 }
 }
-}
 
 @Composable
 private fun HomeBottomNavItem(
