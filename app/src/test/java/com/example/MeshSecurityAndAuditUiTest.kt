@@ -15,7 +15,6 @@ import com.example.ui.RealPeerItemCard
 import com.example.ui.theme.MyApplicationTheme
 import com.example.viewmodel.DecentralViewModel
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -138,8 +137,9 @@ class MeshSecurityAndAuditUiTest {
         vm.clearAuditLogs().join()
 
         vm.resolveUrl("https://example.com")
+        val auditDao = com.example.data.AppDatabase.getDatabase(app).trafficAuditDao()
         val httpAudit = withTimeout(10_000) {
-            vm.trafficAudits.first { entries ->
+            auditDao.getRecentAudits().first { entries ->
                 entries.any { it.url == "https://example.com" }
             }.first { it.url == "https://example.com" }
         }
