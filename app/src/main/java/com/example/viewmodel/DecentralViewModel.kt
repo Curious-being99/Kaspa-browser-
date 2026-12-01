@@ -5164,8 +5164,8 @@ class DecentralViewModel(
         }
     }
 
-    fun clearAuditLogs() {
-        viewModelScope.launch(Dispatchers.IO) {
+    fun clearAuditLogs(): Job {
+        return viewModelScope.launch(Dispatchers.IO) {
             database.trafficAuditDao().clearAudits()
             _statusMessage.value = "Audit logs cleared."
         }
