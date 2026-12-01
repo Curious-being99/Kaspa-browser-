@@ -46,6 +46,9 @@ interface TrafficAuditDao {
     @Query("SELECT * FROM traffic_audits ORDER BY timestamp DESC LIMIT 50")
     fun getRecentAudits(): Flow<List<TrafficAuditEntity>>
 
+    @Query("SELECT * FROM traffic_audits ORDER BY timestamp DESC LIMIT 50")
+    suspend fun getRecentAuditsSnapshot(): List<TrafficAuditEntity>
+
     @Insert
     suspend fun insertAudit(audit: TrafficAuditEntity)
 
