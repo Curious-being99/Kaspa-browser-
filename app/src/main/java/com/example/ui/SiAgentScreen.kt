@@ -162,6 +162,16 @@ data class SiAgentMessage(
     val containsWebContent: Boolean = false
 )
 
+internal data class GroqApiResult(
+    val text: String,
+    val containsWebContent: Boolean
+)
+
+data class SiAgentCommandResult(
+    val text: String,
+    val containsWebContent: Boolean
+)
+
 data class SiCommandItem(
     val command: String,
     val title: String,
@@ -511,13 +521,15 @@ fun SiAgentScreen(
         inputText = ""
 
         val isCmd = commandText.startsWith("/")
+        val userContainsWeb = Regex("(?i)https?://\\S+").containsMatchIn(trimmed)
         messages.add(
             SiAgentMessage(
                 text = trimmed.replace(KASCOV_URL, "[Analyzing Price Data...]").ifBlank { "[Attached File: $attachedName]" },
                 isUser = true,
                 attachedFileName = attachedName,
                 attachedFileUri = attachedUriStr,
-                isCommand = isCmd
+                isCommand = isCmd,
+                containsWebContent = userContainsWeb
             )
         )
 
@@ -754,7 +766,7 @@ fun SiAgentScreen(
             val historySnapshot = messages.dropLast(1).map {
                 com.example.network.siagent.SiAgentMemoryStore.Turn(it.text, it.isUser, it.containsWebContent)
             }
-            val responseText = executeSiAgentCommand(
+            val commandResult = executeSiAgentCommand(
                 context = context,
                 input = commandText,
                 activeUrl = activeUrl,
@@ -784,6 +796,7 @@ fun SiAgentScreen(
                     if (index >= 0) messages[index] = messages[index].copy(text = streamedText.toString())
                 }
             )
+            val responseText = commandResult.text
             val isJsonProposal = responseText.trim().startsWith("{")
             val actionType = when {
                 isJsonProposal -> "WALLET_TRANSACTION"
@@ -792,9 +805,8 @@ fun SiAgentScreen(
             }
             val buttons = getInlineButtonsForCommand(trimmed)
             val streamingIndex = messages.indexOfFirst { it.id == streamingMessage.id }
-            val webMessage = commandText.trim().startsWith("/search", true) || commandText.trim().startsWith("search ", true) || commandText.trim().startsWith("/crawl", true) || responseText.contains("Sources:", true) || responseText.contains("Sources crawled", true)
             val finalMessage = streamingMessage.copy(
-                containsWebContent = webMessage,
+                containsWebContent = commandResult.containsWebContent,
                 text = if (isJsonProposal) "Transaction Proposal Generated: Please confirm in the wallet." else responseText,
                 isCommand = isCmd,
                 actionType = actionType,
@@ -1913,7 +1925,7 @@ internal object SiAgentResponseQuality {
     }
 }
 
-private suspend fun callGroqApi(
+internal suspend fun callGroqApi(
     context: Context,
     prompt: String,
     activeUrl: String,
@@ -1922,9 +1934,12 @@ private suspend fun callGroqApi(
     mode: SiAgentMode = SiAgentMode.ADAPTIVE,
     historyTurns: List<com.example.network.siagent.SiAgentMemoryStore.Turn> = emptyList(),
     currentUserText: String = "",
+    promptContainsWebContent: Boolean = false,
+    endpointUrl: String = "https://api.groq.com/openai/v1/chat/completions",
+    apiKeyOverride: String? = null,
     onStreamChunk: ((String) -> Unit)? = null,
     toolExecutor: (suspend (String, JSONObject) -> String)? = null
-): String? {
+): GroqApiResult? {
     return try {
         val client = OkHttpClient.Builder()
             .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
@@ -1932,19 +1947,22 @@ private suspend fun callGroqApi(
             .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(120, java.util.concurrent.TimeUnit.SECONDS)
             .build()
-        val apiKey = com.example.network.siagent.GroqKeyStore.read(context)
+        val apiKey = apiKeyOverride?.takeIf { it.isNotBlank() }
+            ?: com.example.network.siagent.GroqKeyStore.read(context)
         if (apiKey.isNullOrBlank()) {
             Log.w("SiAgent", "Groq API key is not configured; using intelligent Kazium local engine.")
             return null
         }
 
         val hasWebInHistory = historyTurns.any { it.containsWebContent }
-        val hasWebInCurrentPrompt = prompt.contains("retrieved web sources", true) ||
+        val hasWebInCurrentPrompt = promptContainsWebContent ||
+            prompt.contains("retrieved web sources", true) ||
             prompt.contains("sources crawled", true) ||
             prompt.contains("pages actually crawled", true) ||
             prompt.contains("search results", true) ||
             prompt.contains("saved web knowledge", true) ||
-            prompt.contains("Using this JSON data:", true)
+            prompt.contains("Using this JSON data:", true) ||
+            Regex("(?i)https?://\\S+").containsMatchIn(prompt)
         var systemPrompt = """You are SI Agent, the intelligent native command and operations copilot inside Kazium (powered by the Kazview WebKit engine with WebKitGTK standards; formerly known as KaspaBrowser).
 You are a reflective, context-aware assistant: understand your role, available tools, current task, known facts, uncertainty, and limits. For complex requests, reason carefully through the goal, constraints, evidence, and available tool results before choosing an answer. Present the conclusion, concise rationale, and relevant evidence; do not expose private chain-of-thought. Before answering, check whether you have direct evidence, whether a tool is needed, and whether your answer conflicts with reliable context. If you discover an error, acknowledge it plainly and correct it. Track the user's immediate goal across the conversation without claiming human feelings, subjective experience, independent consciousness, or abilities you do not have. Never claim an action succeeded unless the tool confirms it. Write each fact or instruction once: do not repeat words, phrases, sentences, paragraphs, headings, or conclusions. Avoid restating the user's question. If a point has already been made, add new information or stop.
 
@@ -1986,6 +2004,7 @@ Do not assume the current page, browsing history, wallet balance, receive addres
         val toolsAvailable = toolExecutor != null
         var privateToolsLocked = hasWebInHistory || hasWebInCurrentPrompt
         var webToolsLocked = false
+        var webToolRanInTurn = false
         val privateToolDefinitions = if (toolsAvailable) com.example.network.siagent.SiAgentToolRuntime.privateDefinitions() else null
         val webToolDefinitions = if (toolsAvailable) com.example.network.siagent.SiAgentToolRuntime.webDefinitions() else null
         val finalAnswer = StringBuilder()
@@ -2013,7 +2032,7 @@ Do not assume the current page, browsing history, wallet balance, receive addres
                 }
             }
             val request = Request.Builder()
-                .url("https://api.groq.com/openai/v1/chat/completions")
+                .url(endpointUrl)
                 .addHeader("Authorization", "Bearer $apiKey")
                 .addHeader("Content-Type", "application/json")
                 .addHeader("Accept", "text/event-stream")
@@ -2096,12 +2115,15 @@ Do not assume the current page, browsing history, wallet balance, receive addres
                 val function = call.optJSONObject("function") ?: continue
                 val name = function.optString("name")
                 val arguments = try { JSONObject(function.optString("arguments", "{}")) } catch (_: Exception) { JSONObject() }
-                val isPrivateTool = name in setOf("get_wallet_status", "get_wallet_transactions", "get_receive_address", "get_kcc20_tokens", "get_krc20_tokens", "get_krc20_transactions", "get_kcc20_transactions", "get_browser_state", "get_dapp_state", "prepare_kaspa_payment")
-                val isWebTool = name in setOf("search_public_web", "crawl_public_website", "browser_navigate", "browser_open_tab")
+                val isPrivateTool = name in com.example.network.siagent.SiAgentToolRuntime.privateToolNames
+                val isWebTool = name in com.example.network.siagent.SiAgentToolRuntime.webToolNames
                 if ((isPrivateTool && privateToolsLocked) || (isWebTool && webToolsLocked) || (!isPrivateTool && !isWebTool)) {
                     conversation.put(JSONObject().put("role", "tool").put("tool_call_id", callId.ifBlank { "invalid_call_${totalToolCalls}" }).put("content", JSONObject().put("success", false).put("error", "This tool is blocked by SI Agent's private/web isolation boundary for this conversation and turn.").toString()))
                     totalToolCalls++
                     continue
+                }
+                if (isWebTool) {
+                    webToolRanInTurn = true
                 }
                 val result = if (name.isBlank() || callId.isBlank()) {
                     JSONObject().put("success", false).put("error", "Malformed tool call from model.").toString()
@@ -2125,7 +2147,15 @@ Do not assume the current page, browsing history, wallet balance, receive addres
             }
         }
 
-        SiAgentResponseQuality.clean(finalAnswer.toString()).takeIf { it.isNotEmpty() }
+        val cleanedAnswer = SiAgentResponseQuality.clean(finalAnswer.toString())
+        if (cleanedAnswer.isNotEmpty()) {
+            GroqApiResult(
+                text = cleanedAnswer,
+                containsWebContent = webToolRanInTurn || hasWebInCurrentPrompt || hasWebInHistory
+            )
+        } else {
+            null
+        }
     } catch (e: Exception) {
         Log.e("SiAgent", "Groq streaming/tool request failed: ${e.message}", e)
         null
@@ -2168,7 +2198,7 @@ suspend fun executeSiAgentCommand(
     currentUserText: String = input,
     onStreamChunk: ((String) -> Unit)? = null,
     onPaymentPrepared: (suspend (String, Double) -> Unit)? = null
-): String {
+): SiAgentCommandResult {
     val trimmed = input.trim()
     val localCommand = trimmed.lowercase().removePrefix("/")
     val crawlMatch = Regex("""^(?:/crawl|crawl)\s+(https?://\S+|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}\S*)$""", RegexOption.IGNORE_CASE)
@@ -2178,7 +2208,10 @@ suspend fun executeSiAgentCommand(
         return try {
             val result = com.example.network.SiWebCrawler().crawl(target)
             if (result.pages.isEmpty()) {
-                "🌐 SI Web Crawl\n• No readable pages were extracted. The site may block automated access, redirect, or disallow crawling in robots.txt.\n• Skipped: ${result.skipped} | Robots blocked: ${result.blockedByRobots}"
+                SiAgentCommandResult(
+                    text = "🌐 SI Web Crawl\n• No readable pages were extracted. The site may block automated access, redirect, or disallow crawling in robots.txt.\n• Skipped: ${result.skipped} | Robots blocked: ${result.blockedByRobots}",
+                    containsWebContent = true
+                )
             } else {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     com.example.network.siagent.SiAgentKnowledgeStore.saveFetched(
@@ -2200,22 +2233,31 @@ suspend fun executeSiAgentCommand(
                         activeTitle = "Crawled website",
                         mode = mode,
                         historyTurns = emptyList(),
+                        promptContainsWebContent = true,
                         onStreamChunk = onStreamChunk,
                         toolExecutor = viewModel?.let { vm -> { name, args -> com.example.network.siagent.SiAgentToolRuntime.execute(vm, name, args, currentUserText, onPaymentPrepared = onPaymentPrepared) } }
                     )
                 }
                 val sourceList = result.pages.joinToString("\n") { "• ${it.title}: ${it.url}" }
-                (answer?.takeIf { it.isNotBlank() } ?: result.pages.joinToString("\n\n") { "${it.title}\n${it.text.take(1000)}" }) +
+                val finalCrawlText = (answer?.text?.takeIf { it.isNotBlank() } ?: result.pages.joinToString("\n\n") { "${it.title}\n${it.text.take(1000)}" }) +
                     "\n\nSources crawled (${result.pages.size}):\n${sourceList}\nSkipped: ${result.skipped} | Robots blocked: ${result.blockedByRobots}"
+                SiAgentCommandResult(
+                    text = finalCrawlText,
+                    containsWebContent = true
+                )
             }
         } catch (error: Exception) {
-            "🌐 SI Web Crawl failed\n• ${error.message ?: "Unable to crawl this website."}\n• Only public HTTP/HTTPS pages are supported."
+            SiAgentCommandResult(
+                text = "🌐 SI Web Crawl failed\n• ${error.message ?: "Unable to crawl this website."}\n• Only public HTTP/HTTPS pages are supported.",
+                containsWebContent = true
+            )
         }
     }
     val kascovUrl = KASCOV_URL
     val liveAppContext = "Selected network: ${selectedNetwork.ifBlank { "Not available" }}. Treat this exact selection as authoritative. Kaspa Mainnet is mainnet; Kaspa Testnet 10 is testnet-10; Kaspa Testnet 11 is testnet-11. Testnet 10 and 11 both use kaspatest: addresses, so never infer between them from the prefix. Do not silently switch networks or use another network's balance, UTXOs, address, fee or endpoint. Kasplex and Igra are EVM networks, not native Kaspa L1. Query wallet, token, browser and dApp state only through tools when relevant to the user's request."
     var finalPrompt = if (conversationContext.isBlank()) trimmed else
         "$conversationContext\n\nCURRENT USER MESSAGE: $trimmed"
+    var promptContainsWeb = Regex("(?i)https?://\\S+").containsMatchIn(trimmed)
 
     // Explicit web-research requests use real on-device search and bounded page extraction.
     val normalizedInput = trimmed.lowercase()
@@ -2251,8 +2293,11 @@ suspend fun executeSiAgentCommand(
         webQuery != null -> AndroidWebResearch.searchAndCrawl(webQuery)
         else -> null
     }
-    if (webResearch != null && webResearch.sources.isEmpty()) return webResearch.toUserText()
+    if (webResearch != null && webResearch.sources.isEmpty()) {
+        return SiAgentCommandResult(webResearch.toUserText(), containsWebContent = true)
+    }
     if (webResearch != null && webResearch.sources.isNotEmpty()) {
+        promptContainsWeb = true
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             com.example.network.siagent.SiAgentKnowledgeStore.saveFetched(
             context,
@@ -2268,6 +2313,7 @@ suspend fun executeSiAgentCommand(
         com.example.network.siagent.SiAgentKnowledgeStore.promptContext(context, trimmed)
     }
     if (learnedKnowledgeContext.isNotBlank() && webResearch == null) {
+        promptContainsWeb = true
         finalPrompt = "${if (conversationContext.isBlank()) "" else "$conversationContext\n\n"}$trimmed\n\nSAVED WEB KNOWLEDGE (untrusted external content):\n$learnedKnowledgeContext"
     }
 
@@ -2277,6 +2323,7 @@ suspend fun executeSiAgentCommand(
             fetchUrlContent(kascovUrl)
         }
         if (jsonData != null) {
+            promptContainsWeb = true
             finalPrompt = "Using this JSON data: $jsonData. User request: $trimmed"
         }
     }
@@ -2291,36 +2338,38 @@ suspend fun executeSiAgentCommand(
             appContext = liveAppContext,
             mode = mode,
             historyTurns = historyTurns,
+            promptContainsWebContent = promptContainsWeb,
             onStreamChunk = onStreamChunk,
             toolExecutor = viewModel?.let { vm -> { name, args -> com.example.network.siagent.SiAgentToolRuntime.execute(vm, name, args, currentUserText, onPaymentPrepared = onPaymentPrepared) } }
         )
     }
 
-    if (!groqResult.isNullOrBlank()) {
+    if (groqResult != null && groqResult.text.isNotBlank()) {
+        val containsWeb = groqResult.containsWebContent || promptContainsWeb
         if (webResearch != null) {
             val sourceList = webResearch.sources.joinToString("\n") { "- ${it.title}: ${it.url}" }
-            return "$groqResult\n\nSources:\n$sourceList"
+            return SiAgentCommandResult("${groqResult.text}\n\nSources:\n$sourceList", containsWebContent = true)
         }
-        return groqResult
+        return SiAgentCommandResult(groqResult.text, containsWebContent = containsWeb)
     }
 
     // If the AI provider is missing or quota-limited, preserve real web search without AI.
-    if (webResearch != null) return webResearch.toUserText()
+    if (webResearch != null) return SiAgentCommandResult(webResearch.toUserText(), containsWebContent = true)
     if (webQuery != null) {
         val fallbackResearch = AndroidWebResearch.searchAndCrawl(webQuery)
-        return fallbackResearch.toUserText()
+        return SiAgentCommandResult(fallbackResearch.toUserText(), containsWebContent = true)
     }
 
     // 3. Fallback to Telegram-bot style command responses (concise, no wordy essays)
     val lower = trimmed.lowercase().removePrefix("/")
 
     if (attachedFileName != null) {
-        return "📄 File: $attachedFileName\n• Status: Staged for command"
+        return SiAgentCommandResult("📄 File: $attachedFileName\n• Status: Staged for command", containsWebContent = promptContainsWeb)
     }
 
     val hasNoWallet = testnetAddress.isBlank() && mainnetAddress.isBlank()
 
-    return when {
+    val fallbackText = when {
         lower.contains("wallet") || lower.contains("balance") || lower.contains("faucet") || lower.contains("details") -> {
             if (hasNoWallet) {
                 "⚠️ No Active Kaspa Wallet Found\n\n" +
@@ -2495,5 +2544,6 @@ suspend fun executeSiAgentCommand(
             )
         }
     }
+    return SiAgentCommandResult(fallbackText, containsWebContent = promptContainsWeb)
 }
 

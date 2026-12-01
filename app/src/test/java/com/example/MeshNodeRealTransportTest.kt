@@ -26,7 +26,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [36])
 class MeshNodeRealTransportTest {
 
     @Test
@@ -220,5 +220,200 @@ class MeshNodeRealTransportTest {
         val script = com.example.util.BrowserBackgroundPlayback.getBackgroundPlaybackScript()
         assertTrue(script.contains("lastVisibilityTransitionTime"))
         assertTrue(script.contains("recentlyBackgrounded && !isUserTriggered"))
+    }
+
+    @Test
+    fun exitRelayRestrictsTargetPortsToHttpAndHttpsOnly() {
+        assertTrue(MeshTunnelProtocol.isAllowedExitPort(80))
+        assertTrue(MeshTunnelProtocol.isAllowedExitPort(443))
+        assertFalse(MeshTunnelProtocol.isAllowedExitPort(22))
+        assertFalse(MeshTunnelProtocol.isAllowedExitPort(25))
+        assertFalse(MeshTunnelProtocol.isAllowedExitPort(3306))
+        assertFalse(MeshTunnelProtocol.isAllowedExitPort(8080))
+
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val sem = Semaphore(2)
+        val activeTunnels = AtomicInteger(0)
+        val serverThread = Thread {
+            val client = server.accept()
+            val magic = ByteArray(4)
+            client.getInputStream().read(magic)
+            MeshTunnelProtocol.handleIncomingEncryptedSession(
+                clientSocket = client,
+                localPeerId = "12D3KooWExitPortGuard",
+                localNodeName = "ExitPortGuard",
+                listeningPort = server.localPort,
+                localPubKeyHex = "001122",
+                pinnedBlocksProvider = { 0 },
+                onlinePeersProvider = { JSONArray() },
+                allowExitRelay = { true },
+                exitTunnelSemaphore = sem,
+                activeTunnelsCounter = activeTunnels,
+                onBytesMoved = { _, _ -> },
+                onTunnelStateChanged = {}
+            )
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            Socket("127.0.0.1", server.localPort).use { raw ->
+                val session = MeshTunnelProtocol.EncryptedSession.openAsInitiator(raw)
+                session.sendControlJson(
+                    JSONObject().apply {
+                        put("cmd", "P2P_TUNNEL_CONNECT")
+                        put("host", "1.1.1.1")
+                        put("port", 22)
+                    }
+                )
+                val resp = session.readControlJson()
+                assertNotNull(resp)
+                assertEquals("FORBIDDEN", resp!!.getString("status"))
+                session.close()
+            }
+        } finally {
+            try { server.close() } catch (_: Exception) {}
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun signedHandshakeVerifiesStaticKeyAndRejectsForgedOrMismatchedTranscript() {
+        val serverIdentity = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 7).toByte() })
+        val clientIdentity = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 31).toByte() })
+        val server = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val sem = Semaphore(2)
+        val activeTunnels = AtomicInteger(0)
+
+        val serverThread = Thread {
+            val client = server.accept()
+            val magic = ByteArray(4)
+            client.getInputStream().read(magic)
+            MeshTunnelProtocol.handleIncomingEncryptedSession(
+                clientSocket = client,
+                localPeerId = "12D3KooWSignedServer",
+                localNodeName = "SignedServer",
+                listeningPort = server.localPort,
+                localPubKeyHex = "11223344",
+                pinnedBlocksProvider = { 4 },
+                onlinePeersProvider = { JSONArray() },
+                allowExitRelay = { false },
+                exitTunnelSemaphore = sem,
+                activeTunnelsCounter = activeTunnels,
+                onBytesMoved = { _, _ -> },
+                onTunnelStateChanged = {},
+                localIdentityKeyPair = serverIdentity
+            )
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val probe = MeshTunnelProtocol.probeEncryptedHandshake(
+                host = "127.0.0.1",
+                port = server.localPort,
+                localPeerId = "12D3KooWSignedClient",
+                localNodeName = "SignedClient",
+                listeningPort = 8080,
+                localPubKeyHex = "aabbccdd",
+                pinnedBlocks = 1,
+                allowExitRelay = false,
+                localIdentityKeyPair = clientIdentity
+            )
+            assertNotNull(probe)
+            val (_, caps) = probe!!
+            assertTrue("Server static Schnorr handshake signature must verify", caps.identityVerified)
+            assertEquals(serverIdentity.fingerprint, caps.identityFingerprint)
+            assertEquals(serverIdentity.publicKeyHex, caps.identityPubKeyHex)
+
+            // Signature computed for one session transcript MUST NOT verify against a different transcript (MitM defense)
+            val realSig = MeshTunnelProtocol.signHandshakePayload(
+                identityKeyPair = serverIdentity,
+                roleTag = "SERVER",
+                sessionTranscriptHashHex = "aa".repeat(32),
+                peerId = "12D3KooWSignedServer",
+                listeningPort = server.localPort,
+                x25519PubKeyHex = "11223344"
+            )
+            assertTrue(
+                MeshTunnelProtocol.verifyPeerHandshakeSignature(
+                    roleTag = "SERVER",
+                    sessionTranscriptHashHex = "aa".repeat(32),
+                    peerId = "12D3KooWSignedServer",
+                    listeningPort = server.localPort,
+                    x25519PubKeyHex = "11223344",
+                    identityPubKeyHex = serverIdentity.publicKeyHex,
+                    signatureHex = realSig
+                )
+            )
+            assertFalse(
+                MeshTunnelProtocol.verifyPeerHandshakeSignature(
+                    roleTag = "SERVER",
+                    sessionTranscriptHashHex = "bb".repeat(32),
+                    peerId = "12D3KooWSignedServer",
+                    listeningPort = server.localPort,
+                    x25519PubKeyHex = "11223344",
+                    identityPubKeyHex = serverIdentity.publicKeyHex,
+                    signatureHex = realSig
+                )
+            )
+            assertFalse(
+                MeshTunnelProtocol.verifyPeerHandshakeSignature(
+                    roleTag = "SERVER",
+                    sessionTranscriptHashHex = "aa".repeat(32),
+                    peerId = "12D3KooWSignedServer",
+                    listeningPort = server.localPort,
+                    x25519PubKeyHex = "11223344",
+                    identityPubKeyHex = clientIdentity.publicKeyHex,
+                    signatureHex = realSig
+                )
+            )
+        } finally {
+            try { server.close() } catch (_: Exception) {}
+            serverThread.join(1000)
+        }
+    }
+
+    @Test
+    fun stunAndUpnpParsersDecodeRealPacketsAndXml() {
+        val txId = ByteArray(12) { (it + 1).toByte() }
+        // Craft RFC 5389 Binding Success Response with XOR-MAPPED-ADDRESS = 203.0.113.42:54321
+        val magicCookie = 0x2112A442
+        val targetPort = 54321
+        val xorPort = targetPort xor (magicCookie ushr 16)
+        val rawIp = byteArrayOf(203.toByte(), 0, 113, 42)
+        val cookieBytes = java.nio.ByteBuffer.allocate(4).putInt(magicCookie).array()
+        val xorIp = ByteArray(4) { i -> (rawIp[i].toInt() xor cookieBytes[i].toInt()).toByte() }
+
+        val packet = java.nio.ByteBuffer.allocate(32).apply {
+            putShort(0x0101) // Binding Response
+            putShort(12)     // Attribute length (4 hdr + 8 value)
+            putInt(magicCookie)
+            put(txId)
+            putShort(0x0020) // XOR-MAPPED-ADDRESS
+            putShort(8)
+            put(0)
+            put(1)           // IPv4 family
+            putShort(xorPort.toShort())
+            put(xorIp)
+        }.array()
+
+        val parsed = com.example.network.StunNatDiscovery.parseBindingResponse(packet, packet.size, txId, "test-stun")
+        assertNotNull(parsed)
+        assertEquals("203.0.113.42", parsed!!.publicIp)
+        assertEquals(54321, parsed.publicPort)
+
+        val igdXml = """
+            <root><device><serviceList><service>
+                <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                <controlURL>/ctl/IPConn</controlURL>
+            </service></serviceList></device></root>
+        """.trimIndent()
+        val parsedUpnp = com.example.network.UpnpPortMapper.parseIgdControlUrl("http://192.168.1.1:5000/rootDesc.xml", igdXml)
+        assertNotNull(parsedUpnp)
+        assertEquals("urn:schemas-upnp-org:service:WANIPConnection:1", parsedUpnp!!.first)
+        assertEquals("http://192.168.1.1:5000/ctl/IPConn", parsedUpnp.second)
     }
 }

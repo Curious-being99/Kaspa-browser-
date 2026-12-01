@@ -245,10 +245,17 @@ class DecentralViewModel(
     private val savedStateHandle: SavedStateHandle
 ) : AndroidViewModel(application) {
 
+    class Kcc20BroadcastTimeoutException(
+        val txId: String = "",
+        message: String = KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE,
+        cause: Throwable? = null
+    ) : java.io.IOException(message, cause)
+
     data class Kcc20TransferUiState(
         val isSending: Boolean = false,
         val txId: String? = null,
         val error: String? = null,
+        val isBroadcastTimeout: Boolean = false,
         val contractId: String = "",
         val ticker: String = "",
         val amountDisplay: String = "",
@@ -583,6 +590,75 @@ class DecentralViewModel(
         const val WALLET_PASSWORD_SALT_BYTES = 16
         const val WALLET_PASSWORD_KEY_BYTES = 32
         const val LEGACY_WALLET_PASSWORD_SALT = "_kaspa_salt_v1"
+        const val KCC20_BROADCAST_TIMEOUT_MESSAGE =
+            KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
+
+        fun isKcc20BroadcastTimeout(throwable: Throwable?): Boolean {
+            var cur = throwable
+            var depth = 0
+            while (cur != null && depth < 12) {
+                if (cur is Kcc20BroadcastTimeoutException) return true
+                cur = cur.cause
+                depth++
+            }
+            return KaspaWalletService.isTimeoutThrowable(throwable)
+        }
+
+        internal fun resolveKcc20BroadcastFailure(
+            receipt: KaspaWalletService.DappBroadcastReceipt?,
+            txId: String,
+            cause: Throwable? = null
+        ): Result<String> {
+            if (receipt == null) {
+                return if (cause == null || isKcc20BroadcastTimeout(cause)) {
+                    Result.failure(Kcc20BroadcastTimeoutException(txId = txId, cause = cause))
+                } else {
+                    Result.failure(
+                        IllegalStateException(
+                            "KCC-20 transfer failed safely: ${cause.message ?: cause.javaClass.simpleName}",
+                            cause
+                        )
+                    )
+                }
+            }
+            if (receipt.accepted) {
+                return Result.success(receipt.transactionId.ifBlank { txId })
+            }
+            if (receipt.isTimeout || KaspaWalletService.isTimeoutMessage(receipt.error)) {
+                return Result.failure(
+                    Kcc20BroadcastTimeoutException(txId = receipt.transactionId.ifBlank { txId })
+                )
+            }
+            return Result.failure(
+                java.io.IOException(receipt.error.ifBlank { "Broadcast rejected by Kaspa node mempool" })
+            )
+        }
+
+        internal fun toKcc20TransferErrorUiState(
+            err: Throwable,
+            contractId: String,
+            ticker: String,
+            amountDisplay: String,
+            recipientAddress: String
+        ): Kcc20TransferUiState {
+            val timedOut = isKcc20BroadcastTimeout(err)
+            val displayMsg = if (timedOut) {
+                KCC20_BROADCAST_TIMEOUT_MESSAGE
+            } else {
+                err.message ?: "KCC-20 transfer failed"
+            }
+            return Kcc20TransferUiState(
+                isSending = false,
+                txId = null,
+                error = displayMsg,
+                isBroadcastTimeout = timedOut,
+                contractId = contractId,
+                ticker = ticker,
+                amountDisplay = amountDisplay,
+                recipientAddress = recipientAddress,
+                statusMessage = if (timedOut) KCC20_BROADCAST_TIMEOUT_MESSAGE else ""
+            )
+        }
         /**
          * Regular expression matching standard Kaspa network address format:
          * (kaspa|kaspatest|kaspadev|kaspasim):<61-63 chars in CashAddr charset>
@@ -1651,15 +1727,12 @@ class DecentralViewModel(
                     )
                 },
                 onFailure = { err ->
-                    _kcc20TransferState.value = Kcc20TransferUiState(
-                        isSending = false,
-                        txId = null,
-                        error = err.message ?: "KCC-20 transfer failed",
+                    _kcc20TransferState.value = toKcc20TransferErrorUiState(
+                        err = err,
                         contractId = token.contractId,
                         ticker = ticker,
                         amountDisplay = amountInput.trim(),
-                        recipientAddress = cleanRecipient,
-                        statusMessage = ""
+                        recipientAddress = cleanRecipient
                     )
                 }
             )
@@ -3538,18 +3611,34 @@ class DecentralViewModel(
             }
 
             // 10. Submit with Guide §4.5 computeBudget walk-up without re-signing
+            val preSubmitTxId = runCatching { KaspaTransactionEngine.calcTransactionId(currentTx) }.getOrDefault("")
             onProgress("Broadcasting to Kaspa BlockDAG…")
-            val (txToSubmit, receipt) = kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                walletService.submitDappTransactionWithBudgetWalk(
-                    tx = currentTx,
-                    utxoEntries = utxoEntries,
-                    actualFeePaidSompi = actualFeePaid,
-                    senderAddress = keyPair.kaspaAddress,
-                    networkName = _selectedNetwork.value
+            val submittedPair = try {
+                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
+                    walletService.submitDappTransactionWithBudgetWalk(
+                        tx = currentTx,
+                        utxoEntries = utxoEntries,
+                        actualFeePaidSompi = actualFeePaid,
+                        senderAddress = keyPair.kaspaAddress,
+                        networkName = _selectedNetwork.value
+                    )
+                }
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (broadcastErr: Exception) {
+                return@withContext resolveKcc20BroadcastFailure(
+                    receipt = null,
+                    txId = preSubmitTxId,
+                    cause = broadcastErr
                 )
-            } ?: return@withContext Result.failure(
-                IllegalStateException("Timed out broadcasting KCC-20 transaction to Kaspa BlockDAG.")
-            )
+            }
+            if (submittedPair == null) {
+                return@withContext resolveKcc20BroadcastFailure(
+                    receipt = null,
+                    txId = preSubmitTxId
+                )
+            }
+            val (txToSubmit, receipt) = submittedPair
 
             val txId = KaspaTransactionEngine.calcTransactionId(txToSubmit)
             if (receipt.accepted) {
@@ -3567,17 +3656,21 @@ class DecentralViewModel(
                 triggerPostSwapRefresh()
                 Result.success(confirmedId)
             } else {
-                Result.failure(java.io.IOException(receipt.error.ifBlank { "Broadcast rejected by Kaspa node mempool" }))
+                resolveKcc20BroadcastFailure(receipt = receipt, txId = txId)
             }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(
-                IllegalStateException(
-                    "KCC-20 transfer failed safely: ${e.message ?: e.javaClass.simpleName}",
-                    e
+            if (e is Kcc20BroadcastTimeoutException) {
+                Result.failure(e)
+            } else {
+                Result.failure(
+                    IllegalStateException(
+                        "KCC-20 transfer failed safely: ${e.message ?: e.javaClass.simpleName}",
+                        e
+                    )
                 )
-            )
+            }
         } finally {
             keyPair.wipe()
         }
@@ -4834,7 +4927,7 @@ class DecentralViewModel(
             centralizedLatencyMs = 10L,
             centralizedIp = "Direct High-Speed Stack",
             verificationStatus = VerificationStatus.UNVERIFIED,
-            cryptographicHash = com.example.network.CryptoUtils.sha256(target),
+            cryptographicHash = "",
             routedVia = "Direct High-Speed Web Stack: $httpHost"
         )
 
@@ -4863,8 +4956,12 @@ class DecentralViewModel(
                                         "Direct High-Speed Web Stack: $httpHost"
                                     },
                                     latencyMs = 10L,
-                                    isTamperProof = true,
-                                    verificationSummary = "Status: VERIFIED_TAMPER_PROOF | Hash: ${com.example.network.CryptoUtils.sha256(target).take(12)}..."
+                                    isTamperProof = false,
+                                    verificationSummary = if (nodeManager.isBrowserExitRoutingActive()) {
+                                        "Encrypted Exit Peer route (page body not hashed)"
+                                    } else {
+                                        "Standard HTTPS/HTTP WebView load (no content hash verification)"
+                                    }
                                 )
                             )
                         }
@@ -4955,18 +5052,23 @@ class DecentralViewModel(
 
     fun verifyResourceIntegrity(notifyUser: Boolean = true) {
         val current = _currentResource.value ?: return
-        val contentToHash = if (current.content.isNotEmpty()) current.content else current.url
-        val calculatedHash = com.example.network.CryptoUtils.sha256(contentToHash)
+        if (current.content.isBlank() || current.cryptographicHash.isBlank()) {
+            if (notifyUser) {
+                _statusMessage.value = "Standard web page loads have no local payload hash to verify."
+            }
+            return
+        }
+        val calculatedHash = com.example.network.CryptoUtils.sha256(current.content)
         val isMatch = calculatedHash.equals(current.cryptographicHash, ignoreCase = true)
 
         if (isMatch) {
             if (notifyUser) {
-                _statusMessage.value = "Cryptographic Verification Passed: SHA-256 matches Merkle root ($calculatedHash)."
+                _statusMessage.value = "Cryptographic Verification Passed: SHA-256 matches content digest ($calculatedHash)."
             }
             nodeManager.incrementCrossVerifications()
         } else {
             if (notifyUser) {
-                _statusMessage.value = "Warning: Hash mismatch detected between payload and Merkle root."
+                _statusMessage.value = "Warning: Hash mismatch detected between payload and content digest."
             }
         }
     }

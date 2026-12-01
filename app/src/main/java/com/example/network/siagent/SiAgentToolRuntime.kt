@@ -33,13 +33,13 @@ object SiAgentToolRuntime {
         else -> null
     }
 
-    private val privateToolNames = setOf(
+    internal val privateToolNames = setOf(
         "get_wallet_status", "get_wallet_transactions", "get_receive_address",
         "get_kcc20_tokens", "get_krc20_tokens", "get_krc20_transactions",
         "get_kcc20_transactions", "get_browser_state", "get_dapp_state",
         "prepare_kaspa_payment"
     )
-    private val webToolNames = setOf(
+    internal val webToolNames = setOf(
         "search_public_web", "crawl_public_website", "browser_navigate", "browser_open_tab"
     )
 

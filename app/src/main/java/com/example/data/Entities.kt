@@ -42,7 +42,10 @@ data class PeerEntity(
     val isOnline: Boolean,
     val blocksShared: Int,
     val region: String,
-    val isBootstrap: Boolean
+    val isBootstrap: Boolean,
+    val isIdentityVerified: Boolean = false,
+    val identityFingerprint: String = "",
+    val identityPubKeyHex: String = ""
 )
 
 @Entity(tableName = "decentralized_accounts")

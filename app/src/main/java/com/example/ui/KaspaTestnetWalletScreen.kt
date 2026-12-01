@@ -301,6 +301,7 @@ fun KaspaTestnetWalletScreen(
     var showNetworkSwitchScreen by remember { mutableStateOf(false) }
     var showResultOverlay by remember { mutableStateOf(false) }
     var lastResultIsSuccess by remember { mutableStateOf(true) }
+    var lastResultIsTimeout by remember { mutableStateOf(false) }
     var lastResultTxId by remember { mutableStateOf("") }
     var lastResultError by remember { mutableStateOf("") }
     var selectedTransactionForDetails by remember { mutableStateOf<KaspaTransactionItem?>(null) }
@@ -335,6 +336,7 @@ fun KaspaTestnetWalletScreen(
         if (!walletState.isSending) {
             if (walletState.lastBroadcastTxId != null) {
                 lastResultIsSuccess = true
+                lastResultIsTimeout = false
                 lastResultTxId = walletState.lastBroadcastTxId ?: ""
                 showResultOverlay = true
                 // Close send screen and reset inputs on successful broadcast
@@ -344,16 +346,23 @@ fun KaspaTestnetWalletScreen(
                 viewModel.refreshTestnetWallet()
             } else if (walletState.statusNotice?.startsWith("Error:") == true) {
                 lastResultIsSuccess = false
+                lastResultIsTimeout = false
                 lastResultError = walletState.statusNotice?.removePrefix("Error:")?.trim() ?: "Unknown error"
                 showResultOverlay = true
             }
         }
     }
 
-    LaunchedEffect(kcc20TransferState.isSending, kcc20TransferState.txId, kcc20TransferState.error) {
+    LaunchedEffect(
+        kcc20TransferState.isSending,
+        kcc20TransferState.txId,
+        kcc20TransferState.error,
+        kcc20TransferState.isBroadcastTimeout
+    ) {
         if (!kcc20TransferState.isSending) {
             if (kcc20TransferState.txId != null) {
                 lastResultIsSuccess = true
+                lastResultIsTimeout = false
                 lastResultTxId = kcc20TransferState.txId ?: ""
                 showResultOverlay = true
                 showConfirmKcc20SendDialog = false
@@ -362,10 +371,15 @@ fun KaspaTestnetWalletScreen(
                 kcc20AmountInput = ""
             } else if (kcc20TransferState.error != null) {
                 showConfirmKcc20SendDialog = false
-                // Only show the full-screen result overlay if the modal isn't already open showing the inline error
+                // Only show the full-screen result overlay if the modal isn't already open showing the inline banner
                 if (selectedSendKcc20Token == null) {
                     lastResultIsSuccess = false
-                    lastResultError = kcc20TransferState.error ?: "KCC-20 transfer failed"
+                    lastResultIsTimeout = kcc20TransferState.isBroadcastTimeout
+                    lastResultError = kcc20TransferState.error ?: if (kcc20TransferState.isBroadcastTimeout) {
+                        DecentralViewModel.KCC20_BROADCAST_TIMEOUT_MESSAGE
+                    } else {
+                        "KCC-20 transfer failed"
+                    }
                     showResultOverlay = true
                 }
             }
@@ -1286,6 +1300,7 @@ fun KaspaTestnetWalletScreen(
         if (showResultOverlay) {
             TransactionResultOverlay(
                 isSuccess = lastResultIsSuccess,
+                isTimeout = lastResultIsTimeout,
                 txId = lastResultTxId,
                 errorMessage = lastResultError,
                 transaction = walletState.recentTransactions.firstOrNull { it.txId == lastResultTxId },
@@ -3973,6 +3988,7 @@ private fun TransactionResultOverlay(
     errorMessage: String,
     transaction: KaspaTransactionItem?,
     selectedNetwork: String = "",
+    isTimeout: Boolean = false,
     onViewOnExplorer: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -3982,6 +3998,11 @@ private fun TransactionResultOverlay(
         isIgra -> "iKAS"
         selectedNetwork.contains("Testnet", ignoreCase = true) && !isKasplex -> "tKAS"
         else -> "KAS"
+    }
+    val statusAccent = when {
+        isSuccess -> KaspaTea
+        isTimeout -> AmberCentral
+        else -> RedTamper
     }
 
     Box(
@@ -4000,7 +4021,7 @@ private fun TransactionResultOverlay(
                     .fillMaxWidth(0.92f)
                     .heightIn(max = maxHeight * 0.94f)
                     .background(SurfaceCard, RoundedCornerShape(24.dp))
-                    .border(1.dp, if (isSuccess) KaspaTea.copy(alpha = 0.5f) else RedTamper.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
+                    .border(1.dp, statusAccent.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -4014,13 +4035,17 @@ private fun TransactionResultOverlay(
                 modifier = Modifier
                     .size(64.dp)
                     .clip(CircleShape)
-                    .background(if (isSuccess) KaspaTea.copy(alpha = 0.15f) else RedTamper.copy(alpha = 0.15f)),
+                    .background(statusAccent.copy(alpha = 0.15f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (isSuccess) Icons.Default.Check else Icons.Default.ErrorOutline,
+                    imageVector = when {
+                        isSuccess -> Icons.Default.Check
+                        isTimeout -> Icons.Default.History
+                        else -> Icons.Default.ErrorOutline
+                    },
                     contentDescription = null,
-                    tint = if (isSuccess) KaspaTea else RedTamper,
+                    tint = statusAccent,
                     modifier = Modifier.size(32.dp)
                 )
             }
@@ -4028,7 +4053,11 @@ private fun TransactionResultOverlay(
             Spacer(modifier = Modifier.height(16.dp))
 
             Text(
-                text = if (isSuccess) "Broadcast Successful" else "Broadcast Failed",
+                text = when {
+                    isSuccess -> "Broadcast Successful"
+                    isTimeout -> "Broadcast Status Uncertain"
+                    else -> "Broadcast Failed"
+                },
                 fontSize = 20.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = TextPrimary

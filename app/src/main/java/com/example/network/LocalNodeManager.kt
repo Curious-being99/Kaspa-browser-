@@ -89,6 +89,12 @@ class LocalNodeManager(
         null
     }
 
+    private val nodeIdentityKeyPair: MeshTunnelProtocol.NodeIdentityKeyPair? = try {
+        MeshTunnelProtocol.getOrCreateNodeIdentityKeyPair(context)
+    } catch (_: Exception) {
+        null
+    }
+
     private val okHttpClient = CronetClientFactory.buildClient(
         OkHttpClient.Builder()
             .protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
@@ -169,7 +175,9 @@ class LocalNodeManager(
             activeExitRelayTunnels = 0,
             daemonStatusText = if (initialDaemonPref) "Initializing..." else "Stopped",
             serviceIsolatedActive = false,
-            nodeX25519PubKeyHex = nodeKeyPair?.publicKeyHex ?: ""
+            nodeX25519PubKeyHex = nodeKeyPair?.publicKeyHex ?: "",
+            nodeIdentityFingerprint = nodeIdentityKeyPair?.fingerprint ?: "",
+            nodeIdentityPubKeyHex = nodeIdentityKeyPair?.publicKeyHex ?: ""
         )
     )
     val metrics: StateFlow<NetworkMetrics> = _metrics.asStateFlow()
@@ -417,7 +425,12 @@ class LocalNodeManager(
                 _metrics.value = _metrics.value.copy(
                     activeInterface = netState.interfaceName,
                     localIp = netState.localIpV4Address,
-                    natType = netState.natType
+                    natType = netState.natType,
+                    publicIp = netState.publicIpV4,
+                    publicPort = netState.publicPort,
+                    globalIpv6 = netState.globalIpV6,
+                    upnpStatus = netState.upnpStatus,
+                    wanReachable = netState.wanReachable
                 )
                 recalculateSwarmMetrics()
             }
@@ -468,7 +481,8 @@ class LocalNodeManager(
                     localPubKeyHex = keyPair.publicKeyHex,
                     pinnedBlocks = latestPinnedCount,
                     allowExitRelay = isExitRelayPermittedRightNow(),
-                    onBytesMoved = ::recordP2pBytes
+                    onBytesMoved = ::recordP2pBytes,
+                    localIdentityKeyPair = nodeIdentityKeyPair
                 )
             } else null
 
@@ -480,6 +494,7 @@ class LocalNodeManager(
                         append(" · Local Subnet (NSD)")
                     }
                 }
+                val idVerified = caps.identityVerified && caps.identityFingerprint.isNotBlank()
                 database.peerDao().insertPeers(
                     listOf(
                         peer.copy(
@@ -487,7 +502,10 @@ class LocalNodeManager(
                             latencyMs = rtt,
                             isOnline = true,
                             blocksShared = caps.pinnedBlocks.coerceAtLeast(peer.blocksShared),
-                            region = updatedRegion
+                            region = updatedRegion,
+                            isIdentityVerified = idVerified,
+                            identityFingerprint = if (idVerified) caps.identityFingerprint else "",
+                            identityPubKeyHex = if (idVerified) caps.identityPubKeyHex else ""
                         )
                     )
                 )
@@ -506,7 +524,17 @@ class LocalNodeManager(
                     isOnline = false
                     latency = 0L
                 }
-                database.peerDao().updatePeerLatency(peer.peerId, latency, isOnline)
+                database.peerDao().insertPeers(
+                    listOf(
+                        peer.copy(
+                            latencyMs = latency,
+                            isOnline = isOnline,
+                            isIdentityVerified = false,
+                            identityFingerprint = "",
+                            identityPubKeyHex = ""
+                        )
+                    )
+                )
             }
         }
     }
@@ -576,6 +604,7 @@ class LocalNodeManager(
                 recalculateSwarmMetrics()
 
                 discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
+                discoveryManager.scheduleWanProbe(listeningPort)
 
                 while (daemonServerSocket != null && !server.isClosed) {
                     try {
@@ -649,7 +678,37 @@ class LocalNodeManager(
                     exitTunnelSemaphore = exitTunnelSemaphore,
                     activeTunnelsCounter = activeExitTunnelsCounter,
                     onBytesMoved = ::recordP2pBytes,
-                    onTunnelStateChanged = { recalculateSwarmMetrics() }
+                    onTunnelStateChanged = { recalculateSwarmMetrics() },
+                    localIdentityKeyPair = nodeIdentityKeyPair,
+                    onPeerHandshake = { clientCaps ->
+                        val remoteHostAddr = client.inetAddress?.hostAddress
+                        if (clientCaps.peerId.isNotBlank() && clientCaps.peerId != localNodeId && !remoteHostAddr.isNullOrBlank()) {
+                            nodeScope.launch(Dispatchers.IO) {
+                                try {
+                                    val port = if (clientCaps.listeningPort in 1..65535) clientCaps.listeningPort else client.port
+                                    val formattedAddr = if (remoteHostAddr.contains(":")) "/ip6/$remoteHostAddr/tcp/$port" else "/ip4/$remoteHostAddr/tcp/$port"
+                                    val idVerified = clientCaps.identityVerified && clientCaps.identityFingerprint.isNotBlank()
+                                    database.peerDao().insertPeers(
+                                        listOf(
+                                            PeerEntity(
+                                                peerId = clientCaps.peerId,
+                                                name = clientCaps.nodeName.ifBlank { "Kazium Peer ($remoteHostAddr)" },
+                                                multiaddress = formattedAddr,
+                                                latencyMs = 1L,
+                                                isOnline = true,
+                                                blocksShared = clientCaps.pinnedBlocks.coerceAtLeast(0),
+                                                region = if (clientCaps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2",
+                                                isBootstrap = false,
+                                                isIdentityVerified = idVerified,
+                                                identityFingerprint = if (idVerified) clientCaps.identityFingerprint else "",
+                                                identityPubKeyHex = if (idVerified) clientCaps.identityPubKeyHex else ""
+                                            )
+                                        )
+                                    )
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
                 )
                 return@withContext
             }
@@ -676,15 +735,19 @@ class LocalNodeManager(
                         val incomingBlocks = reqJson.optInt("blocks", 0).coerceAtLeast(0)
                         val incomingExit = reqJson.optBoolean("supportsExitRelay", false)
 
+                        val formattedAddr = if (remoteHost.contains(":")) "/ip6/$remoteHost/tcp/$incomingPort" else "/ip4/$remoteHost/tcp/$incomingPort"
                         val peerEntity = PeerEntity(
                             peerId = incomingPeerId,
                             name = incomingNodeName,
-                            multiaddress = "/ip4/$remoteHost/tcp/$incomingPort",
+                            multiaddress = formattedAddr,
                             latencyMs = 1L,
                             isOnline = true,
                             blocksShared = incomingBlocks,
                             region = if (incomingExit) "Exit Relay · Local Subnet (NSD)" else "Local Subnet (NSD / mDNS)",
-                            isBootstrap = false
+                            isBootstrap = false,
+                            isIdentityVerified = false,
+                            identityFingerprint = "",
+                            identityPubKeyHex = ""
                         )
                         database.peerDao().insertPeers(listOf(peerEntity))
                     }

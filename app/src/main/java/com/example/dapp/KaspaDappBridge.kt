@@ -1046,10 +1046,16 @@ object KaspaDappBridge {
                                                 )
                                             }
                                         } catch (err: Throwable) {
+                                            val timedOut = com.example.network.KaspaWalletService.isTimeoutThrowable(err)
                                             prepared.transaction to com.example.network.KaspaWalletService.DappBroadcastReceipt(
                                                 accepted = false,
                                                 transactionId = "",
-                                                error = err.message ?: "Broadcast failed"
+                                                error = if (timedOut) {
+                                                    com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
+                                                } else {
+                                                    err.message ?: "Broadcast failed"
+                                                },
+                                                isTimeout = timedOut
                                             )
                                         }
 
@@ -1100,10 +1106,16 @@ object KaspaDappBridge {
                                                         .put("signedTxJson", signedJson)
                                                 )
                                             } else {
+                                                val isTimedOut = receipt.isTimeout ||
+                                                    com.example.network.KaspaWalletService.isTimeoutMessage(receipt.error)
                                                 respond(
                                                     errorCode = -32000,
-                                                    errorMessage = receipt.error.takeIf { it.isNotBlank() }
-                                                        ?: "Kaspa node did not accept the transaction; it was not recorded as a successful token transfer"
+                                                    errorMessage = if (isKccMethod && isTimedOut) {
+                                                        com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
+                                                    } else {
+                                                        receipt.error.takeIf { it.isNotBlank() }
+                                                            ?: "Kaspa node did not accept the transaction; it was not recorded as a successful token transfer"
+                                                    }
                                                 )
                                             }
                                         }

@@ -76,7 +76,14 @@ data class NetworkMetrics(
     val activeExitRelayTunnels: Int = 0,
     val daemonStatusText: String = "Stopped",
     val serviceIsolatedActive: Boolean = false,
-    val nodeX25519PubKeyHex: String = ""
+    val nodeX25519PubKeyHex: String = "",
+    val nodeIdentityFingerprint: String = "",
+    val nodeIdentityPubKeyHex: String = "",
+    val publicIp: String = "",
+    val publicPort: Int = 0,
+    val globalIpv6: String = "",
+    val upnpStatus: String = "Not checked",
+    val wanReachable: Boolean = false
 )
 
 data class KaspaProof(

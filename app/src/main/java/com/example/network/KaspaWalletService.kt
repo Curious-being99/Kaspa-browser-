@@ -41,6 +41,35 @@ class KaspaWalletService(
         // Official KNS (Kaspa Name Service) Registry Covenant ID for Mainnet
         // Any valid .k name must have this ID in its lineage for consensus uniqueness.
         private const val KNS_MAINNET_REGISTRY_ID = "ee2128c03dfac7f6d74734bb3c879bd999434c47a55945b8a6daae2a1e4a21de"
+
+        const val KCC20_BROADCAST_TIMEOUT_MESSAGE =
+            "The transaction may have been sent. Check your history before trying again."
+
+        fun isTimeoutMessage(message: String?): Boolean {
+            if (message.isNullOrBlank()) return false
+            val lower = message.lowercase()
+            return lower.contains("timed out") ||
+                lower.contains("timeout") ||
+                lower.contains("may have been sent") ||
+                lower.contains("deadline exceeded")
+        }
+
+        fun isTimeoutThrowable(throwable: Throwable?): Boolean {
+            var cur = throwable
+            var depth = 0
+            while (cur != null && depth < 12) {
+                if (cur is java.net.SocketTimeoutException ||
+                    cur is java.io.InterruptedIOException ||
+                    cur is kotlinx.coroutines.TimeoutCancellationException ||
+                    isTimeoutMessage(cur.message)
+                ) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
     }
 
     fun formatAddressForNetwork(address: String, networkName: String): String {
@@ -748,7 +777,8 @@ class KaspaWalletService(
     data class DappBroadcastReceipt(
         val accepted: Boolean,
         val transactionId: String,
-        val error: String
+        val error: String,
+        val isTimeout: Boolean = false
     )
 
     suspend fun submitDappTransaction(
@@ -790,7 +820,12 @@ class KaspaWalletService(
         }
         val txId = KaspaTransactionEngine.calcTransactionId(tx)
         val result = broadcastTransactionWithFailover(tx, txId, normalizedAddress, networkName)
-        return DappBroadcastReceipt(result.isConfirmed, result.txId, result.errorMessage)
+        return DappBroadcastReceipt(
+            accepted = result.isConfirmed,
+            transactionId = result.txId,
+            error = result.errorMessage,
+            isTimeout = result.isTimeout
+        )
     }
 
     /**
@@ -817,7 +852,7 @@ class KaspaWalletService(
         )
         val inputIdxRegex = Regex("""input\s*#?(\d+)""", RegexOption.IGNORE_CASE)
         var attempts = 0
-        while (!receipt.accepted && attempts < maxWalkRetries) {
+        while (!receipt.accepted && !receipt.isTimeout && attempts < maxWalkRetries) {
             val match = exceedingRegex.find(receipt.error) ?: break
             attempts++
             val usedUnits = match.groupValues[1].toLongOrNull() ?: break
@@ -853,7 +888,8 @@ class KaspaWalletService(
     private data class BroadcastResult(
         val isConfirmed: Boolean,
         val txId: String,
-        val errorMessage: String
+        val errorMessage: String,
+        val isTimeout: Boolean = false
     )
 
     /**
@@ -873,6 +909,7 @@ class KaspaWalletService(
         var broadcastConfirmed = false
         var confirmedTxId = computedTxId
         var lastBroadcastError = "Unable to connect to Kaspa BlockDAG network nodes."
+        var sawTimeout = false
 
         val candidateEndpoints = getCandidateEndpoints(address, networkName)
 
@@ -929,15 +966,21 @@ class KaspaWalletService(
                             } catch (_: Exception) {
                                 respBody
                             }
+                            if (resp.code == 408 || resp.code == 504 || isTimeoutMessage(parsedError)) {
+                                sawTimeout = true
+                            }
                             lastBroadcastError = "Kaspa node returned (${resp.code}): ${parsedError.take(200)}"
                             // If it's a 400 or 422 consensus rejection, do not retry
                             if (resp.code == 400 || resp.code == 422) {
-                                return BroadcastResult(false, confirmedTxId, lastBroadcastError)
+                                return BroadcastResult(false, confirmedTxId, lastBroadcastError, isTimeout = sawTimeout)
                             }
                         }
                     }
                     if (broadcastConfirmed) break@endpointLoop
                 } catch (e: Exception) {
+                    if (isTimeoutThrowable(e)) {
+                        sawTimeout = true
+                    }
                     lastBroadcastError = "Connection error (${broadcastEndpoint}): ${e.localizedMessage ?: e.message}"
                     if (attempt < maxAttempts - 1) {
                         delay(350L * (attempt + 1))
@@ -946,7 +989,12 @@ class KaspaWalletService(
             }
         }
 
-        return BroadcastResult(broadcastConfirmed, confirmedTxId, lastBroadcastError)
+        return BroadcastResult(
+            isConfirmed = broadcastConfirmed,
+            txId = confirmedTxId,
+            errorMessage = lastBroadcastError,
+            isTimeout = !broadcastConfirmed && sawTimeout
+        )
     }
 
     class PreparedFullBalanceTransfer internal constructor(

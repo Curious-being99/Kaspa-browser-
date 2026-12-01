@@ -39,7 +39,12 @@ data class RealNetworkState(
     val interfaceName: String = "Detecting...",
     val localIpV4Address: String = "",
     val natType: String = "Checking...",
-    val discoveredLocalServices: Int = 0
+    val discoveredLocalServices: Int = 0,
+    val publicIpV4: String = "",
+    val publicPort: Int = 0,
+    val globalIpV6: String = "",
+    val upnpStatus: String = "Not checked",
+    val wanReachable: Boolean = false
 )
 
 data class NsdDiscoveryState(
@@ -163,6 +168,8 @@ class NetworkDiscoveryManager(
         }
     }
 
+    private var wanProbeJob: Job? = null
+
     private fun evaluateNetwork(network: Network?) {
         scope.launch(Dispatchers.IO) {
             val net = network ?: connectivityManager?.activeNetwork
@@ -174,12 +181,15 @@ class NetworkDiscoveryManager(
 
             val realIp = getRealLocalIpAddress()
             val iface = getRealActiveInterfaceName()
+            val ipv6List = StunNatDiscovery.getGlobalIpv6Addresses()
+            val globalIpv6 = ipv6List.firstOrNull().orEmpty()
 
             val natType = when {
                 !isConnected -> "Offline / Disconnected"
-                isWifi -> "Full Cone (Wi-Fi Local Subnet)"
-                isCellular -> "Carrier-Grade NAT (CGNAT)"
-                else -> "Direct Link (${iface})"
+                isWifi -> "Behind Wi-Fi Router (probing STUN/UPnP...)"
+                isCellular && globalIpv6.isNotBlank() -> "Cellular CGNAT IPv4 · Global IPv6 Ready"
+                isCellular -> "Carrier-Grade NAT (probing STUN...)"
+                else -> "Direct Link ($iface)"
             }
 
             _networkState.value = _networkState.value.copy(
@@ -188,8 +198,13 @@ class NetworkDiscoveryManager(
                 isCellular = isCellular,
                 interfaceName = iface,
                 localIpV4Address = realIp,
-                natType = natType
+                globalIpV6 = globalIpv6,
+                natType = natType,
+                wanReachable = globalIpv6.isNotBlank()
             )
+            if (isConnected) {
+                scheduleWanProbe(currentListeningPort)
+            }
         }
     }
 
@@ -203,10 +218,12 @@ class NetworkDiscoveryManager(
 
         val realIp = getRealLocalIpAddress()
         val iface = getRealActiveInterfaceName()
+        val globalIpv6 = StunNatDiscovery.getGlobalIpv6Addresses().firstOrNull().orEmpty()
 
         val natType = when {
             !isConnected -> "Offline / Loopback"
-            isWifi -> "Full Cone (Wi-Fi Subnet)"
+            isWifi -> "Wi-Fi Local Subnet (probing STUN/UPnP...)"
+            isCellular && globalIpv6.isNotBlank() -> "Cellular CGNAT IPv4 · Global IPv6 Ready"
             isCellular -> "Carrier-Grade NAT (CGNAT)"
             else -> "Ethernet / Direct Mesh ($iface)"
         }
@@ -217,7 +234,79 @@ class NetworkDiscoveryManager(
             isCellular = isCellular,
             interfaceName = iface,
             localIpV4Address = realIp,
-            natType = natType
+            globalIpV6 = globalIpv6,
+            natType = natType,
+            wanReachable = globalIpv6.isNotBlank()
+        )
+    }
+
+    fun scheduleWanProbe(listeningPort: Int) {
+        currentListeningPort = listeningPort
+        wanProbeJob?.cancel()
+        wanProbeJob = scope.launch(Dispatchers.IO) {
+            probeWanReachability(listeningPort)
+        }
+    }
+
+    suspend fun probeWanReachability(listeningPort: Int) = withContext(Dispatchers.IO) {
+        currentListeningPort = listeningPort
+        val cur = _networkState.value
+        val localIp = getRealLocalIpAddress().ifBlank { cur.localIpV4Address }
+        val globalIpv6 = StunNatDiscovery.getGlobalIpv6Addresses().firstOrNull().orEmpty()
+        if (!cur.isConnected && localIp.isBlank() && globalIpv6.isBlank()) {
+            return@withContext
+        }
+
+        val stunResult = StunNatDiscovery.discoverPublicEndpoint()
+        val upnpResult = if (cur.isWifi && localIp.isNotBlank() && listeningPort > 0) {
+            UpnpPortMapper.tryForwardTcpPort(localIp, listeningPort)
+        } else {
+            null
+        }
+
+        val pubIp = upnpResult?.externalIp?.takeIf { it.isNotBlank() }
+            ?: stunResult?.publicIp.orEmpty()
+        val pubPort = if (upnpResult?.success == true && upnpResult.mappedPort > 0) {
+            upnpResult.mappedPort
+        } else {
+            stunResult?.publicPort ?: 0
+        }
+        val upnpLabel = when {
+            upnpResult != null -> upnpResult.statusMessage
+            cur.isCellular -> "N/A (Cellular CGNAT)"
+            else -> "Not available"
+        }
+        val isDirectlyPublicV4 = pubIp.isNotBlank() && pubIp == localIp
+        val wanReachable = (upnpResult?.success == true) || isDirectlyPublicV4 || globalIpv6.isNotBlank()
+
+        val honestNat = when {
+            upnpResult?.success == true && pubIp.isNotBlank() ->
+                "UPnP Mapped WAN ($pubIp:$pubPort)"
+            upnpResult?.success == true ->
+                "UPnP Mapped TCP :$pubPort"
+            isDirectlyPublicV4 ->
+                "Public IPv4 ($pubIp)"
+            cur.isCellular && globalIpv6.isNotBlank() && pubIp.isNotBlank() ->
+                "Cellular CGNAT (STUN $pubIp:$pubPort) · IPv6 Ready"
+            cur.isCellular && globalIpv6.isNotBlank() ->
+                "Cellular CGNAT IPv4 · Global IPv6 Ready"
+            cur.isCellular && pubIp.isNotBlank() ->
+                "Cellular CGNAT (STUN $pubIp:$pubPort · Inbound blocked)"
+            cur.isWifi && pubIp.isNotBlank() ->
+                "Behind NAT (Public $pubIp:$pubPort · $upnpLabel)"
+            globalIpv6.isNotBlank() ->
+                "Global IPv6 Direct"
+            else -> cur.natType
+        }
+
+        _networkState.value = _networkState.value.copy(
+            localIpV4Address = localIp,
+            publicIpV4 = pubIp,
+            publicPort = pubPort,
+            globalIpV6 = globalIpv6,
+            upnpStatus = upnpLabel,
+            wanReachable = wanReachable,
+            natType = honestNat
         )
     }
 
@@ -492,6 +581,9 @@ class NetworkDiscoveryManager(
             val localKeyPair = try {
                 MeshTunnelProtocol.getOrCreateNodeKeyPair(context)
             } catch (_: Exception) { null }
+            val localIdentityKeyPair = try {
+                MeshTunnelProtocol.getOrCreateNodeIdentityKeyPair(context)
+            } catch (_: Exception) { null }
             val pinnedCount = try {
                 database.contentDao().getContentCountSync()
             } catch (_: Exception) { 0 }
@@ -506,7 +598,8 @@ class NetworkDiscoveryManager(
                     localPubKeyHex = localKeyPair.publicKeyHex,
                     pinnedBlocks = pinnedCount,
                     allowExitRelay = false,
-                    onBytesMoved = onBytesMoved
+                    onBytesMoved = onBytesMoved,
+                    localIdentityKeyPair = localIdentityKeyPair
                 )
             } else null
 
@@ -515,6 +608,9 @@ class NetworkDiscoveryManager(
             val latency: Long
             val blocksShared: Int
             val regionLabel: String
+            val verifiedIdentity: Boolean
+            val verifiedFingerprint: String
+            val verifiedPubKeyHex: String
 
             if (encryptedResult != null) {
                 val (rtt, caps) = encryptedResult
@@ -522,6 +618,9 @@ class NetworkDiscoveryManager(
                 remotePeerId = caps.peerId.ifBlank { peerIdHint ?: "12D3KooWP2P${host.replace(".", "")}" }
                 remoteNodeName = caps.nodeName.ifBlank { nodeNameHint ?: "Kazium Peer ($host:$port)" }
                 blocksShared = caps.pinnedBlocks.coerceAtLeast(0)
+                verifiedIdentity = caps.identityVerified && caps.identityFingerprint.isNotBlank()
+                verifiedFingerprint = if (verifiedIdentity) caps.identityFingerprint else ""
+                verifiedPubKeyHex = if (verifiedIdentity) caps.identityPubKeyHex else ""
                 regionLabel = buildString {
                     append(if (caps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2")
                     if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
@@ -574,19 +673,26 @@ class NetworkDiscoveryManager(
                 remotePeerId = parsedPeerId
                 remoteNodeName = parsedNodeName
                 blocksShared = parsedBlocks
+                verifiedIdentity = false
+                verifiedFingerprint = ""
+                verifiedPubKeyHex = ""
                 regionLabel = if (exitSupported) "Exit Relay · Local Subnet (NSD / mDNS)" else "Local Subnet (NSD / mDNS)"
             }
 
             if (remotePeerId != currentLocalPeerId && !(host == _networkState.value.localIpV4Address && port == currentListeningPort)) {
+                val formattedMultiaddr = if (host.contains(":")) "/ip6/$host/tcp/$port" else "/ip4/$host/tcp/$port"
                 val peerEntity = PeerEntity(
                     peerId = remotePeerId,
                     name = remoteNodeName,
-                    multiaddress = "/ip4/$host/tcp/$port",
+                    multiaddress = formattedMultiaddr,
                     latencyMs = latency,
                     isOnline = true,
                     blocksShared = blocksShared,
                     region = regionLabel,
-                    isBootstrap = false
+                    isBootstrap = false,
+                    isIdentityVerified = verifiedIdentity,
+                    identityFingerprint = verifiedFingerprint,
+                    identityPubKeyHex = verifiedPubKeyHex
                 )
                 database.peerDao().insertPeers(listOf(peerEntity))
                 discoveredHandshakeKeys.add("$host:$port")

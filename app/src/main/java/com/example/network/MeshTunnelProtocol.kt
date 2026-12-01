@@ -13,6 +13,7 @@ import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.math.BigInteger
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -57,13 +58,23 @@ object MeshTunnelProtocol {
     private const val MAX_FRAME_BYTES = 256 * 1024
     private const val HANDSHAKE_TIMEOUT_MS = 6000
     private const val TUNNEL_IDLE_TIMEOUT_MS = 180000
+    val ALLOWED_EXIT_PORTS = setOf(80, 443)
 
     private val secureRandom = SecureRandom()
+
+    fun isAllowedExitPort(port: Int): Boolean = port in ALLOWED_EXIT_PORTS
 
     data class NodeKeyPair(
         val privateKey: ByteArray,
         val publicKey: ByteArray,
         val publicKeyHex: String
+    )
+
+    data class NodeIdentityKeyPair(
+        val privateKey: BigInteger,
+        val publicKey32: ByteArray,
+        val publicKeyHex: String,
+        val fingerprint: String
     )
 
     data class PeerCapabilities(
@@ -73,8 +84,107 @@ object MeshTunnelProtocol {
         val x25519PublicKeyHex: String,
         val pinnedBlocks: Int,
         val supportsExitRelay: Boolean,
-        val protocols: List<String>
+        val protocols: List<String>,
+        val identityVerified: Boolean = false,
+        val identityFingerprint: String = "",
+        val identityPubKeyHex: String = ""
     )
+
+    fun computeIdentityFingerprint(pubKeyHex: String): String {
+        val clean = pubKeyHex.trim().lowercase()
+        if (clean.length != 64) return ""
+        val bytes = CryptoUtils.hexToBytes(clean)
+        if (bytes.size != 32) return ""
+        val sha = CryptoUtils.sha256Bytes(bytes).uppercase()
+        return "SHA256:" + sha.take(16).chunked(4).joinToString(":")
+    }
+
+    fun createIdentityKeyPairFromSecret(secretBytes: ByteArray): NodeIdentityKeyPair {
+        var d = BigInteger(1, secretBytes).mod(CryptoUtils.SECP256K1_N)
+        if (d == BigInteger.ZERO) d = BigInteger.ONE
+        var p = CryptoUtils.pointMultiply(d, CryptoUtils.ECPoint.G)
+        if (p.y.testBit(0)) {
+            d = CryptoUtils.SECP256K1_N.subtract(d)
+            p = CryptoUtils.ECPoint(p.x, CryptoUtils.SECP256K1_P.subtract(p.y))
+        }
+        val pub32 = CryptoUtils.to32ByteArray(p.x)
+        val pubHex = CryptoUtils.bytesToHex(pub32)
+        return NodeIdentityKeyPair(
+            privateKey = d,
+            publicKey32 = pub32,
+            publicKeyHex = pubHex,
+            fingerprint = computeIdentityFingerprint(pubHex)
+        )
+    }
+
+    fun getOrCreateNodeIdentityKeyPair(context: Context): NodeIdentityKeyPair {
+        val prefs = context.getSharedPreferences("kaspa_node_prefs", Context.MODE_PRIVATE)
+        val existingHex = prefs.getString("node_identity_secp_priv_hex", null)?.trim()
+        val privBytes = if (!existingHex.isNullOrBlank() && existingHex.length == 64) {
+            CryptoUtils.hexToBytes(existingHex)
+        } else {
+            ByteArray(32).also { secureRandom.nextBytes(it) }
+        }
+        val keyPair = createIdentityKeyPairFromSecret(privBytes)
+        if (existingHex.isNullOrBlank() || existingHex.length != 64) {
+            val normalizedHex = CryptoUtils.bytesToHex(CryptoUtils.to32ByteArray(keyPair.privateKey))
+            prefs.edit().putString("node_identity_secp_priv_hex", normalizedHex).apply()
+        }
+        return keyPair
+    }
+
+    fun computeHandshakeDigest(
+        roleTag: String,
+        sessionTranscriptHashHex: String,
+        peerId: String,
+        listeningPort: Int,
+        x25519PubKeyHex: String
+    ): ByteArray {
+        val payload = "$roleTag|$sessionTranscriptHashHex|$peerId|$listeningPort|$x25519PubKeyHex"
+        return CryptoUtils.taggedHash("KaziumMesh/HandshakeV1", payload.toByteArray(Charsets.UTF_8))
+    }
+
+    fun signHandshakePayload(
+        identityKeyPair: NodeIdentityKeyPair,
+        roleTag: String,
+        sessionTranscriptHashHex: String,
+        peerId: String,
+        listeningPort: Int,
+        x25519PubKeyHex: String
+    ): String {
+        val digest = computeHandshakeDigest(
+            roleTag = roleTag,
+            sessionTranscriptHashHex = sessionTranscriptHashHex,
+            peerId = peerId,
+            listeningPort = listeningPort,
+            x25519PubKeyHex = x25519PubKeyHex
+        )
+        return CryptoUtils.signSchnorr(identityKeyPair.privateKey, digest)
+    }
+
+    fun verifyPeerHandshakeSignature(
+        roleTag: String,
+        sessionTranscriptHashHex: String,
+        peerId: String,
+        listeningPort: Int,
+        x25519PubKeyHex: String,
+        identityPubKeyHex: String,
+        signatureHex: String
+    ): Boolean {
+        val cleanPubHex = identityPubKeyHex.trim().lowercase()
+        val cleanSigHex = signatureHex.trim().lowercase()
+        if (cleanPubHex.length != 64 || cleanSigHex.length != 128) return false
+        val pubBytes = CryptoUtils.hexToBytes(cleanPubHex)
+        if (pubBytes.size != 32) return false
+        val digest = computeHandshakeDigest(
+            roleTag = roleTag,
+            sessionTranscriptHashHex = sessionTranscriptHashHex,
+            peerId = peerId,
+            listeningPort = listeningPort,
+            x25519PubKeyHex = x25519PubKeyHex
+        )
+        return CryptoUtils.verifySchnorrSignature(cleanSigHex, digest, pubBytes)
+    }
 
     fun getOrCreateNodeKeyPair(context: Context): NodeKeyPair {
         val prefs = context.getSharedPreferences("kaspa_node_prefs", Context.MODE_PRIVATE)
@@ -163,6 +273,7 @@ object MeshTunnelProtocol {
         private val rxKey: ByteArray,
         private val txDirPrefix: Int,
         private val rxDirPrefix: Int,
+        val sessionTranscriptHashHex: String,
         private val onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit
     ) : AutoCloseable {
 
@@ -270,6 +381,7 @@ object MeshTunnelProtocol {
                 val shared = KrpRelayDaemon.x25519DiffieHellman(ephPriv, peerEphPub)
                 ephPriv.fill(0)
                 val salt = ephPub + peerEphPub
+                val transcriptHashHex = CryptoUtils.sha256Bytes(salt)
                 val c2sKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-c2s".toByteArray(), 32)
                 val s2cKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-s2c".toByteArray(), 32)
                 shared.fill(0)
@@ -283,6 +395,7 @@ object MeshTunnelProtocol {
                     rxKey = s2cKey,
                     txDirPrefix = 0x43325300, // "C2S\0"
                     rxDirPrefix = 0x53324300, // "S2C\0"
+                    sessionTranscriptHashHex = transcriptHashHex,
                     onBytesMoved = onBytesMoved
                 )
             }
@@ -323,6 +436,7 @@ object MeshTunnelProtocol {
                 val shared = KrpRelayDaemon.x25519DiffieHellman(ephPriv, peerEphPub)
                 ephPriv.fill(0)
                 val salt = peerEphPub + ephPub
+                val transcriptHashHex = CryptoUtils.sha256Bytes(salt)
                 val c2sKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-c2s".toByteArray(), 32)
                 val s2cKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-s2c".toByteArray(), 32)
                 shared.fill(0)
@@ -336,6 +450,7 @@ object MeshTunnelProtocol {
                     rxKey = c2sKey,
                     txDirPrefix = 0x53324300, // "S2C\0"
                     rxDirPrefix = 0x43325300, // "C2S\0"
+                    sessionTranscriptHashHex = transcriptHashHex,
                     onBytesMoved = onBytesMoved
                 )
             }
@@ -424,7 +539,9 @@ object MeshTunnelProtocol {
         exitTunnelSemaphore: Semaphore,
         activeTunnelsCounter: AtomicInteger,
         onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit,
-        onTunnelStateChanged: () -> Unit
+        onTunnelStateChanged: () -> Unit,
+        localIdentityKeyPair: NodeIdentityKeyPair? = null,
+        onPeerHandshake: ((PeerCapabilities) -> Unit)? = null
     ) {
         var session: EncryptedSession? = null
         try {
@@ -439,11 +556,58 @@ object MeshTunnelProtocol {
 
             when (cmd) {
                 "P2P_HANDSHAKE" -> {
+                    val clientPeerId = request.optString("fromPeerId", "")
+                    val clientNodeName = request.optString("fromNodeName", "")
+                    val clientPort = request.optInt("listeningPort", 0)
+                    val clientX25519 = request.optString("x25519PubKey", "")
+                    val clientBlocks = request.optInt("blocks", 0)
+                    val clientExit = request.optBoolean("supportsExitRelay", false)
+                    val clientIdPub = request.optString("identityPubKey", "")
+                    val clientSig = request.optString("handshakeSignature", "")
+                    val clientVerified = if (clientPeerId.isNotBlank() && clientIdPub.isNotBlank() && clientSig.isNotBlank()) {
+                        verifyPeerHandshakeSignature(
+                            roleTag = "CLIENT",
+                            sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                            peerId = clientPeerId,
+                            listeningPort = clientPort,
+                            x25519PubKeyHex = clientX25519,
+                            identityPubKeyHex = clientIdPub,
+                            signatureHex = clientSig
+                        )
+                    } else false
+                    if (clientPeerId.isNotBlank() && onPeerHandshake != null) {
+                        val fp = if (clientVerified) computeIdentityFingerprint(clientIdPub) else ""
+                        onPeerHandshake.invoke(
+                            PeerCapabilities(
+                                peerId = clientPeerId,
+                                nodeName = clientNodeName,
+                                listeningPort = clientPort,
+                                x25519PublicKeyHex = clientX25519,
+                                pinnedBlocks = clientBlocks,
+                                supportsExitRelay = clientExit,
+                                protocols = listOf(PROTOCOL_VERSION),
+                                identityVerified = clientVerified && fp.isNotBlank(),
+                                identityFingerprint = fp,
+                                identityPubKeyHex = if (clientVerified && fp.isNotBlank()) clientIdPub.lowercase() else ""
+                            )
+                        )
+                    }
+
                     val caps = JSONArray().apply {
                         put("content/1.0")
                         put("peerset/1.0")
                         put("doh/1.0")
                         if (allowExitRelay()) put("exit-tunnel/1.0")
+                    }
+                    val serverSignature = localIdentityKeyPair?.let { kp ->
+                        signHandshakePayload(
+                            identityKeyPair = kp,
+                            roleTag = "SERVER",
+                            sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                            peerId = localPeerId,
+                            listeningPort = listeningPort,
+                            x25519PubKeyHex = localPubKeyHex
+                        )
                     }
                     session.sendControlJson(
                         JSONObject().apply {
@@ -457,6 +621,11 @@ object MeshTunnelProtocol {
                             put("capabilities", caps)
                             put("protocol", PROTOCOL_VERSION)
                             put("timestamp", System.currentTimeMillis())
+                            if (localIdentityKeyPair != null && !serverSignature.isNullOrBlank()) {
+                                put("identityPubKey", localIdentityKeyPair.publicKeyHex)
+                                put("identityFingerprint", localIdentityKeyPair.fingerprint)
+                                put("handshakeSignature", serverSignature)
+                            }
                         }
                     )
                 }
@@ -537,6 +706,16 @@ object MeshTunnelProtocol {
                                 JSONObject().apply {
                                     put("status", "ERR")
                                     put("error", "Invalid tunnel target")
+                                }
+                            )
+                            return
+                        }
+
+                        if (!isAllowedExitPort(targetPort)) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "FORBIDDEN")
+                                    put("error", "Exit relay only permits HTTP/HTTPS ports 80 and 443")
                                 }
                             )
                             return
@@ -650,7 +829,8 @@ object MeshTunnelProtocol {
         localPubKeyHex: String,
         pinnedBlocks: Int,
         allowExitRelay: Boolean,
-        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> },
+        localIdentityKeyPair: NodeIdentityKeyPair? = null
     ): Pair<Long, PeerCapabilities>? {
         val start = System.currentTimeMillis()
         var socket: Socket? = null
@@ -660,6 +840,16 @@ object MeshTunnelProtocol {
             socket.connect(InetSocketAddress(host, port), 4500)
             socket.soTimeout = 5000
             session = EncryptedSession.openAsInitiator(socket, onBytesMoved)
+            val clientSig = localIdentityKeyPair?.let { kp ->
+                signHandshakePayload(
+                    identityKeyPair = kp,
+                    roleTag = "CLIENT",
+                    sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                    peerId = localPeerId,
+                    listeningPort = listeningPort,
+                    x25519PubKeyHex = localPubKeyHex
+                )
+            }
             session.sendControlJson(
                 JSONObject().apply {
                     put("cmd", "P2P_HANDSHAKE")
@@ -670,11 +860,39 @@ object MeshTunnelProtocol {
                     put("blocks", pinnedBlocks)
                     put("supportsExitRelay", allowExitRelay)
                     put("protocol", PROTOCOL_VERSION)
+                    if (localIdentityKeyPair != null && !clientSig.isNullOrBlank()) {
+                        put("identityPubKey", localIdentityKeyPair.publicKeyHex)
+                        put("identityFingerprint", localIdentityKeyPair.fingerprint)
+                        put("handshakeSignature", clientSig)
+                    }
                 }
             )
             val resp = session.readControlJson() ?: return null
             val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
             if (resp.optString("status") != "OK") return null
+
+            val respPeerId = resp.optString("peerId", "")
+            val respListeningPort = resp.optInt("listeningPort", port)
+            val respX25519 = resp.optString("x25519PubKey", "")
+            val respIdPubHex = resp.optString("identityPubKey", "")
+            val respIdFingerprint = resp.optString("identityFingerprint", "")
+            val respSignature = resp.optString("handshakeSignature", "")
+
+            val expectedFingerprint = computeIdentityFingerprint(respIdPubHex)
+            val signatureValid = if (respIdPubHex.isNotBlank() && respSignature.isNotBlank() && expectedFingerprint.isNotBlank()) {
+                val fingerprintMatches = respIdFingerprint.isBlank() || respIdFingerprint.equals(expectedFingerprint, ignoreCase = true)
+                fingerprintMatches && verifyPeerHandshakeSignature(
+                    roleTag = "SERVER",
+                    sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                    peerId = respPeerId,
+                    listeningPort = respListeningPort,
+                    x25519PubKeyHex = respX25519,
+                    identityPubKeyHex = respIdPubHex,
+                    signatureHex = respSignature
+                )
+            } else {
+                false
+            }
 
             val capsArr = resp.optJSONArray("capabilities")
             val protocols = mutableListOf<String>()
@@ -684,13 +902,16 @@ object MeshTunnelProtocol {
                 }
             }
             val caps = PeerCapabilities(
-                peerId = resp.optString("peerId", ""),
+                peerId = respPeerId,
                 nodeName = resp.optString("nodeName", "Kazium Peer ($host)"),
-                listeningPort = resp.optInt("listeningPort", port),
-                x25519PublicKeyHex = resp.optString("x25519PubKey", ""),
+                listeningPort = respListeningPort,
+                x25519PublicKeyHex = respX25519,
                 pinnedBlocks = resp.optInt("blocks", 0),
                 supportsExitRelay = resp.optBoolean("supportsExitRelay", false),
-                protocols = protocols
+                protocols = protocols,
+                identityVerified = signatureValid,
+                identityFingerprint = if (signatureValid) expectedFingerprint else "",
+                identityPubKeyHex = if (signatureValid) respIdPubHex.lowercase() else ""
             )
             Pair(latency, caps)
         } catch (_: Exception) {
@@ -828,6 +1049,9 @@ object MeshTunnelProtocol {
                     ?: isa.address?.hostAddress
                     ?: throw IOException("Missing target host")
                 val targetPort = isa.port
+                if (!isAllowedExitPort(targetPort)) {
+                    throw IOException("Exit relay only allows HTTP/HTTPS ports 80 and 443 (requested $targetPort)")
+                }
 
                 val remoteP2pSocket = Socket()
                 try { remoteP2pSocket.keepAlive = true } catch (_: Exception) {}

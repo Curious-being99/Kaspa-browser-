@@ -556,18 +556,34 @@ internal fun SendKcc20ModalDialog(
                     }
                 } else {
                     if (transferState.error != null && matchesContract) {
+                        val bannerColor = if (transferState.isBroadcastTimeout) AmberCentral else RedTamper
                         Surface(
-                            color = RedTamper.copy(alpha = 0.14f),
+                            color = bannerColor.copy(alpha = 0.14f),
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, RedTamper.copy(alpha = 0.5f)),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)
+                            border = BorderStroke(1.dp, bannerColor.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("kcc20_transfer_status_banner")
                         ) {
-                            Text(
-                                transferState.error,
-                                color = RedTamper,
-                                fontSize = 11.5.sp,
-                                modifier = Modifier.padding(10.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (transferState.isBroadcastTimeout) {
+                                    Text(
+                                        "Broadcast Status Uncertain",
+                                        color = bannerColor,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    transferState.error,
+                                    color = bannerColor,
+                                    fontSize = 11.5.sp
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.height(6.dp))
                     }
