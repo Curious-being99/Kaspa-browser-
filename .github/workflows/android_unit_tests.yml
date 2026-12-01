@@ -2,8 +2,7 @@ name: Android Unit Tests
 
 on:
   push:
-    branches:
-      - fix/kaspa-provider-after-page-finish
+    branches: [main, master]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
