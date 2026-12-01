@@ -180,6 +180,7 @@ fun BrowserHomeScreen(
     var addShortcutName by remember { mutableStateOf("") }
     var addShortcutUrl by remember { mutableStateOf("https://") }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var isSpeedDialExpanded by remember { mutableStateOf(true) }
 
     val photoThemePrefs = remember { PhotoThemePreferences(context) }
     var currentPhotoTheme by remember { mutableStateOf(photoThemePrefs.getSavedTheme()) }
@@ -245,7 +246,298 @@ fun BrowserHomeScreen(
                 }
                 .background(Color.Transparent)
         ) {
-            // STANDARD BROWSER HOME HEADER
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+            ) {
+            // HERO AVATAR HEADER + ELEVATED SEARCH BAR ON THE AVATAR BACKDROP
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(206.dp)
+            ) {
+                val bannerDrawables = listOf(
+                    R.drawable.kaspa_hero_header_clean,
+                    R.drawable.kaspa_hero_avatar_privacy,
+                    R.drawable.kaspa_hero_avatar_charts,
+                    R.drawable.kaspa_hero_avatar_payments,
+                    R.drawable.kaspa_hero_avatar_nodes,
+                    R.drawable.kaspa_hero_avatar_mining
+                )
+                var bannerIndex by remember { mutableStateOf(0) }
+
+                LaunchedEffect(Unit) {
+                    while (true) {
+                        kotlinx.coroutines.delay(15000L)
+                        bannerIndex = (bannerIndex + 1) % bannerDrawables.size
+                    }
+                }
+
+                // Seamlessly blended avatar backdrop layer - feather fades to completely invisible (transparent)
+                // at both the top and bottom edges so there is zero hard cardboard edge or dividing line against the theme background
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.05f to Color.Black.copy(alpha = 0.35f),
+                                    0.12f to Color.Black.copy(alpha = 0.80f),
+                                    0.20f to Color.Black,
+                                    0.52f to Color.Black,
+                                    0.70f to Color.Black.copy(alpha = 0.72f),
+                                    0.86f to Color.Black.copy(alpha = 0.28f),
+                                    0.96f to Color.Black.copy(alpha = 0.04f),
+                                    1.0f to Color.Transparent
+                                ),
+                                blendMode = BlendMode.DstIn
+                            )
+                        }
+                ) {
+                    androidx.compose.animation.Crossfade(
+                        targetState = bannerDrawables[bannerIndex],
+                        animationSpec = androidx.compose.animation.core.tween(durationMillis = 1000),
+                        modifier = Modifier.fillMaxSize(),
+                        label = "avatar_banner_carousel"
+                    ) { drawableRes ->
+                        Image(
+                            painter = painterResource(id = drawableRes),
+                            contentDescription = "Kaspa Avatar Showcase",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Atmospheric scrim: provides high contrast for top header actions while smoothly feathering out
+                    // into transparency at both top and bottom edges so it blends into the wallpaper with no cardboard line
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to Color.Transparent,
+                                    0.06f to ObsidianBg.copy(alpha = 0.32f),
+                                    0.16f to ObsidianBg.copy(alpha = 0.56f),
+                                    0.32f to ObsidianBg.copy(alpha = 0.22f),
+                                    0.58f to ObsidianBg.copy(alpha = 0.32f),
+                                    0.82f to ObsidianBg.copy(alpha = 0.12f),
+                                    1.0f to Color.Transparent
+                                )
+                            )
+                    )
+                }
+
+                // Top Browser Header Controls (Title + Live Network/Shield Status + Quick Actions)
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 12.dp, top = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Kaspa",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.3).sp,
+                            color = Color.White
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onOpenShield() }
+                                .padding(vertical = 2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(if (incognitoMode) Color(0xFFA78BFA) else ElectricCyan)
+                            )
+                            Text(
+                                text = "Real time decentralized",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // Original Browser Tab Number Button
+                        BrowserTabSwitcherButton(
+                            tabCount = tabCount,
+                            onClick = onOpenTabSwitcher,
+                            tint = Color.White,
+                            testTag = "home_tab_switcher_square_button"
+                        )
+
+                        // Settings trigger
+                        Surface(
+                            onClick = onOpenSettings,
+                            shape = CircleShape,
+                            color = ObsidianBg.copy(alpha = 0.44f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                            modifier = Modifier
+                                .size(36.dp)
+                                .testTag("home_header_settings_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Settings,
+                                    contentDescription = "Settings & Traffic Audit",
+                                    tint = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // ELEVATED SEARCH BAR DIRECTLY ON THE AVATAR BACKDROP
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = Color(0xFF101218).copy(alpha = 0.88f),
+                    border = BorderStroke(
+                        width = 0.85.dp,
+                        color = if (searchQuery.isNotBlank()) {
+                            ElectricCyan.copy(alpha = 0.65f)
+                        } else {
+                            Color.White.copy(alpha = 0.18f)
+                        }
+                    ),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .widthIn(max = 480.dp)
+                        .padding(horizontal = 28.dp)
+                        .padding(bottom = 28.dp)
+                        .height(46.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 14.dp, end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
+                            contentDescription = "Kaspa Logo",
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search web, .kas, or enter URL",
+                                    color = TextSecondary,
+                                    fontSize = 13.5.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                singleLine = true,
+                                cursorBrush = SolidColor(ElectricCyan),
+                                textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                keyboardActions = KeyboardActions(onGo = {
+                                    val trimmed = searchQuery.trim()
+                                    if (trimmed.isNotBlank()) {
+                                        keyboardController?.hide()
+                                        onNavigate(trimmed)
+                                    }
+                                }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("home_search_omnibox_input")
+                            )
+                        }
+
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Clear search",
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(2.dp))
+                            Surface(
+                                onClick = {
+                                    val trimmed = searchQuery.trim()
+                                    if (trimmed.isNotBlank()) {
+                                        keyboardController?.hide()
+                                        onNavigate(trimmed)
+                                    }
+                                },
+                                shape = CircleShape,
+                                color = ElectricCyan,
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = "Go",
+                                        tint = ObsidianBg,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            IconButton(
+                                onClick = onOpenBrowser,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Open full address bar",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenNewTab,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "New Tab",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             // Keep the start page focused on browser tasks: identity, privacy status,
             // tab access, settings, and a conventional address/search field.
             Column(
@@ -457,7 +749,40 @@ fun BrowserHomeScreen(
                 }
             }
 
-            // NARROW, COMPACT SPEED DIAL DOCK (tucked cleanly under the search bar)
+            // Compact Speed Dial with a small, accessible collapse control.
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 28.dp, end = 28.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Shortcuts",
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.2.sp
+                    )
+                    IconButton(
+                        onClick = { isSpeedDialExpanded = !isSpeedDialExpanded },
+                        modifier = Modifier
+                            .size(28.dp)
+                            .testTag("home_speed_dial_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isSpeedDialExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (isSpeedDialExpanded) "Hide shortcuts" else "Show shortcuts",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (isSpeedDialExpanded) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -475,16 +800,16 @@ fun BrowserHomeScreen(
                     color = Color(0xFF13151C).copy(alpha = 0.86f),
                     border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.09f)),
                     modifier = Modifier
-                        .padding(horizontal = 20.dp)
-                        .widthIn(max = 460.dp)
+                        .padding(horizontal = 28.dp)
+                        .widthIn(max = 420.dp)
                         .fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Item 1: Kaspa.org
@@ -493,7 +818,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://kaspa.org") }
                         ) {
-                            KaspaLogoIcon(iconSize = 26.dp)
+                            KaspaLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 2: Braid
@@ -502,7 +827,7 @@ fun BrowserHomeScreen(
                             iconColor = Color(0xFFFBBF24),
                             onClick = { onNavigate("https://app.braidswap.com") }
                         ) {
-                            BraidSwapLogoIcon(iconSize = 22.dp)
+                            BraidSwapLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 3: Kaspa.com
@@ -511,7 +836,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://kaspa.com") }
                         ) {
-                            KaspaComLogoIcon(iconSize = 26.dp)
+                            KaspaComLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 4: Kaspa.stream
@@ -520,7 +845,7 @@ fun BrowserHomeScreen(
                             iconColor = Color(0xFF8B5CF6),
                             onClick = { onNavigate("https://kaspa.stream") }
                         ) {
-                            KaspaStreamLogoIcon(iconSize = 26.dp)
+                            KaspaStreamLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 5: igralabs.com
@@ -529,7 +854,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://igralabs.com") }
                         ) {
-                            IgraLabsLogoIcon(iconSize = 26.dp)
+                            IgraLabsLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 6: Kaskad.live
@@ -538,7 +863,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://kaskad.live") }
                         ) {
-                            KaskadLogoIcon(iconSize = 26.dp)
+                            KaskadLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 7: KaChat
@@ -547,7 +872,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://kachat.app/home/") }
                         ) {
-                            KaChatLogoIcon(iconSize = 26.dp)
+                            KaChatLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 8: Kasplay
@@ -556,7 +881,7 @@ fun BrowserHomeScreen(
                             iconColor = Color(0xFF35B1B1),
                             onClick = { onNavigate("https://kasplay.fun/") }
                         ) {
-                            KasplayLogoIcon(iconSize = 26.dp)
+                            KasplayLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 9: Dotk
@@ -565,7 +890,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://dotk.name/") }
                         ) {
-                            DotkLogoIcon(iconSize = 26.dp)
+                            DotkLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 10: Kasmap
@@ -574,7 +899,7 @@ fun BrowserHomeScreen(
                             iconColor = ElectricCyan,
                             onClick = { onNavigate("https://kasmap.org") }
                         ) {
-                            KasmapLogoIcon(iconSize = 26.dp)
+                            KasmapLogoIcon(iconSize = 20.dp)
                         }
 
                         // Item 11: KaspaRocket
@@ -583,7 +908,7 @@ fun BrowserHomeScreen(
                             iconColor = Color(0xFF3CD9B8),
                             onClick = { onNavigate("https://kasparocket.fun") }
                         ) {
-                            KaspaRocketLogoIcon(iconSize = 22.dp)
+                            KaspaRocketLogoIcon(iconSize = 20.dp)
                         }
 
                         // Custom User Shortcuts
@@ -597,7 +922,7 @@ fun BrowserHomeScreen(
                                 CustomShortcutLogo(
                                     url = shortcut.url,
                                     name = shortcut.name,
-                                    iconSize = 24.dp
+                                    iconSize = 21.dp
                                 )
                             }
                         }
@@ -633,20 +958,20 @@ fun BrowserHomeScreen(
                         }
                     }
                 }
+                }
             }
 
-            // SCROLLABLE KASPA NEWS FEED (pulled closer toward search bar & dock)
+            // All news sources remain in the same page scroll as the hero and shortcuts.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
                     .padding(top = 4.dp, bottom = 14.dp)
             ) {
                 KaspaNewsSection(
                     viewModel = viewModel,
                     onNavigate = onNavigate
                 )
+            }
             }
 
             // BOTTOM NAVIGATION BAR (Sleek refined dark bar)
