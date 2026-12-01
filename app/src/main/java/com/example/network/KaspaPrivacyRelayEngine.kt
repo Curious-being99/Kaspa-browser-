@@ -101,26 +101,28 @@ object KaspaPrivacyRelayEngine {
         private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<Long, List<InetAddress>>>()
         private const val CACHE_TTL_MS = 300_000L
 
-        private val bootstrapHosts = mapOf(
-            "cloudflare-dns.com" to listOf(
-                InetAddress.getByAddress("cloudflare-dns.com", byteArrayOf(1, 1, 1, 1)),
-                InetAddress.getByAddress("cloudflare-dns.com", byteArrayOf(1, 0, 0, 1))
-            ),
-            "dns.quad9.net" to listOf(
-                InetAddress.getByAddress("dns.quad9.net", byteArrayOf(9, 9, 9, 9)),
-                InetAddress.getByAddress("dns.quad9.net", byteArrayOf(149.toByte(), 112.toByte(), 112.toByte(), 112.toByte()))
-            ),
-            "dns.google" to listOf(
-                InetAddress.getByAddress("dns.google", byteArrayOf(8, 8, 8, 8)),
-                InetAddress.getByAddress("dns.google", byteArrayOf(8, 8, 4, 4))
-            )
+        private val bootstrapHosts = setOf(
+            "cloudflare-dns.com",
+            "dns.quad9.net",
+            "dns.google"
         )
+
+        private fun resolveBootstrap(hostname: String): List<InetAddress> {
+            if (hostname !in bootstrapHosts) {
+                throw java.io.IOException("DoH bootstrap blocked for unlisted host: $hostname")
+            }
+            return try {
+                InetAddress.getAllByName(hostname).toList()
+            } catch (e: Exception) {
+                throw java.io.IOException("DoH bootstrap hostname resolution failed: $hostname", e)
+            }
+        }
 
         private val dohClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .dns(object : Dns {
                     override fun lookup(hostname: String): List<InetAddress> {
-                        bootstrapHosts[hostname.lowercase(java.util.Locale.ROOT)]?.let { return it }
+                        resolveBootstrap(hostname.lowercase(java.util.Locale.ROOT)).let { return it }
                         if (isNumericIpLiteral(hostname)) return listOf(InetAddress.getByName(hostname))
                         throw java.io.IOException("DoH bootstrap blocked for unlisted host: $hostname")
                     }
@@ -150,8 +152,6 @@ object KaspaPrivacyRelayEngine {
                 asciiHost.split('.').any { it.isBlank() || it.length > 63 }) {
                 throw java.io.IOException("Invalid DNS hostname")
             }
-
-            bootstrapHosts[asciiHost]?.let { return it }
 
             val now = System.currentTimeMillis()
             cache[asciiHost]?.let { (expiry, addresses) ->
