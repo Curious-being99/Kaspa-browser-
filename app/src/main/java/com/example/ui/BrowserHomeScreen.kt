@@ -245,122 +245,60 @@ fun BrowserHomeScreen(
                 }
                 .background(Color.Transparent)
         ) {
-            // HERO AVATAR HEADER + ELEVATED SEARCH BAR ON THE AVATAR BACKDROP
-            Box(
+            // STANDARD BROWSER HOME HEADER
+            // Keep the start page focused on browser tasks: identity, privacy status,
+            // tab access, settings, and a conventional address/search field.
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(206.dp)
+                    .background(ObsidianBg.copy(alpha = 0.98f))
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                val bannerDrawables = listOf(
-                    R.drawable.kaspa_hero_header_clean,
-                    R.drawable.kaspa_hero_avatar_privacy,
-                    R.drawable.kaspa_hero_avatar_charts,
-                    R.drawable.kaspa_hero_avatar_payments,
-                    R.drawable.kaspa_hero_avatar_nodes,
-                    R.drawable.kaspa_hero_avatar_mining
-                )
-                var bannerIndex by remember { mutableStateOf(0) }
-
-                LaunchedEffect(Unit) {
-                    while (true) {
-                        kotlinx.coroutines.delay(15000L)
-                        bannerIndex = (bannerIndex + 1) % bannerDrawables.size
-                    }
-                }
-
-                // Seamlessly blended avatar backdrop layer - feather fades to completely invisible (transparent)
-                // at both the top and bottom edges so there is zero hard cardboard edge or dividing line against the theme background
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.05f to Color.Black.copy(alpha = 0.35f),
-                                    0.12f to Color.Black.copy(alpha = 0.80f),
-                                    0.20f to Color.Black,
-                                    0.52f to Color.Black,
-                                    0.70f to Color.Black.copy(alpha = 0.72f),
-                                    0.86f to Color.Black.copy(alpha = 0.28f),
-                                    0.96f to Color.Black.copy(alpha = 0.04f),
-                                    1.0f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
-                ) {
-                    androidx.compose.animation.Crossfade(
-                        targetState = bannerDrawables[bannerIndex],
-                        animationSpec = androidx.compose.animation.core.tween(durationMillis = 1000),
-                        modifier = Modifier.fillMaxSize(),
-                        label = "avatar_banner_carousel"
-                    ) { drawableRes ->
-                        Image(
-                            painter = painterResource(id = drawableRes),
-                            contentDescription = "Kaspa Avatar Showcase",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    // Atmospheric scrim: provides high contrast for top header actions while smoothly feathering out
-                    // into transparency at both top and bottom edges so it blends into the wallpaper with no cardboard line
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.06f to ObsidianBg.copy(alpha = 0.32f),
-                                    0.16f to ObsidianBg.copy(alpha = 0.56f),
-                                    0.32f to ObsidianBg.copy(alpha = 0.22f),
-                                    0.58f to ObsidianBg.copy(alpha = 0.32f),
-                                    0.82f to ObsidianBg.copy(alpha = 0.12f),
-                                    1.0f to Color.Transparent
-                                )
-                            )
-                    )
-                }
-
-                // Top Browser Header Controls (Title + Live Network/Shield Status + Quick Actions)
                 Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onOpenShield() },
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
-                            text = "Kaspa",
+                            text = "Kaspa Browser",
                             fontSize = 20.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.3).sp,
-                            color = Color.White
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = (-0.45).sp,
+                            color = TextPrimary
                         )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onOpenShield() }
-                                .padding(vertical = 2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
+                                    .size(7.dp)
                                     .clip(CircleShape)
-                                    .background(if (incognitoMode) Color(0xFFA78BFA) else ElectricCyan)
+                                    .background(
+                                        when {
+                                            incognitoMode -> Color(0xFFA78BFA)
+                                            isPrivacyRelayEnabled -> ElectricCyan
+                                            else -> Color(0xFF69B98F)
+                                        }
+                                    )
                             )
                             Text(
-                                text = "Real time decentralized",
+                                text = when {
+                                    incognitoMode -> "Private session"
+                                    isPrivacyRelayEnabled -> "Privacy relay active"
+                                    blockedTrackersCount > 0 -> "$blockedTrackersCount trackers blocked"
+                                    else -> "Privacy protection"
+                                },
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.85f),
+                                color = TextSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -369,80 +307,69 @@ fun BrowserHomeScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Original Browser Tab Number Button
                         BrowserTabSwitcherButton(
                             tabCount = tabCount,
                             onClick = onOpenTabSwitcher,
-                            tint = Color.White,
+                            tint = TextPrimary,
                             testTag = "home_tab_switcher_square_button"
                         )
-
-                        // Settings trigger
                         Surface(
                             onClick = onOpenSettings,
                             shape = CircleShape,
-                            color = ObsidianBg.copy(alpha = 0.44f),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.16f)),
+                            color = SurfaceCard,
+                            border = BorderStroke(1.dp, SurfaceCardBorder),
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(40.dp)
                                 .testTag("home_header_settings_button")
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = "Settings & Traffic Audit",
-                                    tint = Color.White.copy(alpha = 0.9f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // ELEVATED SEARCH BAR DIRECTLY ON THE AVATAR BACKDROP
                 Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xFF101218).copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(16.dp),
+                    color = SurfaceCard,
                     border = BorderStroke(
-                        width = 0.85.dp,
-                        color = if (searchQuery.isNotBlank()) {
-                            ElectricCyan.copy(alpha = 0.65f)
-                        } else {
-                            Color.White.copy(alpha = 0.18f)
-                        }
+                        width = 1.dp,
+                        color = if (searchQuery.isNotBlank()) ElectricCyan.copy(alpha = 0.65f)
+                        else SurfaceCardBorder
                     ),
-                    shadowElevation = 10.dp,
+                    shadowElevation = 1.dp,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 28.dp)
-                        .height(46.dp)
+                        .height(54.dp)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(start = 14.dp, end = 8.dp),
+                            .padding(start = 16.dp, end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
-                            contentDescription = "Kaspa Logo",
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = TextMuted,
+                            modifier = Modifier.size(20.dp)
                         )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Box(
                             modifier = Modifier.weight(1f),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             if (searchQuery.isEmpty()) {
                                 Text(
-                                    text = "Search web, .kas, or enter URL",
-                                    color = TextSecondary,
+                                    text = "Search or enter address · .kas supported",
+                                    color = TextMuted,
                                     fontSize = 13.5.sp,
                                     maxLines = 1,
                                     softWrap = false,
@@ -472,16 +399,15 @@ fun BrowserHomeScreen(
                         if (searchQuery.isNotBlank()) {
                             IconButton(
                                 onClick = { searchQuery = "" },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Clear search",
                                     tint = TextMuted,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(2.dp))
                             Surface(
                                 onClick = {
                                     val trimmed = searchQuery.trim()
@@ -492,38 +418,38 @@ fun BrowserHomeScreen(
                                 },
                                 shape = CircleShape,
                                 color = ElectricCyan,
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                         contentDescription = "Go",
                                         tint = ObsidianBg,
-                                        modifier = Modifier.size(16.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
                             }
                         } else {
                             IconButton(
                                 onClick = onOpenBrowser,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
-                                    contentDescription = "Open full address bar",
+                                    contentDescription = "Open browser",
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             IconButton(
                                 onClick = onOpenNewTab,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
-                                    contentDescription = "New Tab",
+                                    contentDescription = "New tab",
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                    modifier = Modifier.size(19.dp)
                                 )
                             }
                         }
