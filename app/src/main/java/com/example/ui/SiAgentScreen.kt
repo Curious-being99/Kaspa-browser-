@@ -1938,10 +1938,11 @@ internal suspend fun callGroqApi(
     endpointUrl: String = "https://api.groq.com/openai/v1/chat/completions",
     apiKeyOverride: String? = null,
     onStreamChunk: ((String) -> Unit)? = null,
-    toolExecutor: (suspend (String, JSONObject) -> String)? = null
+    toolExecutor: (suspend (String, JSONObject) -> String)? = null,
+    httpClientOverride: OkHttpClient? = null
 ): GroqApiResult? {
     return try {
-        val client = OkHttpClient.Builder()
+        val client = httpClientOverride ?: OkHttpClient.Builder()
             .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
