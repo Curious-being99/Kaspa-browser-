@@ -5135,6 +5135,24 @@ class DecentralViewModel(
         nodeManager.setWifiOnlyRelay(wifiOnly)
     }
 
+    fun setAllowInternetConnections(enabled: Boolean) {
+        nodeManager.setAllowInternetConnections(enabled)
+        _statusMessage.value = if (enabled) {
+            "Internet connections enabled · Requesting router port mapping"
+        } else {
+            "Internet connections disabled · Closing router port mapping"
+        }
+    }
+
+    fun setAllowRemoteExitPeers(enabled: Boolean) {
+        nodeManager.setAllowRemoteExitPeers(enabled)
+        _statusMessage.value = if (enabled) {
+            "Exit relay now accepts peers from the internet (Ports 80/443 only)"
+        } else {
+            "Exit relay restricted to peers on the same local network"
+        }
+    }
+
     fun usePeerAsInternetExit(peer: PeerEntity) {
         val ok = nodeManager.connectBrowserToExitPeer(peer)
         _statusMessage.value = if (ok) {

@@ -87,7 +87,24 @@ object MeshTunnelProtocol {
         val protocols: List<String>,
         val identityVerified: Boolean = false,
         val identityFingerprint: String = "",
-        val identityPubKeyHex: String = ""
+        val identityPubKeyHex: String = "",
+        val unverifiedPresentedPubKeyHex: String = ""
+    )
+
+    enum class TofuKeyStatus {
+        UNVERIFIED,
+        FIRST_SEEN_PINNED,
+        MATCHED,
+        KEY_CHANGED
+    }
+
+    data class TofuKeyEvaluation(
+        val status: TofuKeyStatus,
+        val isIdentityVerified: Boolean,
+        val identityKeyChanged: Boolean,
+        val pinnedPubKeyHex: String,
+        val pinnedFingerprint: String,
+        val currentFingerprint: String
     )
 
     fun computeIdentityFingerprint(pubKeyHex: String): String {
@@ -97,6 +114,93 @@ object MeshTunnelProtocol {
         if (bytes.size != 32) return ""
         val sha = CryptoUtils.sha256Bytes(bytes).uppercase()
         return "SHA256:" + sha.take(16).chunked(4).joinToString(":")
+    }
+
+    fun evaluateTofuKeyPin(
+        existingPinnedPubKeyHex: String?,
+        incomingVerifiedPubKeyHex: String?
+    ): TofuKeyEvaluation {
+        val cleanPinned = existingPinnedPubKeyHex?.trim()?.lowercase()?.takeIf { it.length == 64 }.orEmpty()
+        val pinnedFp = if (cleanPinned.isNotEmpty()) computeIdentityFingerprint(cleanPinned) else ""
+        val cleanIncoming = incomingVerifiedPubKeyHex?.trim()?.lowercase()?.takeIf { it.length == 64 }.orEmpty()
+        val incomingFp = if (cleanIncoming.isNotEmpty()) computeIdentityFingerprint(cleanIncoming) else ""
+
+        if (cleanIncoming.isEmpty() || incomingFp.isEmpty()) {
+            return TofuKeyEvaluation(
+                status = TofuKeyStatus.UNVERIFIED,
+                isIdentityVerified = false,
+                identityKeyChanged = false,
+                pinnedPubKeyHex = cleanPinned,
+                pinnedFingerprint = pinnedFp,
+                currentFingerprint = ""
+            )
+        }
+
+        if (cleanPinned.isEmpty()) {
+            return TofuKeyEvaluation(
+                status = TofuKeyStatus.FIRST_SEEN_PINNED,
+                isIdentityVerified = true,
+                identityKeyChanged = false,
+                pinnedPubKeyHex = cleanIncoming,
+                pinnedFingerprint = incomingFp,
+                currentFingerprint = incomingFp
+            )
+        }
+
+        return if (cleanPinned == cleanIncoming) {
+            TofuKeyEvaluation(
+                status = TofuKeyStatus.MATCHED,
+                isIdentityVerified = true,
+                identityKeyChanged = false,
+                pinnedPubKeyHex = cleanPinned,
+                pinnedFingerprint = pinnedFp,
+                currentFingerprint = incomingFp
+            )
+        } else {
+            TofuKeyEvaluation(
+                status = TofuKeyStatus.KEY_CHANGED,
+                isIdentityVerified = false,
+                identityKeyChanged = true,
+                pinnedPubKeyHex = cleanPinned,
+                pinnedFingerprint = pinnedFp,
+                currentFingerprint = incomingFp
+            )
+        }
+    }
+
+    fun resolveAndPinPeerIdentity(
+        context: Context,
+        peerId: String,
+        incomingVerifiedPubKeyHex: String?,
+        incomingRawPubKeyHexIfFailed: String? = null
+    ): TofuKeyEvaluation {
+        val prefs = context.getSharedPreferences("kaspa_peer_key_pins", Context.MODE_PRIVATE)
+        val key = "pin_$peerId"
+        val existingPinned = prefs.getString(key, null)?.trim()?.lowercase().orEmpty()
+        val eval = evaluateTofuKeyPin(existingPinned, incomingVerifiedPubKeyHex)
+
+        if (eval.status == TofuKeyStatus.FIRST_SEEN_PINNED && eval.pinnedPubKeyHex.isNotBlank()) {
+            prefs.edit().putString(key, eval.pinnedPubKeyHex).apply()
+            return eval
+        }
+
+        // If verification failed or signature was forged against a previously pinned key,
+        // flag key change if a different key was presented while preserving the original pin.
+        if (eval.status == TofuKeyStatus.UNVERIFIED && existingPinned.length == 64) {
+            val rawIncoming = incomingRawPubKeyHexIfFailed?.trim()?.lowercase().orEmpty()
+            val rawChanged = rawIncoming.length == 64 && rawIncoming != existingPinned
+            if (rawChanged) {
+                return TofuKeyEvaluation(
+                    status = TofuKeyStatus.KEY_CHANGED,
+                    isIdentityVerified = false,
+                    identityKeyChanged = true,
+                    pinnedPubKeyHex = existingPinned,
+                    pinnedFingerprint = computeIdentityFingerprint(existingPinned),
+                    currentFingerprint = computeIdentityFingerprint(rawIncoming)
+                )
+            }
+        }
+        return eval
     }
 
     fun createIdentityKeyPairFromSecret(secretBytes: ByteArray): NodeIdentityKeyPair {
@@ -244,6 +348,77 @@ object MeshTunnelProtocol {
             return true
         }
         return false
+    }
+
+    /**
+     * Checks whether a connecting peer IP belongs to the same local network (loopback, link-local,
+     * RFC1918 private LAN, or IPv6 ULA). Rejects CGNAT (100.64.0.0/10) and public internet IPs.
+     */
+    fun isSameLocalNetworkAddress(address: InetAddress?): Boolean {
+        if (address == null) return false
+        val raw = address.address
+        if (address is Inet6Address && raw.size == 16) {
+            val isV4Mapped = (0..9).all { raw[it].toInt() == 0 } &&
+                raw[10] == 0xFF.toByte() && raw[11] == 0xFF.toByte()
+            if (isV4Mapped) {
+                val v4 = InetAddress.getByAddress(raw.copyOfRange(12, 16))
+                return isSameLocalNetworkAddress(v4)
+            }
+            if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress) {
+                return true
+            }
+            val firstByte = raw[0].toInt() and 0xFF
+            // Unique Local Address fc00::/7
+            return (firstByte and 0xFE) == 0xFC
+        }
+        if (address is Inet4Address && raw.size == 4) {
+            if (address.isLoopbackAddress || address.isLinkLocalAddress || address.isSiteLocalAddress) {
+                return true
+            }
+            val b0 = raw[0].toInt() and 0xFF
+            val b1 = raw[1].toInt() and 0xFF
+            // Exclude CGNAT 100.64.0.0/10 (carrier-shared WAN) and 0.0.0.0/8 / multicast
+            if (b0 == 10 || b0 == 127) return true
+            if (b0 == 169 && b1 == 254) return true
+            if (b0 == 172 && b1 in 16..31) return true
+            if (b0 == 192 && b1 == 168) return true
+            return false
+        }
+        return false
+    }
+
+    data class ExitRelayAccessDecision(
+        val allowed: Boolean,
+        val supportsExitRelayAdvertised: Boolean,
+        val denyReason: String?
+    )
+
+    fun evaluateExitRelayAccess(
+        clientAddress: InetAddress?,
+        allowExitRelay: Boolean,
+        allowRemoteInternetExit: Boolean
+    ): ExitRelayAccessDecision {
+        val allowed = isExitPeerAuthorized(clientAddress, allowExitRelay, allowRemoteInternetExit)
+        val denyReason = when {
+            allowed -> null
+            !allowExitRelay -> "Exit relay disabled on this node"
+            else -> "Exit relay is restricted to same-local-network peers"
+        }
+        return ExitRelayAccessDecision(
+            allowed = allowed,
+            supportsExitRelayAdvertised = allowed,
+            denyReason = denyReason
+        )
+    }
+
+    fun isExitPeerAuthorized(
+        clientAddress: InetAddress?,
+        allowExitRelay: Boolean,
+        allowRemoteInternetExit: Boolean
+    ): Boolean {
+        if (!allowExitRelay) return false
+        if (allowRemoteInternetExit) return true
+        return isSameLocalNetworkAddress(clientAddress)
     }
 
     fun resolvePublicAddresses(host: String): List<InetAddress> {
@@ -541,7 +716,8 @@ object MeshTunnelProtocol {
         onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit,
         onTunnelStateChanged: () -> Unit,
         localIdentityKeyPair: NodeIdentityKeyPair? = null,
-        onPeerHandshake: ((PeerCapabilities) -> Unit)? = null
+        onPeerHandshake: ((PeerCapabilities) -> Unit)? = null,
+        allowRemoteInternetExit: () -> Boolean = { false }
     ) {
         var session: EncryptedSession? = null
         try {
@@ -553,6 +729,13 @@ object MeshTunnelProtocol {
             )
             val request = session.readControlJson() ?: return
             val cmd = request.optString("cmd", "")
+            val remoteAddress = clientSocket.inetAddress
+            val exitAccess = evaluateExitRelayAccess(
+                clientAddress = remoteAddress,
+                allowExitRelay = allowExitRelay(),
+                allowRemoteInternetExit = allowRemoteInternetExit()
+            )
+            val clientExitAuthorized = exitAccess.allowed
 
             when (cmd) {
                 "P2P_HANDSHAKE" -> {
@@ -588,7 +771,8 @@ object MeshTunnelProtocol {
                                 protocols = listOf(PROTOCOL_VERSION),
                                 identityVerified = clientVerified && fp.isNotBlank(),
                                 identityFingerprint = fp,
-                                identityPubKeyHex = if (clientVerified && fp.isNotBlank()) clientIdPub.lowercase() else ""
+                                identityPubKeyHex = if (clientVerified && fp.isNotBlank()) clientIdPub.lowercase() else "",
+                                unverifiedPresentedPubKeyHex = if (!clientVerified && clientIdPub.isNotBlank()) clientIdPub.lowercase() else ""
                             )
                         )
                     }
@@ -597,7 +781,7 @@ object MeshTunnelProtocol {
                         put("content/1.0")
                         put("peerset/1.0")
                         put("doh/1.0")
-                        if (allowExitRelay()) put("exit-tunnel/1.0")
+                        if (clientExitAuthorized) put("exit-tunnel/1.0")
                     }
                     val serverSignature = localIdentityKeyPair?.let { kp ->
                         signHandshakePayload(
@@ -617,7 +801,7 @@ object MeshTunnelProtocol {
                             put("listeningPort", listeningPort)
                             put("x25519PubKey", localPubKeyHex)
                             put("blocks", pinnedBlocksProvider())
-                            put("supportsExitRelay", allowExitRelay())
+                            put("supportsExitRelay", clientExitAuthorized)
                             put("capabilities", caps)
                             put("protocol", PROTOCOL_VERSION)
                             put("timestamp", System.currentTimeMillis())
@@ -641,11 +825,12 @@ object MeshTunnelProtocol {
                 }
 
                 "P2P_DOH_RESOLVE" -> {
-                    if (!allowExitRelay()) {
+                    if (!clientExitAuthorized) {
+                        val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
                         session.sendControlJson(
                             JSONObject().apply {
                                 put("status", "DENIED")
-                                put("error", "Exit relay disabled on this node")
+                                put("error", denyReason)
                             }
                         )
                         return
@@ -675,11 +860,12 @@ object MeshTunnelProtocol {
                 }
 
                 "P2P_TUNNEL_CONNECT" -> {
-                    if (!allowExitRelay()) {
+                    if (!clientExitAuthorized) {
+                        val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
                         session.sendControlJson(
                             JSONObject().apply {
                                 put("status", "DENIED")
-                                put("error", "Exit relay is disabled on this peer")
+                                put("error", denyReason)
                             }
                         )
                         return
@@ -911,7 +1097,8 @@ object MeshTunnelProtocol {
                 protocols = protocols,
                 identityVerified = signatureValid,
                 identityFingerprint = if (signatureValid) expectedFingerprint else "",
-                identityPubKeyHex = if (signatureValid) respIdPubHex.lowercase() else ""
+                identityPubKeyHex = if (signatureValid) respIdPubHex.lowercase() else "",
+                unverifiedPresentedPubKeyHex = if (!signatureValid && respIdPubHex.isNotBlank()) respIdPubHex.lowercase() else ""
             )
             Pair(latency, caps)
         } catch (_: Exception) {

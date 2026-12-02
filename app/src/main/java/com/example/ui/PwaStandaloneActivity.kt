@@ -308,6 +308,22 @@ fun PwaStandaloneScreen(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pwaRecreateKey by remember { mutableStateOf(0) }
     val pwaScope = rememberCoroutineScope()
+
+    fun exitFullscreenVideo(invokeCallback: Boolean) {
+        com.example.util.FullscreenVideoController.runOnMainThread {
+            val cb = customVideoCallback
+            val oldView = customVideoView
+            customVideoView = null
+            customVideoCallback = null
+            com.example.util.FullscreenVideoController.detachCustomView(oldView)
+            com.example.util.FullscreenVideoController.setImmersiveFullscreen(context, fullscreenLandscape = false)
+            if (invokeCallback && cb != null) {
+                try {
+                    cb.onCustomViewHidden()
+                } catch (_: Throwable) {}
+            }
+        }
+    }
     remember {
         com.example.security.CredentialSettingsStore.init(context)
         true
@@ -1040,20 +1056,36 @@ fun PwaStandaloneScreen(
                             }
 
                             override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                                if (customVideoView != null) {
+                                if (view == null) {
                                     callback?.onCustomViewHidden()
                                     return
                                 }
-                                customVideoView = view
-                                customVideoCallback = callback
+                                com.example.util.FullscreenVideoController.runOnMainThread {
+                                    val previousView = customVideoView
+                                    val previousCallback = customVideoCallback
+                                    if (previousView === view) {
+                                        customVideoCallback = callback
+                                        return@runOnMainThread
+                                    }
+                                    if (previousView != null) {
+                                        com.example.util.FullscreenVideoController.detachCustomView(previousView)
+                                        customVideoView = null
+                                        customVideoCallback = null
+                                        try {
+                                            previousCallback?.onCustomViewHidden()
+                                        } catch (_: Throwable) {}
+                                    }
+                                    customVideoView = view
+                                    customVideoCallback = callback
+                                    com.example.util.FullscreenVideoController.setImmersiveFullscreen(
+                                        ctx,
+                                        fullscreenLandscape = true
+                                    )
+                                }
                             }
 
                             override fun onHideCustomView() {
-                                try {
-                                    customVideoCallback?.onCustomViewHidden()
-                                } catch (_: Throwable) {}
-                                customVideoView = null
-                                customVideoCallback = null
+                                exitFullscreenVideo(invokeCallback = false)
                             }
 
                             override fun onGeolocationPermissionsShowPrompt(
@@ -1353,44 +1385,81 @@ fun PwaStandaloneScreen(
             // Fullscreen Custom Video / HTML5 Game Container Overlay
             customVideoView?.let { videoView ->
                 BackHandler {
-                    try {
-                        customVideoCallback?.onCustomViewHidden()
-                    } catch (_: Throwable) {}
-                    customVideoView = null
-                    customVideoCallback = null
+                    exitFullscreenVideo(invokeCallback = true)
+                }
+                DisposableEffect(videoView) {
+                    com.example.util.FullscreenVideoController.setImmersiveFullscreen(
+                        context,
+                        fullscreenLandscape = true
+                    )
+                    onDispose {
+                        com.example.util.FullscreenVideoController.detachCustomView(videoView)
+                    }
                 }
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
                 ) {
-                    AndroidView(
-                        factory = {
-                            (videoView.parent as? android.view.ViewGroup)?.removeView(videoView)
-                            videoView
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    IconButton(
-                        onClick = {
-                            try {
-                                customVideoCallback?.onCustomViewHidden()
-                            } catch (_: Throwable) {}
-                            customVideoView = null
-                            customVideoCallback = null
-                        },
+                    key(videoView) {
+                        AndroidView(
+                            factory = { viewCtx ->
+                                android.widget.FrameLayout(viewCtx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                    )
+                                    setBackgroundColor(android.graphics.Color.BLACK)
+                                    com.example.util.FullscreenVideoController.attachCustomViewToContainer(
+                                        this,
+                                        videoView
+                                    )
+                                }
+                            },
+                            update = { container ->
+                                com.example.util.FullscreenVideoController.attachCustomViewToContainer(
+                                    container,
+                                    videoView
+                                )
+                            },
+                            onRelease = { container ->
+                                container.removeAllViews()
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(16.dp)
-                            .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close Fullscreen",
-                            tint = Color.White
-                        )
+                        IconButton(
+                            onClick = {
+                                com.example.util.FullscreenVideoController.toggleOrientationWhileFullscreen(context)
+                            },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ScreenRotation,
+                                contentDescription = "Rotate Fullscreen",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = { exitFullscreenVideo(invokeCallback = true) },
+                            modifier = Modifier
+                                .background(Color.Black.copy(alpha = 0.6f), CircleShape)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close Fullscreen",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }

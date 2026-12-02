@@ -17,14 +17,26 @@ data class UpnpPortMappingResult(
     val statusMessage: String
 )
 
+data class ActiveUpnpMapping(
+    val controlUrl: String,
+    val serviceType: String,
+    val externalPort: Int,
+    val internalIp: String,
+    val internalPort: Int
+)
+
 /**
- * Real UPnP Internet Gateway Device (IGD) SSDP discovery and SOAP AddPortMapping client.
+ * Real UPnP Internet Gateway Device (IGD) SSDP discovery and SOAP AddPortMapping / DeletePortMapping client.
  * Attempts automatic TCP port forwarding on the local router without fake fallback states.
  */
 object UpnpPortMapper {
 
     private const val SSDP_MULTICAST_IP = "239.255.255.250"
     private const val SSDP_PORT = 1900
+    private val mappingLock = Any()
+
+    @Volatile
+    private var activeMapping: ActiveUpnpMapping? = null
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -33,12 +45,28 @@ object UpnpPortMapper {
             .build()
     }
 
+    internal fun getActiveMapping(): ActiveUpnpMapping? = synchronized(mappingLock) { activeMapping }
+
+    internal fun clearActiveMappingStateForTesting() {
+        synchronized(mappingLock) {
+            activeMapping = null
+        }
+    }
+
     fun tryForwardTcpPort(localIp: String, localPort: Int): UpnpPortMappingResult {
+        return tryForwardTcpPortWithLocations(localIp, localPort, locationsOverride = null)
+    }
+
+    internal fun tryForwardTcpPortWithLocations(
+        localIp: String,
+        localPort: Int,
+        locationsOverride: List<String>?
+    ): UpnpPortMappingResult {
         if (localIp.isBlank() || localPort !in 1..65535) {
             return UpnpPortMappingResult(false, statusMessage = "Unavailable (missing local LAN IP)")
         }
 
-        val locations = discoverIgdLocations()
+        val locations = locationsOverride ?: discoverIgdLocations()
         if (locations.isEmpty()) {
             return UpnpPortMappingResult(false, statusMessage = "No UPnP IGD router found")
         }
@@ -54,6 +82,15 @@ object UpnpPortMapper {
                     externalPort = localPort
                 )
                 if (mapped) {
+                    synchronized(mappingLock) {
+                        activeMapping = ActiveUpnpMapping(
+                            controlUrl = controlUrl,
+                            serviceType = serviceType,
+                            externalPort = localPort,
+                            internalIp = localIp,
+                            internalPort = localPort
+                        )
+                    }
                     val extIp = queryExternalIpAddress(controlUrl, serviceType)
                     return UpnpPortMappingResult(
                         success = true,
@@ -68,6 +105,23 @@ object UpnpPortMapper {
         }
 
         return UpnpPortMappingResult(false, statusMessage = "Gateway refused or unsupported")
+    }
+
+    fun deleteActivePortMapping(): Boolean {
+        val mapping = synchronized(mappingLock) {
+            val current = activeMapping
+            activeMapping = null
+            current
+        } ?: return false
+        return try {
+            sendDeletePortMapping(
+                controlUrl = mapping.controlUrl,
+                serviceType = mapping.serviceType,
+                externalPort = mapping.externalPort
+            )
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun discoverIgdLocations(): List<String> {
@@ -179,6 +233,39 @@ object UpnpPortMapper {
             .build()
         httpClient.newCall(req).execute().use { resp ->
             return resp.isSuccessful
+        }
+    }
+
+    fun sendDeletePortMapping(
+        controlUrl: String,
+        serviceType: String,
+        externalPort: Int
+    ): Boolean {
+        if (controlUrl.isBlank() || serviceType.isBlank() || externalPort !in 1..65535) {
+            return false
+        }
+        val soap = """<?xml version="1.0"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:DeletePortMapping xmlns:u="$serviceType">
+      <NewRemoteHost></NewRemoteHost>
+      <NewExternalPort>$externalPort</NewExternalPort>
+      <NewProtocol>TCP</NewProtocol>
+    </u:DeletePortMapping>
+  </s:Body>
+</s:Envelope>"""
+        val req = Request.Builder()
+            .url(controlUrl)
+            .addHeader("Content-Type", "text/xml; charset=\"utf-8\"")
+            .addHeader("SOAPACTION", "\"$serviceType#DeletePortMapping\"")
+            .post(soap.toRequestBody("text/xml; charset=utf-8".toMediaType()))
+            .build()
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                resp.isSuccessful
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 

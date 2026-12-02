@@ -348,4 +348,219 @@ class MeshSecurityUnitVerificationTest {
         )
         assertFalse(rejectedUi.isBroadcastTimeout)
     }
+
+    @Test
+    fun upnpDeletePortMappingSendsSoapDeleteForCreatedMapping() {
+        UpnpPortMapper.clearActiveMappingStateForTesting()
+        val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+        val soapActions = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val bodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+
+        val igdThread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val conn = try { server.accept() } catch (_: Exception) { break }
+                    conn.use { s ->
+                        val input = s.getInputStream().bufferedReader(Charsets.UTF_8)
+                        val requestLine = input.readLine() ?: return@use
+                        val headers = mutableMapOf<String, String>()
+                        var contentLen = 0
+                        while (true) {
+                            val h = input.readLine() ?: break
+                            if (h.isEmpty()) break
+                            val idx = h.indexOf(':')
+                            if (idx > 0) {
+                                val k = h.substring(0, idx).trim().lowercase()
+                                val v = h.substring(idx + 1).trim()
+                                headers[k] = v
+                                if (k == "content-length") contentLen = v.toIntOrNull() ?: 0
+                            }
+                        }
+                        val bodyBuf = CharArray(contentLen)
+                        var readSoFar = 0
+                        while (readSoFar < contentLen) {
+                            val r = input.read(bodyBuf, readSoFar, contentLen - readSoFar)
+                            if (r <= 0) break
+                            readSoFar += r
+                        }
+                        val body = String(bodyBuf, 0, readSoFar)
+                        headers["soapaction"]?.let { soapActions.add(it) }
+                        if (body.isNotEmpty()) bodies.add(body)
+
+                        val respXml = when {
+                            requestLine.contains("igd.xml") -> """
+                                <root><device><serviceList><service>
+                                    <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+                                    <controlURL>/upnp/control/WANIPConn1</controlURL>
+                                </service></serviceList></device></root>
+                            """.trimIndent()
+                            headers["soapaction"]?.contains("GetExternalIPAddress") == true -> """
+                                <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+                                  <s:Body><u:GetExternalIPAddressResponse xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1">
+                                    <NewExternalIPAddress>203.0.113.5</NewExternalIPAddress>
+                                  </u:GetExternalIPAddressResponse></s:Body>
+                                </s:Envelope>
+                            """.trimIndent()
+                            headers["soapaction"]?.contains("DeletePortMapping") == true -> """
+                                <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+                                  <s:Body><u:DeletePortMappingResponse xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1"/></s:Body>
+                                </s:Envelope>
+                            """.trimIndent()
+                            else -> """
+                                <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/">
+                                  <s:Body><u:AddPortMappingResponse xmlns:u="urn:schemas-upnp-org:service:WANIPConnection:1"/></s:Body>
+                                </s:Envelope>
+                            """.trimIndent()
+                        }
+                        val respBytes = respXml.toByteArray(Charsets.UTF_8)
+                        val out = s.getOutputStream()
+                        out.write(
+                            ("HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: text/xml; charset=utf-8\r\n" +
+                                "Content-Length: ${respBytes.size}\r\n" +
+                                "Connection: close\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                        )
+                        out.write(respBytes)
+                        out.flush()
+                    }
+                }
+            } catch (_: Exception) {}
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val result = UpnpPortMapper.tryForwardTcpPortWithLocations(
+                localIp = "192.168.1.44",
+                localPort = 8080,
+                locationsOverride = listOf("http://127.0.0.1:${server.localPort}/igd.xml")
+            )
+            assertTrue(result.success)
+            assertEquals("203.0.113.5", result.externalIp)
+            assertNotNull(UpnpPortMapper.getActiveMapping())
+
+            val deleted = UpnpPortMapper.deleteActivePortMapping()
+            assertTrue("deleteActivePortMapping must succeed against router control URL", deleted)
+            assertEquals(null, UpnpPortMapper.getActiveMapping())
+
+            assertTrue(soapActions.any { it.contains("#AddPortMapping") })
+            assertTrue(soapActions.any { it.contains("#DeletePortMapping") })
+            assertTrue(
+                "SOAP body must specify NewExternalPort 8080 and TCP",
+                bodies.any {
+                    it.contains("DeletePortMapping") &&
+                        it.contains("<NewExternalPort>8080</NewExternalPort>") &&
+                        it.contains("<NewProtocol>TCP</NewProtocol>")
+                }
+            )
+        } finally {
+            UpnpPortMapper.clearActiveMappingStateForTesting()
+            try { server.close() } catch (_: Exception) {}
+            igdThread.join(1000)
+        }
+    }
+
+    @Test
+    fun exitRelayRestrictsTunnelsToSameLocalNetworkUnlessRemoteAllowed() {
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("127.0.0.1")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("192.168.1.12")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("10.0.2.15")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("172.16.5.9")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("169.254.1.2")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("fe80::1")))
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(InetAddress.getByName("fd12:3456:789a::1")))
+
+        // Public WAN & CGNAT addresses are NOT same local network
+        val wanIp = InetAddress.getByName("198.51.100.42")
+        val cgnatIp = InetAddress.getByName("100.64.0.10")
+        val wanV6Ip = InetAddress.getByName("2001:db8::99")
+        val lanIp = InetAddress.getByName("192.168.1.50")
+        assertFalse(MeshTunnelProtocol.isSameLocalNetworkAddress(wanIp))
+        assertFalse(MeshTunnelProtocol.isSameLocalNetworkAddress(cgnatIp))
+        assertFalse(MeshTunnelProtocol.isSameLocalNetworkAddress(wanV6Ip))
+        assertFalse(MeshTunnelProtocol.isSameLocalNetworkAddress(null))
+
+        // Authorization matrix
+        assertFalse(MeshTunnelProtocol.isExitPeerAuthorized(wanIp, allowExitRelay = true, allowRemoteInternetExit = false))
+        assertFalse(MeshTunnelProtocol.isExitPeerAuthorized(cgnatIp, allowExitRelay = true, allowRemoteInternetExit = false))
+        assertFalse(MeshTunnelProtocol.isExitPeerAuthorized(wanV6Ip, allowExitRelay = true, allowRemoteInternetExit = false))
+        assertTrue(MeshTunnelProtocol.isExitPeerAuthorized(wanIp, allowExitRelay = true, allowRemoteInternetExit = true))
+        assertTrue(MeshTunnelProtocol.isExitPeerAuthorized(lanIp, allowExitRelay = true, allowRemoteInternetExit = false))
+        assertFalse(MeshTunnelProtocol.isExitPeerAuthorized(lanIp, allowExitRelay = false, allowRemoteInternetExit = true))
+
+        // Responder policy evaluation (handshake advertisement + tunnel/DoH deny reasons)
+        val wanBlocked = MeshTunnelProtocol.evaluateExitRelayAccess(
+            clientAddress = wanIp,
+            allowExitRelay = true,
+            allowRemoteInternetExit = false
+        )
+        assertFalse(wanBlocked.allowed)
+        assertFalse(wanBlocked.supportsExitRelayAdvertised)
+        assertEquals("Exit relay is restricted to same-local-network peers", wanBlocked.denyReason)
+
+        val wanPermitted = MeshTunnelProtocol.evaluateExitRelayAccess(
+            clientAddress = wanIp,
+            allowExitRelay = true,
+            allowRemoteInternetExit = true
+        )
+        assertTrue(wanPermitted.allowed)
+        assertTrue(wanPermitted.supportsExitRelayAdvertised)
+        assertEquals(null, wanPermitted.denyReason)
+
+        val lanAllowed = MeshTunnelProtocol.evaluateExitRelayAccess(
+            clientAddress = lanIp,
+            allowExitRelay = true,
+            allowRemoteInternetExit = false
+        )
+        assertTrue(lanAllowed.allowed)
+        assertTrue(lanAllowed.supportsExitRelayAdvertised)
+
+        val exitOff = MeshTunnelProtocol.evaluateExitRelayAccess(
+            clientAddress = lanIp,
+            allowExitRelay = false,
+            allowRemoteInternetExit = true
+        )
+        assertFalse(exitOff.allowed)
+        assertFalse(exitOff.supportsExitRelayAdvertised)
+        assertEquals("Exit relay disabled on this node", exitOff.denyReason)
+    }
+
+    @Test
+    fun tofuKeyPinSavesFirstKeyAndMarksKeyChangesUnverified() {
+        val id1 = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 1).toByte() })
+        val id2 = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 99).toByte() })
+
+        // First time seen: pins key and marks Signed (verified)
+        val firstSeen = MeshTunnelProtocol.evaluateTofuKeyPin(
+            existingPinnedPubKeyHex = null,
+            incomingVerifiedPubKeyHex = id1.publicKeyHex
+        )
+        assertEquals(MeshTunnelProtocol.TofuKeyStatus.FIRST_SEEN_PINNED, firstSeen.status)
+        assertTrue(firstSeen.isIdentityVerified)
+        assertFalse(firstSeen.identityKeyChanged)
+        assertEquals(id1.publicKeyHex, firstSeen.pinnedPubKeyHex)
+        assertEquals(id1.fingerprint, firstSeen.pinnedFingerprint)
+
+        // Subsequent connection with matching key: stays Signed (verified)
+        val matched = MeshTunnelProtocol.evaluateTofuKeyPin(
+            existingPinnedPubKeyHex = firstSeen.pinnedPubKeyHex,
+            incomingVerifiedPubKeyHex = id1.publicKeyHex
+        )
+        assertEquals(MeshTunnelProtocol.TofuKeyStatus.MATCHED, matched.status)
+        assertTrue(matched.isIdentityVerified)
+        assertFalse(matched.identityKeyChanged)
+
+        // Subsequent connection where peer key changes: flagged KEY_CHANGED, marked Unverified, preserves first-seen pin
+        val changed = MeshTunnelProtocol.evaluateTofuKeyPin(
+            existingPinnedPubKeyHex = firstSeen.pinnedPubKeyHex,
+            incomingVerifiedPubKeyHex = id2.publicKeyHex
+        )
+        assertEquals(MeshTunnelProtocol.TofuKeyStatus.KEY_CHANGED, changed.status)
+        assertFalse("Changed key must mark peer Unverified", changed.isIdentityVerified)
+        assertTrue(changed.identityKeyChanged)
+        assertEquals(id1.publicKeyHex, changed.pinnedPubKeyHex)
+        assertEquals(id1.fingerprint, changed.pinnedFingerprint)
+        assertEquals(id2.fingerprint, changed.currentFingerprint)
+    }
 }

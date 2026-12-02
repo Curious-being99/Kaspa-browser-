@@ -101,6 +101,19 @@ class NetworkDiscoveryManager(
     private var scanTimeoutJob: Job? = null
     private val discoveredNsdPeerKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val discoveredHandshakeKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val nodePrefs by lazy {
+        context.getSharedPreferences("kaspa_node_prefs", Context.MODE_PRIVATE)
+    }
+
+    @Volatile
+    private var allowInternetConnections: Boolean = try {
+        nodePrefs.getBoolean("allow_internet_connections", false)
+    } catch (_: Exception) {
+        false
+    }
+
+    @Volatile
+    private var daemonRunningForUpnp: Boolean = false
 
     init {
         monitorNetworkConnectivity()
@@ -240,6 +253,43 @@ class NetworkDiscoveryManager(
         )
     }
 
+    fun updateAllowInternetConnections(enabled: Boolean, daemonRunning: Boolean, listeningPort: Int) {
+        allowInternetConnections = enabled
+        daemonRunningForUpnp = daemonRunning
+        currentListeningPort = listeningPort
+        if (enabled && daemonRunning) {
+            scheduleWanProbe(listeningPort)
+        } else {
+            releaseUpnpPortMappingAsync()
+        }
+    }
+
+    fun onDaemonStarted(listeningPort: Int) {
+        daemonRunningForUpnp = true
+        scheduleWanProbe(listeningPort)
+    }
+
+    fun onDaemonStopped() {
+        daemonRunningForUpnp = false
+        releaseUpnpPortMappingAsync()
+    }
+
+    fun releaseUpnpPortMappingAsync() {
+        wanProbeJob?.cancel()
+        scope.launch(Dispatchers.IO) {
+            releaseUpnpPortMappingNow()
+        }
+    }
+
+    suspend fun releaseUpnpPortMappingNow() = withContext(Dispatchers.IO) {
+        UpnpPortMapper.deleteActivePortMapping()
+        _networkState.value = _networkState.value.copy(
+            upnpStatus = if (allowInternetConnections) "Mapping removed" else "Off (Local network only)",
+            publicPort = 0,
+            wanReachable = false
+        )
+    }
+
     fun scheduleWanProbe(listeningPort: Int) {
         currentListeningPort = listeningPort
         wanProbeJob?.cancel()
@@ -257,8 +307,27 @@ class NetworkDiscoveryManager(
             return@withContext
         }
 
+        if (!allowInternetConnections) {
+            UpnpPortMapper.deleteActivePortMapping()
+            _networkState.value = _networkState.value.copy(
+                localIpV4Address = localIp,
+                publicIpV4 = "",
+                publicPort = 0,
+                globalIpV6 = globalIpv6,
+                upnpStatus = "Off (Local network only)",
+                wanReachable = false,
+                natType = when {
+                    !cur.isConnected -> "Offline / Disconnected"
+                    cur.isCellular -> "Cellular · Local-only mesh"
+                    cur.isWifi -> "Local Wi-Fi Subnet"
+                    else -> cur.natType
+                }
+            )
+            return@withContext
+        }
+
         val stunResult = StunNatDiscovery.discoverPublicEndpoint()
-        val upnpResult = if (cur.isWifi && localIp.isNotBlank() && listeningPort > 0) {
+        val upnpResult = if (allowInternetConnections && daemonRunningForUpnp && cur.isWifi && localIp.isNotBlank() && listeningPort > 0) {
             UpnpPortMapper.tryForwardTcpPort(localIp, listeningPort)
         } else {
             null
@@ -611,6 +680,7 @@ class NetworkDiscoveryManager(
             val verifiedIdentity: Boolean
             val verifiedFingerprint: String
             val verifiedPubKeyHex: String
+            val presentedUnverifiedKeyHex: String
 
             if (encryptedResult != null) {
                 val (rtt, caps) = encryptedResult
@@ -621,6 +691,7 @@ class NetworkDiscoveryManager(
                 verifiedIdentity = caps.identityVerified && caps.identityFingerprint.isNotBlank()
                 verifiedFingerprint = if (verifiedIdentity) caps.identityFingerprint else ""
                 verifiedPubKeyHex = if (verifiedIdentity) caps.identityPubKeyHex else ""
+                presentedUnverifiedKeyHex = caps.unverifiedPresentedPubKeyHex
                 regionLabel = buildString {
                     append(if (caps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2")
                     if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
@@ -676,10 +747,17 @@ class NetworkDiscoveryManager(
                 verifiedIdentity = false
                 verifiedFingerprint = ""
                 verifiedPubKeyHex = ""
+                presentedUnverifiedKeyHex = ""
                 regionLabel = if (exitSupported) "Exit Relay · Local Subnet (NSD / mDNS)" else "Local Subnet (NSD / mDNS)"
             }
 
             if (remotePeerId != currentLocalPeerId && !(host == _networkState.value.localIpV4Address && port == currentListeningPort)) {
+                val tofuEval = MeshTunnelProtocol.resolveAndPinPeerIdentity(
+                    context = context,
+                    peerId = remotePeerId,
+                    incomingVerifiedPubKeyHex = if (verifiedIdentity) verifiedPubKeyHex else null,
+                    incomingRawPubKeyHexIfFailed = presentedUnverifiedKeyHex
+                )
                 val formattedMultiaddr = if (host.contains(":")) "/ip6/$host/tcp/$port" else "/ip4/$host/tcp/$port"
                 val peerEntity = PeerEntity(
                     peerId = remotePeerId,
@@ -690,9 +768,11 @@ class NetworkDiscoveryManager(
                     blocksShared = blocksShared,
                     region = regionLabel,
                     isBootstrap = false,
-                    isIdentityVerified = verifiedIdentity,
-                    identityFingerprint = verifiedFingerprint,
-                    identityPubKeyHex = verifiedPubKeyHex
+                    isIdentityVerified = tofuEval.isIdentityVerified,
+                    identityFingerprint = tofuEval.currentFingerprint.ifBlank { verifiedFingerprint },
+                    identityPubKeyHex = if (tofuEval.isIdentityVerified) verifiedPubKeyHex else "",
+                    identityKeyChanged = tofuEval.identityKeyChanged,
+                    pinnedIdentityFingerprint = tofuEval.pinnedFingerprint
                 )
                 database.peerDao().insertPeers(listOf(peerEntity))
                 discoveredHandshakeKeys.add("$host:$port")

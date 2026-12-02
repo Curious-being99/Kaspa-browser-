@@ -51,6 +51,8 @@ class LocalNodeManager(
         private const val KEY_ALLOW_EXIT_RELAY = "allow_exit_relay"
         private const val KEY_WIFI_ONLY_RELAY = "wifi_only_relay"
         private const val KEY_DAEMON_ENABLED = "daemon_enabled"
+        private const val KEY_ALLOW_INTERNET_CONNECTIONS = "allow_internet_connections"
+        private const val KEY_ALLOW_REMOTE_EXIT_PEERS = "allow_remote_exit_peers"
 
         @Volatile
         var activeInstance: LocalNodeManager? = null
@@ -147,6 +149,14 @@ class LocalNodeManager(
         nodePrefs.getBoolean(KEY_DAEMON_ENABLED, false)
     } catch (_: Exception) { false }
 
+    private val initialAllowInternetConnections = try {
+        nodePrefs.getBoolean(KEY_ALLOW_INTERNET_CONNECTIONS, false)
+    } catch (_: Exception) { false }
+
+    private val initialAllowRemoteExitPeers = try {
+        nodePrefs.getBoolean(KEY_ALLOW_REMOTE_EXIT_PEERS, false)
+    } catch (_: Exception) { false }
+
     private val _metrics = MutableStateFlow(
         NetworkMetrics(
             localNodeId = localNodeId,
@@ -177,7 +187,9 @@ class LocalNodeManager(
             serviceIsolatedActive = false,
             nodeX25519PubKeyHex = nodeKeyPair?.publicKeyHex ?: "",
             nodeIdentityFingerprint = nodeIdentityKeyPair?.fingerprint ?: "",
-            nodeIdentityPubKeyHex = nodeIdentityKeyPair?.publicKeyHex ?: ""
+            nodeIdentityPubKeyHex = nodeIdentityKeyPair?.publicKeyHex ?: "",
+            allowInternetConnections = initialAllowInternetConnections,
+            allowRemoteExitPeers = initialAllowRemoteExitPeers
         )
     )
     val metrics: StateFlow<NetworkMetrics> = _metrics.asStateFlow()
@@ -495,6 +507,12 @@ class LocalNodeManager(
                     }
                 }
                 val idVerified = caps.identityVerified && caps.identityFingerprint.isNotBlank()
+                val tofuEval = MeshTunnelProtocol.resolveAndPinPeerIdentity(
+                    context = context,
+                    peerId = peer.peerId,
+                    incomingVerifiedPubKeyHex = if (idVerified) caps.identityPubKeyHex else null,
+                    incomingRawPubKeyHexIfFailed = caps.unverifiedPresentedPubKeyHex
+                )
                 database.peerDao().insertPeers(
                     listOf(
                         peer.copy(
@@ -503,14 +521,16 @@ class LocalNodeManager(
                             isOnline = true,
                             blocksShared = caps.pinnedBlocks.coerceAtLeast(peer.blocksShared),
                             region = updatedRegion,
-                            isIdentityVerified = idVerified,
-                            identityFingerprint = if (idVerified) caps.identityFingerprint else "",
-                            identityPubKeyHex = if (idVerified) caps.identityPubKeyHex else ""
+                            isIdentityVerified = tofuEval.isIdentityVerified,
+                            identityFingerprint = tofuEval.currentFingerprint.ifBlank { if (idVerified) caps.identityFingerprint else "" },
+                            identityPubKeyHex = if (tofuEval.isIdentityVerified) caps.identityPubKeyHex else "",
+                            identityKeyChanged = tofuEval.identityKeyChanged,
+                            pinnedIdentityFingerprint = tofuEval.pinnedFingerprint.ifBlank { peer.pinnedIdentityFingerprint }
                         )
                     )
                 )
             } else {
-                // Fall back to direct TCP / HTTP probe only for the exact peer host:port
+                // Fall back to direct TCP probe without mutating pinned TOFU warning if offline
                 val start = System.currentTimeMillis()
                 var isOnline = false
                 var latency = 0L
@@ -604,7 +624,7 @@ class LocalNodeManager(
                 recalculateSwarmMetrics()
 
                 discoveryManager.startLocalDiscoveryBroadcast(listeningPort, localNodeId)
-                discoveryManager.scheduleWanProbe(listeningPort)
+                discoveryManager.onDaemonStarted(listeningPort)
 
                 while (daemonServerSocket != null && !server.isClosed) {
                     try {
@@ -688,6 +708,12 @@ class LocalNodeManager(
                                     val port = if (clientCaps.listeningPort in 1..65535) clientCaps.listeningPort else client.port
                                     val formattedAddr = if (remoteHostAddr.contains(":")) "/ip6/$remoteHostAddr/tcp/$port" else "/ip4/$remoteHostAddr/tcp/$port"
                                     val idVerified = clientCaps.identityVerified && clientCaps.identityFingerprint.isNotBlank()
+                                    val tofuEval = MeshTunnelProtocol.resolveAndPinPeerIdentity(
+                                        context = context,
+                                        peerId = clientCaps.peerId,
+                                        incomingVerifiedPubKeyHex = if (idVerified) clientCaps.identityPubKeyHex else null,
+                                        incomingRawPubKeyHexIfFailed = clientCaps.unverifiedPresentedPubKeyHex
+                                    )
                                     database.peerDao().insertPeers(
                                         listOf(
                                             PeerEntity(
@@ -699,16 +725,19 @@ class LocalNodeManager(
                                                 blocksShared = clientCaps.pinnedBlocks.coerceAtLeast(0),
                                                 region = if (clientCaps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2",
                                                 isBootstrap = false,
-                                                isIdentityVerified = idVerified,
-                                                identityFingerprint = if (idVerified) clientCaps.identityFingerprint else "",
-                                                identityPubKeyHex = if (idVerified) clientCaps.identityPubKeyHex else ""
+                                                isIdentityVerified = tofuEval.isIdentityVerified,
+                                                identityFingerprint = tofuEval.currentFingerprint.ifBlank { if (idVerified) clientCaps.identityFingerprint else "" },
+                                                identityPubKeyHex = if (tofuEval.isIdentityVerified) clientCaps.identityPubKeyHex else "",
+                                                identityKeyChanged = tofuEval.identityKeyChanged,
+                                                pinnedIdentityFingerprint = tofuEval.pinnedFingerprint
                                             )
                                         )
                                     )
                                 } catch (_: Exception) {}
                             }
                         }
-                    }
+                    },
+                    allowRemoteInternetExit = { _metrics.value.allowRemoteExitPeers }
                 )
                 return@withContext
             }
@@ -848,6 +877,7 @@ class LocalNodeManager(
 
     private fun stopLocalDaemon() {
         discoveryManager.stopLocalDiscovery()
+        discoveryManager.onDaemonStopped()
         daemonSocketBound = false
         try {
             daemonServerSocket?.close()
@@ -916,6 +946,29 @@ class LocalNodeManager(
     fun setWifiOnlyRelay(wifiOnly: Boolean) {
         nodePrefs.edit().putBoolean(KEY_WIFI_ONLY_RELAY, wifiOnly).apply()
         _metrics.value = _metrics.value.copy(wifiOnlyRelay = wifiOnly)
+        recalculateSwarmMetrics()
+    }
+
+    fun setAllowInternetConnections(enabled: Boolean) {
+        nodePrefs.edit().putBoolean(KEY_ALLOW_INTERNET_CONNECTIONS, enabled).apply()
+        val daemonActive = daemonSocketBound && _metrics.value.isDaemonRunning
+        _metrics.value = _metrics.value.copy(
+            allowInternetConnections = enabled,
+            upnpStatus = if (!enabled) "Off (Local network only)" else _metrics.value.upnpStatus,
+            wanReachable = if (!enabled) false else _metrics.value.wanReachable,
+            publicPort = if (!enabled) 0 else _metrics.value.publicPort
+        )
+        discoveryManager.updateAllowInternetConnections(
+            enabled = enabled,
+            daemonRunning = daemonActive,
+            listeningPort = listeningPort
+        )
+        recalculateSwarmMetrics()
+    }
+
+    fun setAllowRemoteExitPeers(enabled: Boolean) {
+        nodePrefs.edit().putBoolean(KEY_ALLOW_REMOTE_EXIT_PEERS, enabled).apply()
+        _metrics.value = _metrics.value.copy(allowRemoteExitPeers = enabled)
         recalculateSwarmMetrics()
     }
 

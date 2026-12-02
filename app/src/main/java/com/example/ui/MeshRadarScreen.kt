@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.SensorsOff
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -268,8 +269,10 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
             // Real Internet Connection & Exit Relay Controls
             MeshInternetConnectionCard(
                 metrics = metrics,
+                onToggleAllowInternetConnections = { viewModel.setAllowInternetConnections(it) },
                 onToggleAllowExitRelay = { viewModel.setAllowExitRelay(it) },
                 onToggleWifiOnly = { viewModel.setWifiOnlyRelay(it) },
+                onToggleRemoteExitPeers = { viewModel.setAllowRemoteExitPeers(it) },
                 onToggleBrowserExit = { viewModel.setUseExitPeerForBrowser(it) },
                 onDisconnectExit = { viewModel.disconnectExitPeer() }
             )
@@ -291,16 +294,17 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val verifiedPeersCount = peers.count {
+                    val signedPeersCount = peers.count {
                         it.isOnline &&
                             it.peerId != metrics.localNodeId &&
                             it.isIdentityVerified &&
+                            !it.identityKeyChanged &&
                             it.identityFingerprint.isNotBlank()
                     }
                     RealMetricTile(
                         label = "Remote Peers",
                         value = "${metrics.activePeers}",
-                        unit = "$verifiedPeersCount Verified · ${metrics.activePeers} Online",
+                        unit = "$signedPeersCount Signed · ${metrics.activePeers} Online",
                         icon = Icons.Default.Hub,
                         color = if (metrics.activePeers > 0) EmeraldMesh else TextSecondary,
                         modifier = Modifier.weight(1f)
@@ -760,10 +764,24 @@ fun MeshInternetConnectionCard(
     onToggleAllowExitRelay: (Boolean) -> Unit,
     onToggleWifiOnly: (Boolean) -> Unit,
     onToggleBrowserExit: (Boolean) -> Unit,
-    onDisconnectExit: () -> Unit
+    onDisconnectExit: () -> Unit,
+    onToggleAllowInternetConnections: (Boolean) -> Unit = {},
+    onToggleRemoteExitPeers: (Boolean) -> Unit = {}
 ) {
+    var showEnableInternetConnectionsConfirm by remember { mutableStateOf(false) }
     var showEnableExitRelayConfirm by remember { mutableStateOf(false) }
+    var showEnableRemoteExitPeersConfirm by remember { mutableStateOf(false) }
     var showEnableBrowserExitConfirm by remember { mutableStateOf(false) }
+
+    if (showEnableInternetConnectionsConfirm) {
+        AllowInternetConnectionsWarningDialog(
+            onDismiss = { showEnableInternetConnectionsConfirm = false },
+            onConfirm = {
+                showEnableInternetConnectionsConfirm = false
+                onToggleAllowInternetConnections(true)
+            }
+        )
+    }
 
     if (showEnableExitRelayConfirm) {
         ExitRelayShareWarningDialog(
@@ -771,6 +789,16 @@ fun MeshInternetConnectionCard(
             onConfirm = {
                 showEnableExitRelayConfirm = false
                 onToggleAllowExitRelay(true)
+            }
+        )
+    }
+
+    if (showEnableRemoteExitPeersConfirm) {
+        RemoteExitPeersWarningDialog(
+            onDismiss = { showEnableRemoteExitPeersConfirm = false },
+            onConfirm = {
+                showEnableRemoteExitPeersConfirm = false
+                onToggleRemoteExitPeers(true)
             }
         )
     }
@@ -794,7 +822,7 @@ fun MeshInternetConnectionCard(
         shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
             1.dp,
-            if (metrics.allowExitRelay || metrics.useExitPeerForBrowser) {
+            if (metrics.allowInternetConnections || metrics.allowExitRelay || metrics.useExitPeerForBrowser) {
                 EmeraldMesh.copy(alpha = 0.45f)
             } else {
                 SurfaceCardBorder
@@ -805,27 +833,87 @@ fun MeshInternetConnectionCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.Router,
-                    contentDescription = "Nearby Network Internet Sharing",
+                    contentDescription = "Mesh Network Reachability",
                     tint = ElectricCyan,
                     modifier = Modifier.size(20.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Nearby Network Internet Sharing",
+                        text = if (metrics.allowInternetConnections) {
+                            "Internet-Reachable Mesh Sharing"
+                        } else {
+                            "Nearby Network Internet Sharing"
+                        },
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
                         color = TextPrimary
                     )
                     Text(
-                        text = "Works with nearby devices on the same network · Ports 80/443 only",
+                        text = if (metrics.allowInternetConnections) {
+                            "Reachable from the internet · Ports 80/443 only"
+                        } else {
+                            "Works with nearby devices on the same network · Ports 80/443 only"
+                        },
                         fontSize = 11.sp,
-                        color = TextSecondary
+                        color = if (metrics.allowInternetConnections) ElectricCyan else TextSecondary
                     )
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
+
+            // Option 0: Allow inbound P2P connections from the internet via router UPnP port forwarding
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, SurfaceCardBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Allow connections from the internet",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (metrics.allowInternetConnections) {
+                                "On · UPnP: ${metrics.upnpStatus}"
+                            } else {
+                                "Off · Local network discovery only (UPnP closed)"
+                            },
+                            fontSize = 10.sp,
+                            color = if (metrics.allowInternetConnections) ElectricCyan else TextSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Switch(
+                        checked = metrics.allowInternetConnections,
+                        onCheckedChange = { enabled ->
+                            if (enabled && !metrics.allowInternetConnections) {
+                                showEnableInternetConnectionsConfirm = true
+                            } else {
+                                onToggleAllowInternetConnections(enabled)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianBg,
+                            checkedTrackColor = ElectricCyan
+                        ),
+                        modifier = Modifier.testTag("allow_internet_connections_switch")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Option 1: Act as an Exit Relay Peer
             Surface(
@@ -907,6 +995,48 @@ fun MeshInternetConnectionCard(
                                     checkedTrackColor = ElectricCyan
                                 ),
                                 modifier = Modifier.testTag("wifi_only_relay_switch")
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider(color = SurfaceCardBorder)
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Allow internet peers to use exit relay",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary
+                                )
+                                Text(
+                                    text = if (metrics.allowRemoteExitPeers) {
+                                        "Internet peers allowed · External IPs can tunnel web traffic"
+                                    } else {
+                                        "Off · Same local network peers only"
+                                    },
+                                    fontSize = 10.sp,
+                                    color = if (metrics.allowRemoteExitPeers) AmberCentral else TextSecondary
+                                )
+                            }
+                            Switch(
+                                checked = metrics.allowRemoteExitPeers,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && !metrics.allowRemoteExitPeers) {
+                                        showEnableRemoteExitPeersConfirm = true
+                                    } else {
+                                        onToggleRemoteExitPeers(enabled)
+                                    }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = ObsidianBg,
+                                    checkedTrackColor = AmberCentral
+                                ),
+                                modifier = Modifier.testTag("remote_exit_peers_switch")
                             )
                         }
                     }
@@ -1032,6 +1162,106 @@ fun ExitRelayShareWarningDialog(
             TextButton(
                 onClick = onDismiss,
                 modifier = Modifier.testTag("cancel_exit_relay_dialog_button")
+            ) {
+                Text("Cancel", color = TextMuted)
+            }
+        },
+        containerColor = SurfaceDark,
+        shape = RoundedCornerShape(24.dp)
+    )
+}
+
+@Composable
+fun AllowInternetConnectionsWarningDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Allow Internet Connections?",
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "This opens a port on your router so anyone on the internet can reach this device.",
+                    fontSize = 13.sp,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "When this setting is turned off or the mesh node stops, the UPnP router mapping is deleted automatically.",
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan),
+                modifier = Modifier.testTag("confirm_internet_connections_dialog_button")
+            ) {
+                Text("Allow", color = ObsidianBg, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_internet_connections_dialog_button")
+            ) {
+                Text("Cancel", color = TextMuted)
+            }
+        },
+        containerColor = SurfaceDark,
+        shape = RoundedCornerShape(24.dp)
+    )
+}
+
+@Composable
+fun RemoteExitPeersWarningDialog(
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Allow Internet Exit Peers?",
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Peers outside your local Wi-Fi or LAN will be able to tunnel web traffic through your internet connection and public IP address.",
+                    fontSize = 13.sp,
+                    color = TextPrimary
+                )
+                Text(
+                    text = "Keep this off if you only want nearby devices on the same local network to use your exit relay.",
+                    fontSize = 11.sp,
+                    color = TextSecondary
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = AmberCentral),
+                modifier = Modifier.testTag("confirm_remote_exit_peers_dialog_button")
+            ) {
+                Text("Allow Internet Peers", color = ObsidianBg, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_remote_exit_peers_dialog_button")
             ) {
                 Text("Cancel", color = TextMuted)
             }
@@ -1173,6 +1403,9 @@ fun RealPeerItemCard(
     val isExitCapable = peer.region.contains("Exit Relay", ignoreCase = true)
     val canDirectDial = !isBlePeer && extractIpAndPort(peer.multiaddress) != null
 
+    val alertRed = Color(0xFFEF4444)
+    val isSignedIdentity = peer.isIdentityVerified && !peer.identityKeyChanged && peer.identityFingerprint.isNotBlank()
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -1181,7 +1414,11 @@ fun RealPeerItemCard(
         shape = RoundedCornerShape(14.dp),
         border = BorderStroke(
             1.dp,
-            if (isActiveExit) ElectricCyan.copy(alpha = 0.65f) else SurfaceCardBorder
+            when {
+                peer.identityKeyChanged -> alertRed.copy(alpha = 0.7f)
+                isActiveExit -> ElectricCyan.copy(alpha = 0.65f)
+                else -> SurfaceCardBorder
+            }
         )
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -1200,6 +1437,7 @@ fun RealPeerItemCard(
                             .clip(CircleShape)
                             .background(
                                 when {
+                                    peer.identityKeyChanged -> alertRed.copy(alpha = 0.2f)
                                     isActiveExit -> ElectricCyan.copy(alpha = 0.2f)
                                     isExitCapable -> VioletBridge.copy(alpha = 0.15f)
                                     isBlePeer -> ElectricCyan.copy(alpha = 0.15f)
@@ -1211,6 +1449,7 @@ fun RealPeerItemCard(
                     ) {
                         Icon(
                             imageVector = when {
+                                peer.identityKeyChanged -> Icons.Default.Warning
                                 isExitCapable || isActiveExit -> Icons.Default.Public
                                 isBlePeer -> Icons.Default.Bluetooth
                                 isNsdPeer -> Icons.Default.Sensors
@@ -1218,6 +1457,7 @@ fun RealPeerItemCard(
                             },
                             contentDescription = "Peer Type",
                             tint = when {
+                                peer.identityKeyChanged -> alertRed
                                 isActiveExit -> ElectricCyan
                                 isExitCapable -> VioletBridge
                                 isBlePeer -> ElectricCyan
@@ -1231,7 +1471,6 @@ fun RealPeerItemCard(
                     Spacer(modifier = Modifier.width(12.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
-                        val isIdentityVerified = peer.isIdentityVerified && peer.identityFingerprint.isNotBlank()
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = peer.name,
@@ -1245,13 +1484,21 @@ fun RealPeerItemCard(
                             Spacer(modifier = Modifier.width(6.dp))
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
-                                color = if (isIdentityVerified) EmeraldMesh.copy(alpha = 0.2f) else AmberCentral.copy(alpha = 0.2f)
+                                color = when {
+                                    isSignedIdentity -> EmeraldMesh.copy(alpha = 0.2f)
+                                    peer.identityKeyChanged -> alertRed.copy(alpha = 0.2f)
+                                    else -> AmberCentral.copy(alpha = 0.2f)
+                                }
                             ) {
                                 Text(
-                                    text = if (isIdentityVerified) "Verified" else "Unverified",
+                                    text = if (isSignedIdentity) "Signed" else "Unverified",
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isIdentityVerified) EmeraldMesh else AmberCentral,
+                                    color = when {
+                                        isSignedIdentity -> EmeraldMesh
+                                        peer.identityKeyChanged -> alertRed
+                                        else -> AmberCentral
+                                    },
                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                 )
                             }
@@ -1312,7 +1559,7 @@ fun RealPeerItemCard(
                             modifier = Modifier.clickable { onCopyAddress() }
                         )
 
-                        if (isIdentityVerified) {
+                        if (isSignedIdentity) {
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
                                 text = "Key: ${peer.identityFingerprint}",
@@ -1363,6 +1610,53 @@ fun RealPeerItemCard(
                         fontWeight = FontWeight.SemiBold,
                         color = if (peer.isOnline) EmeraldMesh else AmberCentral
                     )
+                }
+            }
+
+            if (peer.identityKeyChanged) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = alertRed.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, alertRed.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("peer_key_change_warning_${peer.peerId}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Peer key changed warning",
+                            tint = alertRed,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Warning: Peer identity key changed",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = alertRed
+                            )
+                            Text(
+                                text = buildString {
+                                    append("First seen: ")
+                                    append(peer.pinnedIdentityFingerprint.ifBlank { "Recorded key" })
+                                    if (peer.identityFingerprint.isNotBlank()) {
+                                        append(" · New: ")
+                                        append(peer.identityFingerprint)
+                                    }
+                                    append(" · Marked Unverified.")
+                                },
+                                fontSize = 10.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = TextPrimary
+                            )
+                        }
+                    }
                 }
             }
 

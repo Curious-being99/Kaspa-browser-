@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">Kazium</string>
+    <string name="news_cat_all">All</string>
+    <string name="news_cat_news">News</string>
+    <string name="news_cat_youtube">YouTube</string>
+    <string name="news_cat_reddit">Reddit</string>
+    <string name="news_cat_github">GitHub</string>
+    <string name="news_refresh_feeds">Refresh feeds</string>
+    <string name="news_syncing_updates">Syncing latest updates…</string>
+    <string name="news_empty_category">No updates in this category yet.</string>
+    <string name="news_more_stories">MORE STORIES (%1$d)</string>
+    <string name="news_lead_story">LEAD STORY</string>
+    <string name="news_featured_video">FEATURED VIDEO</string>
+    <string name="news_desk_fallback">News Desk</string>
+    <string name="news_play_video">Play video</string>
+    <string name="news_close_video">Close video</string>
 </resources>

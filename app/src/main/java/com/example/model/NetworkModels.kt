@@ -82,8 +82,10 @@ data class NetworkMetrics(
     val publicIp: String = "",
     val publicPort: Int = 0,
     val globalIpv6: String = "",
-    val upnpStatus: String = "Not checked",
-    val wanReachable: Boolean = false
+    val upnpStatus: String = "Off (Local network only)",
+    val wanReachable: Boolean = false,
+    val allowInternetConnections: Boolean = false,
+    val allowRemoteExitPeers: Boolean = false
 )
 
 data class KaspaProof(
