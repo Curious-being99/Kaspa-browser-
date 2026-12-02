@@ -37,7 +37,7 @@ class PwaLaunchUnitTest {
         assertTrue(html.contains("No internet connection"))
         assertTrue(html.contains("https://kaspa.stream"))
         assertTrue(html.contains("Retry Connection"))
-        assertTrue(html.contains("Play Offline Arcade"))
+        assertTrue(html.contains("Play Offline Game's"))
         assertTrue(html.contains("BlockDAG Runner"))
         assertTrue(html.contains("Kaspa 2048"))
     }
@@ -45,7 +45,7 @@ class PwaLaunchUnitTest {
     @Test
     fun testOfflineArcadeHtmlGeneration() {
         val html = KaspaWebViewConfigurator.generateOfflineArcadeHtml()
-        assertTrue(html.contains("Kaspa Offline Arcade"))
+        assertTrue(html.contains("Kaspa Offline Game's"))
         assertTrue(html.contains("BlockDAG Runner"))
         assertTrue(html.contains("Kaspa 2048"))
         assertTrue(html.contains("runnerCanvas"))
