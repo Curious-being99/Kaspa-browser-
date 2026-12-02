@@ -348,10 +348,9 @@ object KaziumKnowledgeBase {
             )
         }
 
-        // 7. Offline Arcade / Games
-        if (lower.contains("offline game") || lower.contains("arcade") || lower.contains("2048") || lower.contains("blockdag runner") || lower.contains("play game")) {
-            return "**$BROWSER_NAME Offline Arcade**\n\n" +
-                "• **Games Included:** **BlockDAG Runner** (high-speed jump arcade) & **Kaspa 2048** (tile strategy puzzle).\n" +
+        if (lower.contains("offline game") || lower.contains("arcade") || lower.contains("2048") || lower.contains("blockdag runner") || lower.contains("shooting bricks") || lower.contains("play game")) {
+            return "**$BROWSER_NAME Offline Game's**\n\n" +
+                "• **Games Included:** **DAG Dash** (high-speed runner), **Kaspa 2048+** (tile puzzle), & **Shooting Bricks** (arcade breaker with 5 lives).\n" +
                 "• **Access Anytime:** Visit `kaspa://offline-game` or type `/arcade` right here to launch it immediately — works with zero internet!"
         }
 

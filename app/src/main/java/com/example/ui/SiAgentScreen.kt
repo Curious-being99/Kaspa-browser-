@@ -66,7 +66,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Token
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -201,7 +201,7 @@ private val SI_AGENT_COMMANDS = listOf(
         command = "/kcc20",
         title = "KCC-20 token balances",
         description = "View balances and metadata for tracked contracts",
-        icon = Icons.Default.AutoAwesome
+        icon = Icons.Default.Token
     ),
     SiCommandItem(
         command = "/send",
@@ -235,8 +235,8 @@ private val SI_AGENT_COMMANDS = listOf(
     ),
     SiCommandItem(
         command = "/arcade",
-        title = "Offline Arcade",
-        description = "Play BlockDAG Runner & Kaspa 2048 offline",
+        title = "Offline Game's",
+        description = "Play offline games (DAG Dash, Kaspa 2048+, Shooting Bricks)",
         icon = Icons.Default.SportsEsports
     ),
     SiCommandItem(
@@ -458,7 +458,7 @@ fun SiAgentScreen(
                 InlineBotButton("Wallet Details", Icons.Default.AccountBalanceWallet, "OPEN_WALLET")
             )
             lower.contains("kcc20") || lower.contains("token balance") || lower.contains("token holdings") -> listOf(
-                InlineBotButton("Open KCC-20 Tokens", Icons.Default.AutoAwesome, "OPEN_SWAP"),
+                InlineBotButton("Open KCC-20 Tokens", Icons.Default.Token, "OPEN_SWAP"),
                 InlineBotButton("Wallet Details", Icons.Default.AccountBalanceWallet, "OPEN_WALLET")
             )
             lower.contains("swap") || lower.contains("dapp") -> listOf(
@@ -607,7 +607,7 @@ fun SiAgentScreen(
                         isCommand = true,
                         inlineButtons = listOf(
                             InlineBotButton("Vault & 2FA", Icons.Default.VerifiedUser, "OPEN_VAULT"),
-                            InlineBotButton("Offline Arcade", Icons.Default.SportsEsports, "OPEN_ARCADE"),
+                            InlineBotButton("Offline Game's", Icons.Default.SportsEsports, "OPEN_ARCADE"),
                             InlineBotButton("Wallet", Icons.Default.AccountBalanceWallet, "OPEN_WALLET")
                         )
                     )
@@ -643,7 +643,7 @@ fun SiAgentScreen(
                 viewModel.setTab(AppTab.BROWSER_GATEWAY)
                 messages.add(
                     SiAgentMessage(
-                        text = "🎮 Launched **Kazium Offline Arcade** (`kaspa://offline-game`). Enjoy **BlockDAG Runner** & **Kaspa 2048** anytime, online or offline.",
+                        text = "🎮 Launched **Kazium Offline Game's** (`kaspa://offline-game`). Enjoy **DAG Dash**, **Kaspa 2048+**, & **Shooting Bricks** anytime, online or offline.",
                         isUser = false,
                         isCommand = true
                     )
@@ -2521,7 +2521,7 @@ suspend fun executeSiAgentCommand(
                 "/kcc20 — KCC-20 balances for tracked contracts\n" +
                 "/vault — Open Password & Passkey Vault\n" +
                 "/authenticator — Open 2FA TOTP/HOTP Authenticator\n" +
-                "/arcade — Play Offline Arcade (BlockDAG Runner & Kaspa 2048)\n" +
+                "/arcade — Play Offline Game's (DAG Dash, Kaspa 2048+, Shooting Bricks)\n" +
                 "/search <query> — Search and crawl public web sources\n" +
                 "/crawl <https-url> — Extract a public HTTPS page\n" +
                 "/swap — Open the native dApp command center\n" +

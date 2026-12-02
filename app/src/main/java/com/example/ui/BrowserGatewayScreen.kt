@@ -84,7 +84,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Article
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -2149,7 +2149,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 )
                                 DropdownMenuItem(
                                     text = { Text("Si Agent", color = TextPrimary) },
-                                    leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = "Si Agent", tint = KaspaTea) },
+                                    leadingIcon = { Icon(Icons.Default.Terminal, contentDescription = "Si Agent", tint = KaspaTea) },
                                     onClick = {
                                         showBrowserMenu = false
                                         viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
@@ -2164,7 +2164,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Offline Arcade", color = TextPrimary) },
+                                    text = { Text("Offline Game's", color = TextPrimary) },
                                     leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = KaspaTea) },
                                     onClick = {
                                         showBrowserMenu = false
@@ -8025,10 +8025,12 @@ fun KaspaNewsSection(
                 .testTag("news_category_row"),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 val categories = listOf(
                     "All" to stringResource(R.string.news_cat_all),
@@ -8063,7 +8065,7 @@ fun KaspaNewsSection(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
                         ) {
                             when (catKey) {
                                 "Reddit" -> {

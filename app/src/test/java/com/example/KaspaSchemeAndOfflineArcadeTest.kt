@@ -108,7 +108,7 @@ class KaspaSchemeAndOfflineArcadeTest {
 
         val arcadePreview = SmartOmnibarEngine.getWebsitePreview("Kaspa.//offline-game")
         assertNotNull(arcadePreview)
-        assertEquals("Kaspa Offline Arcade", arcadePreview!!.title)
+        assertEquals("Kaspa Offline Game's", arcadePreview!!.title)
 
         assertFalse(KaspaPrivacyEngine.isTrackerOrAd("kas://alice.k"))
         assertFalse(KaspaPrivacyEngine.isTrackerOrAd("kaspa-action://arcade"))

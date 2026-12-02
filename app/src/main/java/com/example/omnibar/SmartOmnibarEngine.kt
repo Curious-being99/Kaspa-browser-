@@ -520,7 +520,7 @@ object SmartOmnibarEngine {
                 .ifBlank { "portal" }
             val (title, desc) = when (hostPart) {
                 "offline-game", "offline-games", "arcade", "games" ->
-                    "Kaspa Offline Arcade" to "Play native 60fps offline games (DAG Dash, Kaspa 2048+, Prism Breaker)."
+                    "Kaspa Offline Game's" to "Play native 60fps offline games (DAG Dash, Kaspa 2048+, Shooting Bricks)."
                 "portal", "home", "index" ->
                     "Kaspa Sovereign Portal" to "Open the local Kaspa BlockDAG gateway and verified quick destinations."
                 else ->

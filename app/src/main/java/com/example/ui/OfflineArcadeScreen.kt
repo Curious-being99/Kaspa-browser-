@@ -110,7 +110,7 @@ import kotlin.random.Random
 enum class ArcadeGameMode(val title: String, val tag: String) {
     DAG_DASH("DAG Dash", "arcade_tab_dag_dash"),
     KASPA_2048("Kaspa 2048+", "arcade_tab_2048"),
-    PRISM_BREAKER("Prism Breaker", "arcade_tab_breaker")
+    PRISM_BREAKER("Shooting Bricks", "arcade_tab_breaker")
 }
 
 private const val ARCADE_PREFS = "kaspa_offline_arcade"
@@ -368,7 +368,7 @@ fun OfflineArcadeScreen(
             containerColor = SurfaceCard,
             title = {
                 Text(
-                    text = "🎮 Kazium Offline Arcade · Game Rules",
+                    text = "🎮 Kazium Offline Game's · Game Rules",
                     color = TextPrimary,
                     fontWeight = FontWeight.Bold
                 )
@@ -379,7 +379,7 @@ fun OfflineArcadeScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Welcome to Kazium Offline Arcade! Here are the rules for each game:\n\n" +
+                        text = "Welcome to Kazium Offline Game's! Here are the rules for each game:\n\n" +
                             "1. BlockDAG Runner (DAG Dash):\n" +
                             "   • Tap or press Jump to clear incoming obstacles and spikes.\n" +
                             "   • Collect Kaspa blocks to boost your score multiplier and distance.\n" +
@@ -388,7 +388,7 @@ fun OfflineArcadeScreen(
                             "   • Swipe (or use directional buttons) to slide tiles across the 4x4 grid.\n" +
                             "   • Tiles with the same number merge into one when they collide.\n" +
                             "   • Combine tiles to reach 2048 and beyond!\n\n" +
-                            "3. Prism Breaker:\n" +
+                            "3. Shooting Bricks:\n" +
                             "   • Drag paddle or tap left/right to keep the energy ball in play.\n" +
                             "   • Smash through glowing crystal blocks to rack up points.\n" +
                             "   • Don't let the ball drop below the paddle!",
@@ -455,13 +455,13 @@ fun OfflineArcadeScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.SportsEsports,
-                            contentDescription = "Offline Arcade",
+                            contentDescription = "Offline Game's",
                             tint = KaspaTea,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Kaspa Offline Arcade",
+                            text = "Kaspa Offline Game's",
                             color = TextPrimary,
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold,
@@ -1722,7 +1722,7 @@ private fun PrismBreakerGameView(
     var isPaused by remember { mutableStateOf(false) }
     var isGameOver by remember { mutableStateOf(false) }
     var score by remember { mutableIntStateOf(0) }
-    var lives by remember { mutableIntStateOf(3) }
+    var lives by remember { mutableIntStateOf(5) }
     var level by remember { mutableIntStateOf(1) }
     var wideTimer by remember { mutableFloatStateOf(0f) }
     var restartSignal by remember { mutableIntStateOf(0) }
@@ -1801,7 +1801,7 @@ private fun PrismBreakerGameView(
 
     fun resetGame() {
         score = 0
-        lives = 3
+        lives = 5
         level = 1
         wideTimer = 0f
         isPaused = false

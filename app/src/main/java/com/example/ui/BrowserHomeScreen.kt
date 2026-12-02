@@ -38,7 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -759,7 +759,7 @@ fun BrowserHomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                         HomeBottomNavItem(
-                            icon = Icons.Default.AutoAwesome,
+                            icon = Icons.Default.Terminal,
                             label = "SI Agent",
                             isSelected = false,
                             onClick = { onSelectTab(AppTab.SI_AGENT) },
@@ -872,7 +872,7 @@ fun BrowserHomeScreen(
                             }
                         )
                         DropdownMenuItem(
-                            text = { Text("Offline Arcade", color = TextPrimary) },
+                            text = { Text("Offline Game's", color = TextPrimary) },
                             leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFF70C7BA)) },
                             onClick = {
                                 showMoreMenu = false
@@ -1228,27 +1228,19 @@ private fun HomeBottomNavItem(
             Box(
                 modifier = Modifier
                     .width(18.dp)
-                    .height(2.dp)
-                    .clip(RoundedCornerShape(1.dp))
+                    .height(2.5.dp)
+                    .clip(RoundedCornerShape(1.25.dp))
                     .background(ElectricCyan)
             )
-            Spacer(modifier = Modifier.height(3.5.dp))
+            Spacer(modifier = Modifier.height(4.dp))
         } else {
-            Spacer(modifier = Modifier.height(5.5.dp))
+            Spacer(modifier = Modifier.height(6.5.dp))
         }
         Icon(
             imageVector = icon,
             contentDescription = label,
             tint = if (isSelected) ElectricCyan else TextMuted,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Text(
-            text = label,
-            fontSize = 10.sp,
-            letterSpacing = 0.1.sp,
-            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (isSelected) ElectricCyan else TextMuted
+            modifier = Modifier.size(22.dp)
         )
     }
 }

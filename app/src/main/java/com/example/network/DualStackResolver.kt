@@ -229,7 +229,7 @@ class DualStackResolver(
                 url = "kaspa://offline-game",
                 resolvedProtocol = NetworkProtocol.DECENTRALIZED_P2P,
                 cid = "kaspa-offline-arcade",
-                title = "Kaspa Offline Arcade",
+                title = "Kaspa Offline Game's",
                 content = arcadeHtml,
                 contentType = "text/html",
                 sizeBytes = arcadeBytes.size.toLong(),
@@ -238,8 +238,8 @@ class DualStackResolver(
                 decentralizedLatencyMs = 1L,
                 verificationStatus = VerificationStatus.VERIFIED_TAMPER_PROOF,
                 cryptographicHash = CryptoUtils.sha256(arcadeHtml),
-                routedVia = "On-Device Local Runtime -> Kaspa Offline Arcade",
-                kaspaVerificationSummary = "Offline Ready • DAG Dash, Kaspa 2048+ & Prism Breaker"
+                routedVia = "On-Device Local Runtime -> Kaspa Offline Game's",
+                kaspaVerificationSummary = "Offline Ready • DAG Dash, Kaspa 2048+ & Shooting Bricks"
             )
         }
 
@@ -276,8 +276,8 @@ class DualStackResolver(
                         <p>Connected directly to the Kaspa native scheme resolver (`kaspa://`). Choose a verified destination below or enter any `.k` domain or CashAddr address.</p>
                         <div class="grid">
                             <a class="tile" href="kaspa-action://arcade">
-                                <strong>Kaspa Offline Arcade</strong>
-                                <span>Play DAG Dash, Kaspa 2048+, and Prism Brick Breaker — native 60fps offline games</span>
+                                <strong>Kaspa Offline Game's</strong>
+                                <span>Play DAG Dash, Kaspa 2048+, and Shooting Bricks — native 60fps offline games</span>
                             </a>
                             <a class="tile" href="https://kaspa.stream">
                                 <strong>Kaspa Live BlockDAG Visualizer</strong>

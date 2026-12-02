@@ -764,7 +764,7 @@ object KaspaWebViewConfigurator {
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-                <title>Kaspa Offline Arcade</title>
+                <title>Kaspa Offline Game's</title>
                 <style>
                     * { box-sizing: border-box; }
                     html, body { background-color: #0B0F17; color: #E2E8F0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 0; padding: 0; overflow-x: hidden; }
@@ -780,7 +780,7 @@ object KaspaWebViewConfigurator {
             <body>
                 <div class="card">
                     <div class="top-bar">
-                        <h2>Kaspa Offline Arcade</h2>
+                        <h2>Kaspa Offline Game's</h2>
                         <a class="home-link" href="kaspa-action://home">Home</a>
                     </div>
                     <p class="sub">Zero-network HTML5 games — works completely offline.</p>
@@ -870,7 +870,7 @@ object KaspaWebViewConfigurator {
                     <div class="url">$safeHtmlUrl</div>
                     <div class="actions">
                         <button id="retryBtn" class="btn" onclick="retryLoading()">Retry Connection</button>
-                        <button class="btn-secondary" onclick="openNativeOfflineArcade()">Play Offline Arcade</button>
+                        <button class="btn-secondary" onclick="openNativeOfflineArcade()">Play Offline Game's</button>
                     </div>
                     ${buildOfflineArcadeMarkup(autoOpenGame = false)}
                 </div>
