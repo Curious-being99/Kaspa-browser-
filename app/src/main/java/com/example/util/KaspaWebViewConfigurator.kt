@@ -261,6 +261,8 @@ object KaspaWebViewConfigurator {
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = 100
+            useWideViewPort = true
+            loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
             layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             loadsImagesAutomatically = true

@@ -51,11 +51,29 @@ internal object EvmDappBridge {
                 val seedPhrase = account?.seedPhrase.orEmpty()
                 val accountId = account?.did?.takeIf { it.isNotBlank() } ?: account?.handle.orEmpty()
                 val passphraseLoad = runCatching {
-                    if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
+                    val loaded = if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
+                    val expectedPub = account?.publicKeyHex?.trim()?.removePrefix("0x")?.removePrefix("0X")?.lowercase().orEmpty()
+                    if (seedPhrase.isNotBlank() && expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+                        val derived = com.example.network.CryptoUtils.deriveKaspaKeyPair(
+                            seedPhrase = seedPhrase,
+                            prefix = "kaspa",
+                            passphrase = loaded
+                        )
+                        val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                        derived.wipe()
+                        if (!matches) {
+                            throw IllegalStateException(
+                                "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
+                            )
+                        }
+                    }
+                    loaded
                 }
                 val passphrase = passphraseLoad.getOrDefault("")
+                val passphraseError = passphraseLoad.exceptionOrNull()?.message
+                    ?: "Saved BIP-39 passphrase is unavailable. Open Wallet -> Manage -> BIP-39 Passphrase."
                 val standardMnemonic = runCatching { EvmWalletEngine.isStandardMnemonic(seedPhrase) }.getOrDefault(false)
-                val currentEvmAddress = if (seedPhrase.isNotBlank() && passphraseLoad.isSuccess && !standardMnemonic) {
+                val currentEvmAddress = if (seedPhrase.isNotBlank() && passphraseLoad.isSuccess) {
                     runCatching { EvmWalletEngine.address(seedPhrase, passphrase) }.getOrDefault("")
                 } else ""
                 val legacyPhraseUnconfirmed = seedPhrase.isNotBlank() && !standardMnemonic &&
@@ -134,7 +152,7 @@ internal object EvmDappBridge {
                         return
                     }
                     if (passphraseLoad.isFailure) {
-                        respond(code = 4100, error = "Saved EVM passphrase is unavailable. Open wallet settings and re-enter it.")
+                        respond(code = 4100, error = passphraseError)
                         return
                     }
                     if (seedPhrase.isBlank()) {
@@ -164,25 +182,40 @@ internal object EvmDappBridge {
                         }
                         return
                     }
-                    mainHandler.post {
-                        viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
-                            origin = origin,
-                            network = chain.name,
-                            accountAddress = evmAddress,
-                            accountHandle = account?.handle.orEmpty().ifBlank { "Kaspa EVM Account" },
-                            balanceKas = "",
-                            onApprove = {
-                                prefs.edit().putBoolean(origin, true).apply()
-                                viewModel.dappPromptState.value = null
-                                ensureUnlocked {
-                                    respond(JSONArray().put(evmAddress))
-                                }
-                            },
-                            onReject = {
-                                respond(code = 4001, error = "User rejected wallet connection")
-                                viewModel.dappPromptState.value = null
-                            }
+                    executor.execute {
+                        val weiResult = runCatching {
+                            val rawBalance = rpc(chain, "eth_getBalance", JSONArray().put(evmAddress).put("latest"))?.toString()
+                                ?: throw IllegalStateException("Empty eth_getBalance response")
+                            if (rawBalance.startsWith("0x", true)) BigInteger(rawBalance.substring(2), 16)
+                            else BigInteger(rawBalance)
+                        }
+                        val balState = DappBalanceEvaluator.evaluateEvmConnectBalance(
+                            weiResult = weiResult,
+                            chainName = chain.name,
+                            currency = chain.currency
                         )
+                        mainHandler.post {
+                            viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
+                                origin = origin,
+                                network = chain.name,
+                                accountAddress = evmAddress,
+                                accountHandle = account?.handle.orEmpty().ifBlank { "Kaspa EVM Account" },
+                                balanceKas = balState.balanceDisplay,
+                                insufficientFundsMessage = balState.insufficientFundsMessage,
+                                balanceUnavailable = balState.balanceUnavailable,
+                                onApprove = {
+                                    prefs.edit().putBoolean(origin, true).apply()
+                                    viewModel.dappPromptState.value = null
+                                    ensureUnlocked {
+                                        respond(JSONArray().put(evmAddress))
+                                    }
+                                },
+                                onReject = {
+                                    respond(code = 4001, error = "User rejected wallet connection")
+                                    viewModel.dappPromptState.value = null
+                                }
+                            )
+                        }
                     }
                 }
 
@@ -190,7 +223,7 @@ internal object EvmDappBridge {
                     "eth_requestAccounts" -> requestConnection()
                     "eth_accounts" -> {
                         if (legacyPhraseUnconfirmed) respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before connecting dApps")
-                        else if (passphraseLoad.isFailure) respond(code = 4100, error = "Saved EVM passphrase is unavailable. Re-enter it in wallet settings.")
+                        else if (passphraseLoad.isFailure) respond(code = 4100, error = passphraseError)
                         else if (!connected || seedPhrase.isBlank()) respond(JSONArray())
                         else try { respond(JSONArray().put(EvmWalletEngine.address(seedPhrase, passphrase))) }
                         catch (e: Throwable) { respond(code = 4100, error = e.message ?: "EVM account unavailable") }
@@ -251,7 +284,7 @@ internal object EvmDappBridge {
                             return@addWebMessageListener
                         }
                         if (passphraseLoad.isFailure) {
-                            respond(code = 4100, error = "Saved EVM passphrase is unavailable. Re-enter it in wallet settings.")
+                            respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
                         if (!connected) {
@@ -303,7 +336,7 @@ internal object EvmDappBridge {
                             return@addWebMessageListener
                         }
                         if (passphraseLoad.isFailure) {
-                            respond(code = 4100, error = "Saved EVM passphrase is unavailable. Re-enter it in wallet settings.")
+                            respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
                         if (!connected) {
@@ -356,7 +389,7 @@ internal object EvmDappBridge {
                             return@addWebMessageListener
                         }
                         if (passphraseLoad.isFailure) {
-                            respond(code = 4100, error = "Saved EVM passphrase is unavailable. Re-enter it in wallet settings.")
+                            respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
                         if (!connected) {
@@ -451,7 +484,7 @@ internal object EvmDappBridge {
                             return@addWebMessageListener
                         }
                         if (passphraseLoad.isFailure) {
-                            respond(code = 4100, error = "Saved EVM passphrase is unavailable. Re-enter it in wallet settings.")
+                            respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
                         if (!connected) {
@@ -552,6 +585,7 @@ internal object EvmDappBridge {
                                         inputsCount = 1,
                                         feeKas = "$maximumFee wei",
                                         totalAmountKas = "$valNative ${chain.currency}",
+                                        walletBalanceKas = DappBalanceEvaluator.formatWei(nativeBalance, chain.currency),
                                         onApprove = {
                                             viewModel.dappPromptState.value = null
                                             executor.execute {

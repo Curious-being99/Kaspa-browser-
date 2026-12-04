@@ -1024,7 +1024,8 @@ class KaspaWalletService(
         senderSeed: String,
         recipientAddress: String,
         networkName: String,
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
+        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
+        passphrase: String = ""
     ): Result<PreparedFullBalanceTransfer> = withContext(Dispatchers.IO) {
         try {
             val cleanSender = senderAddress.trim().lowercase()
@@ -1066,7 +1067,7 @@ class KaspaWalletService(
             require(amount >= KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS) { "Balance cannot cover the required fee and a standard destination output." }
 
             val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed, isAuthorizedMigration = true)
-            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = prefix)
+            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = prefix, passphrase = passphrase)
             try {
                 var finalTx: KaspaTransactionEngine.KaspaTransaction? = null
                 var finalFee = 0L
@@ -1191,7 +1192,8 @@ class KaspaWalletService(
         amountKas: Double,
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
         networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
-        isAuthorizedMigration: Boolean = false
+        isAuthorizedMigration: Boolean = false,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
@@ -1222,7 +1224,7 @@ class KaspaWalletService(
                     senderSeed,
                     isAuthorizedMigration = isAuthorizedMigration
                 )
-                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = expectedPrefix)
+                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = expectedPrefix, passphrase = passphrase)
 
                 // 3. Fetch live UTXOs & calculate authentic transaction mass & real dynamic fee
                 val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
@@ -1434,7 +1436,8 @@ class KaspaWalletService(
         senderAddress: String,
         senderSeed: String,
         networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
+        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = transactionMutex.withLock {
         withContext(Dispatchers.IO) {
             val cleanSender = senderAddress.trim().lowercase()
@@ -1445,7 +1448,7 @@ class KaspaWalletService(
             } catch (e: Exception) {
                 return@withContext Result.failure(e)
             }
-            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = expectedPrefix)
+            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, prefix = expectedPrefix, passphrase = passphrase)
 
             try {
                 val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
@@ -1585,7 +1588,8 @@ class KaspaWalletService(
         senderSeed: String,
         domain: String,
         registrationFeeKas: Double = 1.0,
-        targetCid: String? = null
+        targetCid: String? = null,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
@@ -1605,7 +1609,7 @@ class KaspaWalletService(
                 // 1. Fetch bytecodes and keyPair
                 val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
                 val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed)
-                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed)
+                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, passphrase = passphrase)
 
                 var commitTxId = ""
                 var lastPendingDeedSpk = ByteArray(0)
@@ -1958,14 +1962,15 @@ class KaspaWalletService(
         senderAddress: String,
         senderSeed: String,
         domain: String,
-        newOwnerAddress: String
+        newOwnerAddress: String,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = transactionMutex.withLock {
         withContext(Dispatchers.IO) {
             try {
                 val cleanName = domain.lowercase().removeSuffix(".k").trim()
                 val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
                 val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed)
-                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed)
+                val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, passphrase = passphrase)
                 val currentOwnerKey = keyPair.publicKeyBytes
                 val currentOwnerType: Byte = 0x00.toByte()
 
@@ -2075,13 +2080,14 @@ class KaspaWalletService(
         ownerSeed: String,
         domain: String,
         records: Map<String, Any>,
-        cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE
+        cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = domain.lowercase().removeSuffix(".k").trim()
             val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
             val signingSeed = CryptoUtils.getDecryptedSeedForSigning(ownerSeed)
-            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed)
+            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, passphrase = passphrase)
             val ownerPubKey = keyPair.publicKeyBytes
             val ownerType: Byte = 0x00.toByte()
 
@@ -2253,11 +2259,12 @@ class KaspaWalletService(
         spenderAddress: String,
         spenderSeed: String,
         destinationAddress: String = spenderAddress,
-        cardsOverride: List<DotkProtocol.CardUtxo>? = null
+        cardsOverride: List<DotkProtocol.CardUtxo>? = null,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
             val signingSeed = CryptoUtils.getDecryptedSeedForSigning(spenderSeed)
-            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed)
+            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, passphrase = passphrase)
             val spenderKey = keyPair.publicKeyBytes
             val spenderType: Byte = 0x00.toByte()
 
@@ -2371,14 +2378,15 @@ class KaspaWalletService(
         ownerAddress: String,
         ownerSeed: String,
         domain: String,
-        refundAddress: String = ownerAddress
+        refundAddress: String = ownerAddress,
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = domain.lowercase().removeSuffix(".k").trim()
             val deedKey = CryptoUtils.blake3(cleanName.encodeToByteArray())
             val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
             val signingSeed = CryptoUtils.getDecryptedSeedForSigning(ownerSeed)
-            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed)
+            val keyPair = CryptoUtils.deriveKaspaKeyPair(signingSeed, passphrase = passphrase)
             val ownerPubKey = keyPair.publicKeyBytes
             val ownerType: Byte = 0x00.toByte()
 

@@ -551,12 +551,8 @@ object KaspaPrivacyEngine {
         if (settings.userAgentString != targetUa) {
             settings.userAgentString = targetUa
         }
-        if (settings.useWideViewPort != isDesktop) {
-            settings.useWideViewPort = isDesktop
-        }
-        if (settings.loadWithOverviewMode != isDesktop) {
-            settings.loadWithOverviewMode = isDesktop
-        }
+        settings.useWideViewPort = isDesktop
+        settings.loadWithOverviewMode = isDesktop
 
         val desiredState = Pair(isDesktop, targetUa)
         if (appliedUaSettingsMode[settings] == desiredState) {

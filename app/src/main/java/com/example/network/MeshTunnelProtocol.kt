@@ -7,6 +7,7 @@ import okhttp3.OkHttpClient
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -56,6 +57,9 @@ object MeshTunnelProtocol {
     const val FRAME_CLOSE: Byte = 0x03
 
     private const val MAX_FRAME_BYTES = 256 * 1024
+    const val MAX_MESH_CONTENT_BYTES = 1_500_000
+    const val CONTENT_CHUNK_SIZE = 128 * 1024
+    const val MAX_RELAY_HOPS = 2
     private const val HANDSHAKE_TIMEOUT_MS = 6000
     private const val TUNNEL_IDLE_TIMEOUT_MS = 180000
     val ALLOWED_EXIT_PORTS = setOf(80, 443)
@@ -89,6 +93,33 @@ object MeshTunnelProtocol {
         val identityFingerprint: String = "",
         val identityPubKeyHex: String = "",
         val unverifiedPresentedPubKeyHex: String = ""
+    )
+
+    data class MeshContentSummary(
+        val cid: String,
+        val title: String,
+        val contentType: String,
+        val sizeBytes: Long,
+        val sha256Hash: String,
+        val protocolPrefix: String,
+        val authorPeerId: String,
+        val authorAddress: String,
+        val signature: String,
+        val createdAt: Long
+    )
+
+    data class MeshContentBlock(
+        val cid: String,
+        val title: String,
+        val content: String,
+        val contentType: String,
+        val sizeBytes: Long,
+        val sha256Hash: String,
+        val protocolPrefix: String,
+        val authorPeerId: String,
+        val authorAddress: String,
+        val signature: String,
+        val createdAt: Long
     )
 
     enum class TofuKeyStatus {
@@ -438,10 +469,74 @@ object MeshTunnelProtocol {
     }
 
     /**
-     * Authenticated ChaCha20-Poly1305 encrypted duplex transport session over an open TCP socket.
+     * Resolves safe relay forwarding targets. Always blocks loopback, unspecified,
+     * multicast, link-local (169.254.0.0/16 cloud metadata), and CGNAT targets.
+     */
+    fun resolveSafeRelayAddresses(
+        host: String,
+        allowLanMesh: Boolean = true,
+        allowRemoteWan: Boolean = true
+    ): List<InetAddress> {
+        val clean = host.trim()
+        if (clean.isBlank() ||
+            clean.equals("localhost", ignoreCase = true) ||
+            clean.endsWith(".local", ignoreCase = true)
+        ) {
+            return emptyList()
+        }
+        val all = try {
+            InetAddress.getAllByName(clean)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        return all.filter { addr ->
+            if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
+                false
+            } else if (isPublicRoutableAddress(addr)) {
+                allowRemoteWan
+            } else if (isSameLocalNetworkAddress(addr)) {
+                allowLanMesh
+            } else {
+                false
+            }
+        }
+    }
+
+    /**
+     * Verifies integrity (SHA-256) and optional Kaspa Schnorr author signature on received P2P content.
+     */
+    fun verifyReceivedContentIntegrity(block: MeshContentBlock): Boolean {
+        val contentBytes = block.content.toByteArray(Charsets.UTF_8)
+        if (contentBytes.size > MAX_MESH_CONTENT_BYTES) return false
+        if (block.cid.isBlank() || block.sha256Hash.isBlank()) return false
+        val actualSha = CryptoUtils.sha256(block.content)
+        if (!actualSha.equals(block.sha256Hash.trim(), ignoreCase = true)) return false
+
+        val hasAuthor = block.authorAddress.isNotBlank()
+        val hasSig = block.signature.isNotBlank()
+        if (hasAuthor || hasSig) {
+            if (!hasAuthor || !hasSig) return false
+            val decodedPubKey = try {
+                CryptoUtils.hexToBytes(block.authorAddress.trim())
+            } catch (_: Exception) {
+                return false
+            }
+            if (decodedPubKey.size != 32) return false
+            val messageBytes = (block.content + block.protocolPrefix).toByteArray(Charsets.UTF_8)
+            val messageHash32 = CryptoUtils.kaspaPersonalMessageHash(messageBytes)
+            if (!CryptoUtils.verifySchnorrSignature(block.signature.trim(), messageHash32, decodedPubKey)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /**
+     * Authenticated ChaCha20-Poly1305 encrypted duplex transport session over any reliable
+     * byte stream (TCP Socket, Bluetooth RFCOMM BluetoothSocket, or nested multi-hop relay stream).
      */
     class EncryptedSession private constructor(
-        private val socket: Socket,
+        private val transportCloseable: AutoCloseable?,
         private val input: DataInputStream,
         private val output: DataOutputStream,
         private val txKey: ByteArray,
@@ -520,7 +615,70 @@ object MeshTunnelProtocol {
             if (closed.compareAndSet(false, true)) {
                 txKey.fill(0)
                 rxKey.fill(0)
-                try { socket.close() } catch (_: Exception) {}
+                try { transportCloseable?.close() } catch (_: Exception) {}
+            }
+        }
+
+        fun toTunnelInputStream(): InputStream = object : InputStream() {
+            private var currentBuf: ByteArray? = null
+            private var offset: Int = 0
+            private var eof: Boolean = false
+
+            override fun read(): Int {
+                val single = ByteArray(1)
+                val n = read(single, 0, 1)
+                return if (n == -1) -1 else (single[0].toInt() and 0xFF)
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (eof) return -1
+                while (currentBuf == null || offset >= currentBuf!!.size) {
+                    val frame = try {
+                        readFrame()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    if (frame == null || frame.first == FRAME_CLOSE) {
+                        eof = true
+                        return -1
+                    }
+                    if (frame.first == FRAME_DATA && frame.second.isNotEmpty()) {
+                        currentBuf = frame.second
+                        offset = 0
+                    }
+                }
+                val buf = currentBuf!!
+                val toCopy = minOf(len, buf.size - offset)
+                System.arraycopy(buf, offset, b, off, toCopy)
+                offset += toCopy
+                return toCopy
+            }
+        }
+
+        fun toTunnelOutputStream(): OutputStream = object : OutputStream() {
+            override fun write(b: Int) {
+                sendFrame(FRAME_DATA, byteArrayOf(b.toByte()))
+            }
+
+            override fun write(b: ByteArray, off: Int, len: Int) {
+                var pos = off
+                var rem = len
+                while (rem > 0) {
+                    val chunkLen = minOf(rem, CONTENT_CHUNK_SIZE)
+                    val chunk = b.copyOfRange(pos, pos + chunkLen)
+                    sendFrame(FRAME_DATA, chunk)
+                    pos += chunkLen
+                    rem -= chunkLen
+                }
+            }
+
+            override fun flush() {
+                output.flush()
+            }
+
+            override fun close() {
+                try { sendFrame(FRAME_CLOSE, byteArrayOf(0)) } catch (_: Exception) {}
             }
         }
 
@@ -533,8 +691,24 @@ object MeshTunnelProtocol {
                 try { socket.tcpNoDelay = true } catch (_: Exception) {}
                 val prevTimeout = socket.soTimeout
                 socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-                val input = DataInputStream(socket.getInputStream())
-                val output = DataOutputStream(socket.getOutputStream())
+                val session = openStreamAsInitiator(
+                    rawIn = socket.getInputStream(),
+                    rawOut = socket.getOutputStream(),
+                    closeable = socket,
+                    onBytesMoved = onBytesMoved
+                )
+                try { socket.soTimeout = prevTimeout } catch (_: Exception) {}
+                return session
+            }
+
+            fun openStreamAsInitiator(
+                rawIn: InputStream,
+                rawOut: OutputStream,
+                closeable: AutoCloseable? = null,
+                onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+            ): EncryptedSession {
+                val input = DataInputStream(rawIn)
+                val output = DataOutputStream(BufferedOutputStream(rawOut, 16384))
 
                 val ephPriv = ByteArray(32).also { secureRandom.nextBytes(it) }
                 val ephPub = KrpRelayDaemon.x25519PublicFromPrivate(ephPriv)
@@ -561,9 +735,8 @@ object MeshTunnelProtocol {
                 val s2cKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-s2c".toByteArray(), 32)
                 shared.fill(0)
 
-                socket.soTimeout = prevTimeout
                 return EncryptedSession(
-                    socket = socket,
+                    transportCloseable = closeable,
                     input = input,
                     output = output,
                     txKey = c2sKey,
@@ -584,8 +757,26 @@ object MeshTunnelProtocol {
                 try { socket.tcpNoDelay = true } catch (_: Exception) {}
                 val prevTimeout = socket.soTimeout
                 socket.soTimeout = HANDSHAKE_TIMEOUT_MS
-                val input = DataInputStream(socket.getInputStream())
-                val output = DataOutputStream(socket.getOutputStream())
+                val session = acceptStreamAsResponder(
+                    rawIn = socket.getInputStream(),
+                    rawOut = socket.getOutputStream(),
+                    closeable = socket,
+                    alreadyReadMagic = alreadyReadMagic,
+                    onBytesMoved = onBytesMoved
+                )
+                try { socket.soTimeout = prevTimeout } catch (_: Exception) {}
+                return session
+            }
+
+            fun acceptStreamAsResponder(
+                rawIn: InputStream,
+                rawOut: OutputStream,
+                closeable: AutoCloseable? = null,
+                alreadyReadMagic: Boolean = true,
+                onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+            ): EncryptedSession {
+                val input = DataInputStream(rawIn)
+                val output = DataOutputStream(BufferedOutputStream(rawOut, 16384))
 
                 if (!alreadyReadMagic) {
                     val reqMagic = ByteArray(4)
@@ -616,9 +807,8 @@ object MeshTunnelProtocol {
                 val s2cKey = KrpRelayDaemon.hkdfSha256(salt, shared, "KaziumMesh-v2-s2c".toByteArray(), 32)
                 shared.fill(0)
 
-                socket.soTimeout = prevTimeout
                 return EncryptedSession(
-                    socket = socket,
+                    transportCloseable = closeable,
                     input = input,
                     output = output,
                     txKey = s2cKey,
@@ -700,7 +890,7 @@ object MeshTunnelProtocol {
     }
 
     /**
-     * Handles an incoming encrypted KZM2 session on the local node daemon.
+     * Handles an incoming encrypted KZM2 TCP session on the local node daemon.
      */
     fun handleIncomingEncryptedSession(
         clientSocket: Socket,
@@ -717,19 +907,84 @@ object MeshTunnelProtocol {
         onTunnelStateChanged: () -> Unit,
         localIdentityKeyPair: NodeIdentityKeyPair? = null,
         onPeerHandshake: ((PeerCapabilities) -> Unit)? = null,
-        allowRemoteInternetExit: () -> Boolean = { false }
+        allowRemoteInternetExit: () -> Boolean = { false },
+        contentCatalogProvider: () -> List<MeshContentSummary> = { emptyList() },
+        contentFetcher: (String) -> MeshContentBlock? = { null },
+        allowRelayForwarding: () -> Boolean = { true },
+        relayForwardSemaphore: Semaphore = Semaphore(4),
+        relayTargetResolver: ((String) -> List<InetAddress>)? = null
+    ) {
+        try {
+            clientSocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
+            handleIncomingEncryptedStreamSession(
+                rawIn = clientSocket.getInputStream(),
+                rawOut = clientSocket.getOutputStream(),
+                closeable = clientSocket,
+                alreadyReadMagic = true,
+                remoteAddress = clientSocket.inetAddress,
+                localPeerId = localPeerId,
+                localNodeName = localNodeName,
+                listeningPort = listeningPort,
+                localPubKeyHex = localPubKeyHex,
+                pinnedBlocksProvider = pinnedBlocksProvider,
+                onlinePeersProvider = onlinePeersProvider,
+                allowExitRelay = allowExitRelay,
+                exitTunnelSemaphore = exitTunnelSemaphore,
+                activeTunnelsCounter = activeTunnelsCounter,
+                onBytesMoved = onBytesMoved,
+                onTunnelStateChanged = onTunnelStateChanged,
+                localIdentityKeyPair = localIdentityKeyPair,
+                onPeerHandshake = onPeerHandshake,
+                allowRemoteInternetExit = allowRemoteInternetExit,
+                contentCatalogProvider = contentCatalogProvider,
+                contentFetcher = contentFetcher,
+                allowRelayForwarding = allowRelayForwarding,
+                relayForwardSemaphore = relayForwardSemaphore,
+                relayTargetResolver = relayTargetResolver
+            )
+        } catch (_: Exception) {
+            try { clientSocket.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Handles an incoming encrypted KZM2 session over any duplex byte stream (TCP socket or Bluetooth RFCOMM).
+     */
+    fun handleIncomingEncryptedStreamSession(
+        rawIn: InputStream,
+        rawOut: OutputStream,
+        closeable: AutoCloseable?,
+        alreadyReadMagic: Boolean,
+        remoteAddress: InetAddress?,
+        localPeerId: String,
+        localNodeName: String,
+        listeningPort: Int,
+        localPubKeyHex: String,
+        pinnedBlocksProvider: () -> Int,
+        onlinePeersProvider: () -> JSONArray,
+        allowExitRelay: () -> Boolean,
+        exitTunnelSemaphore: Semaphore,
+        activeTunnelsCounter: AtomicInteger,
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit,
+        onTunnelStateChanged: () -> Unit,
+        localIdentityKeyPair: NodeIdentityKeyPair? = null,
+        onPeerHandshake: ((PeerCapabilities) -> Unit)? = null,
+        allowRemoteInternetExit: () -> Boolean = { false },
+        contentCatalogProvider: () -> List<MeshContentSummary> = { emptyList() },
+        contentFetcher: (String) -> MeshContentBlock? = { null },
+        allowRelayForwarding: () -> Boolean = { true },
+        relayForwardSemaphore: Semaphore = Semaphore(4),
+        relayTargetResolver: ((String) -> List<InetAddress>)? = null
     ) {
         var session: EncryptedSession? = null
         try {
-            clientSocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
-            session = EncryptedSession.acceptAsResponder(
-                socket = clientSocket,
-                alreadyReadMagic = true,
+            session = EncryptedSession.acceptStreamAsResponder(
+                rawIn = rawIn,
+                rawOut = rawOut,
+                closeable = closeable,
+                alreadyReadMagic = alreadyReadMagic,
                 onBytesMoved = onBytesMoved
             )
-            val request = session.readControlJson() ?: return
-            val cmd = request.optString("cmd", "")
-            val remoteAddress = clientSocket.inetAddress
             val exitAccess = evaluateExitRelayAccess(
                 clientAddress = remoteAddress,
                 allowExitRelay = allowExitRelay(),
@@ -737,236 +992,418 @@ object MeshTunnelProtocol {
             )
             val clientExitAuthorized = exitAccess.allowed
 
-            when (cmd) {
-                "P2P_HANDSHAKE" -> {
-                    val clientPeerId = request.optString("fromPeerId", "")
-                    val clientNodeName = request.optString("fromNodeName", "")
-                    val clientPort = request.optInt("listeningPort", 0)
-                    val clientX25519 = request.optString("x25519PubKey", "")
-                    val clientBlocks = request.optInt("blocks", 0)
-                    val clientExit = request.optBoolean("supportsExitRelay", false)
-                    val clientIdPub = request.optString("identityPubKey", "")
-                    val clientSig = request.optString("handshakeSignature", "")
-                    val clientVerified = if (clientPeerId.isNotBlank() && clientIdPub.isNotBlank() && clientSig.isNotBlank()) {
-                        verifyPeerHandshakeSignature(
-                            roleTag = "CLIENT",
-                            sessionTranscriptHashHex = session.sessionTranscriptHashHex,
-                            peerId = clientPeerId,
-                            listeningPort = clientPort,
-                            x25519PubKeyHex = clientX25519,
-                            identityPubKeyHex = clientIdPub,
-                            signatureHex = clientSig
-                        )
-                    } else false
-                    if (clientPeerId.isNotBlank() && onPeerHandshake != null) {
-                        val fp = if (clientVerified) computeIdentityFingerprint(clientIdPub) else ""
-                        onPeerHandshake.invoke(
-                            PeerCapabilities(
+            while (true) {
+                val request = session.readControlJson() ?: return
+                val cmd = request.optString("cmd", "")
+
+                when (cmd) {
+                    "P2P_HANDSHAKE" -> {
+                        val clientPeerId = request.optString("fromPeerId", "")
+                        val clientNodeName = request.optString("fromNodeName", "")
+                        val clientPort = request.optInt("listeningPort", 0)
+                        val clientX25519 = request.optString("x25519PubKey", "")
+                        val clientBlocks = request.optInt("blocks", 0)
+                        val clientExit = request.optBoolean("supportsExitRelay", false)
+                        val clientIdPub = request.optString("identityPubKey", "")
+                        val clientSig = request.optString("handshakeSignature", "")
+                        val clientVerified = if (clientPeerId.isNotBlank() && clientIdPub.isNotBlank() && clientSig.isNotBlank()) {
+                            verifyPeerHandshakeSignature(
+                                roleTag = "CLIENT",
+                                sessionTranscriptHashHex = session.sessionTranscriptHashHex,
                                 peerId = clientPeerId,
-                                nodeName = clientNodeName,
                                 listeningPort = clientPort,
-                                x25519PublicKeyHex = clientX25519,
-                                pinnedBlocks = clientBlocks,
-                                supportsExitRelay = clientExit,
-                                protocols = listOf(PROTOCOL_VERSION),
-                                identityVerified = clientVerified && fp.isNotBlank(),
-                                identityFingerprint = fp,
-                                identityPubKeyHex = if (clientVerified && fp.isNotBlank()) clientIdPub.lowercase() else "",
-                                unverifiedPresentedPubKeyHex = if (!clientVerified && clientIdPub.isNotBlank()) clientIdPub.lowercase() else ""
+                                x25519PubKeyHex = clientX25519,
+                                identityPubKeyHex = clientIdPub,
+                                signatureHex = clientSig
                             )
-                        )
-                    }
-
-                    val caps = JSONArray().apply {
-                        put("content/1.0")
-                        put("peerset/1.0")
-                        put("doh/1.0")
-                        if (clientExitAuthorized) put("exit-tunnel/1.0")
-                    }
-                    val serverSignature = localIdentityKeyPair?.let { kp ->
-                        signHandshakePayload(
-                            identityKeyPair = kp,
-                            roleTag = "SERVER",
-                            sessionTranscriptHashHex = session.sessionTranscriptHashHex,
-                            peerId = localPeerId,
-                            listeningPort = listeningPort,
-                            x25519PubKeyHex = localPubKeyHex
-                        )
-                    }
-                    session.sendControlJson(
-                        JSONObject().apply {
-                            put("status", "OK")
-                            put("peerId", localPeerId)
-                            put("nodeName", localNodeName)
-                            put("listeningPort", listeningPort)
-                            put("x25519PubKey", localPubKeyHex)
-                            put("blocks", pinnedBlocksProvider())
-                            put("supportsExitRelay", clientExitAuthorized)
-                            put("capabilities", caps)
-                            put("protocol", PROTOCOL_VERSION)
-                            put("timestamp", System.currentTimeMillis())
-                            if (localIdentityKeyPair != null && !serverSignature.isNullOrBlank()) {
-                                put("identityPubKey", localIdentityKeyPair.publicKeyHex)
-                                put("identityFingerprint", localIdentityKeyPair.fingerprint)
-                                put("handshakeSignature", serverSignature)
-                            }
+                        } else false
+                        if (clientPeerId.isNotBlank() && onPeerHandshake != null) {
+                            val fp = if (clientVerified) computeIdentityFingerprint(clientIdPub) else ""
+                            onPeerHandshake.invoke(
+                                PeerCapabilities(
+                                    peerId = clientPeerId,
+                                    nodeName = clientNodeName,
+                                    listeningPort = clientPort,
+                                    x25519PublicKeyHex = clientX25519,
+                                    pinnedBlocks = clientBlocks,
+                                    supportsExitRelay = clientExit,
+                                    protocols = listOf(PROTOCOL_VERSION),
+                                    identityVerified = clientVerified && fp.isNotBlank(),
+                                    identityFingerprint = fp,
+                                    identityPubKeyHex = if (clientVerified && fp.isNotBlank()) clientIdPub.lowercase() else "",
+                                    unverifiedPresentedPubKeyHex = if (!clientVerified && clientIdPub.isNotBlank()) clientIdPub.lowercase() else ""
+                                )
+                            )
                         }
-                    )
-                }
 
-                "P2P_PEERS" -> {
-                    session.sendControlJson(
-                        JSONObject().apply {
-                            put("status", "OK")
-                            put("peerId", localPeerId)
-                            put("peers", onlinePeersProvider())
+                        val caps = JSONArray().apply {
+                            put("content/2.0")
+                            put("peerset/1.0")
+                            put("doh/1.0")
+                            if (allowRelayForwarding()) put("relay/1.0")
+                            if (clientExitAuthorized) put("exit-tunnel/1.0")
                         }
-                    )
-                }
-
-                "P2P_DOH_RESOLVE" -> {
-                    if (!clientExitAuthorized) {
-                        val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
-                        session.sendControlJson(
-                            JSONObject().apply {
-                                put("status", "DENIED")
-                                put("error", denyReason)
-                            }
-                        )
-                        return
-                    }
-                    val hostname = request.optString("hostname", "").trim()
-                    val resolved = resolvePublicAddresses(hostname)
-                    if (resolved.isEmpty()) {
-                        session.sendControlJson(
-                            JSONObject().apply {
-                                put("status", "ERR")
-                                put("error", "DNS resolution failed or non-public address")
-                            }
-                        )
-                    } else {
-                        val ips = JSONArray()
-                        resolved.forEach { addr ->
-                            addr.hostAddress?.let { ips.put(it) }
+                        val serverSignature = localIdentityKeyPair?.let { kp ->
+                            signHandshakePayload(
+                                identityKeyPair = kp,
+                                roleTag = "SERVER",
+                                sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                                peerId = localPeerId,
+                                listeningPort = listeningPort,
+                                x25519PubKeyHex = localPubKeyHex
+                            )
                         }
                         session.sendControlJson(
                             JSONObject().apply {
                                 put("status", "OK")
-                                put("hostname", hostname)
-                                put("addresses", ips)
+                                put("peerId", localPeerId)
+                                put("nodeName", localNodeName)
+                                put("listeningPort", listeningPort)
+                                put("x25519PubKey", localPubKeyHex)
+                                put("blocks", pinnedBlocksProvider())
+                                put("supportsExitRelay", clientExitAuthorized)
+                                put("supportsContentSync", true)
+                                put("supportsRelayForward", allowRelayForwarding())
+                                put("capabilities", caps)
+                                put("protocol", PROTOCOL_VERSION)
+                                put("timestamp", System.currentTimeMillis())
+                                if (localIdentityKeyPair != null && !serverSignature.isNullOrBlank()) {
+                                    put("identityPubKey", localIdentityKeyPair.publicKeyHex)
+                                    put("identityFingerprint", localIdentityKeyPair.fingerprint)
+                                    put("handshakeSignature", serverSignature)
+                                }
                             }
                         )
                     }
-                }
 
-                "P2P_TUNNEL_CONNECT" -> {
-                    if (!clientExitAuthorized) {
-                        val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
+                    "P2P_PEERS" -> {
                         session.sendControlJson(
                             JSONObject().apply {
-                                put("status", "DENIED")
-                                put("error", denyReason)
+                                put("status", "OK")
+                                put("peerId", localPeerId)
+                                put("peers", onlinePeersProvider())
                             }
                         )
-                        return
                     }
-                    if (!exitTunnelSemaphore.tryAcquire()) {
+
+                    "P2P_CONTENT_LIST" -> {
+                        val items = contentCatalogProvider().take(100)
+                        val arr = JSONArray()
+                        items.forEach { item ->
+                            arr.put(
+                                JSONObject().apply {
+                                    put("cid", item.cid)
+                                    put("title", item.title)
+                                    put("contentType", item.contentType)
+                                    put("sizeBytes", item.sizeBytes)
+                                    put("sha256Hash", item.sha256Hash)
+                                    put("protocolPrefix", item.protocolPrefix)
+                                    put("authorPeerId", item.authorPeerId)
+                                    put("authorAddress", item.authorAddress)
+                                    put("signature", item.signature)
+                                    put("createdAt", item.createdAt)
+                                }
+                            )
+                        }
                         session.sendControlJson(
                             JSONObject().apply {
-                                put("status", "BUSY")
-                                put("error", "Exit tunnel concurrency limit reached")
+                                put("status", "OK")
+                                put("peerId", localPeerId)
+                                put("items", arr)
                             }
                         )
-                        return
                     }
 
-                    var upstream: Socket? = null
-                    try {
-                        activeTunnelsCounter.incrementAndGet()
-                        onTunnelStateChanged()
+                    "P2P_CONTENT_GET" -> {
+                        val query = request.optString("query", request.optString("cid", "")).trim()
+                        if (query.isBlank() || query.length > 256) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "ERR")
+                                    put("error", "Invalid content query")
+                                }
+                            )
+                            continue
+                        }
+                        val block = contentFetcher(query)
+                        if (block == null) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "NOT_FOUND")
+                                    put("error", "Content block not found on peer")
+                                }
+                            )
+                            continue
+                        }
+                        val payloadBytes = block.content.toByteArray(Charsets.UTF_8)
+                        if (payloadBytes.size > MAX_MESH_CONTENT_BYTES) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "ERR")
+                                    put("error", "Content exceeds maximum mesh block limit")
+                                }
+                            )
+                            continue
+                        }
+                        session.sendControlJson(
+                            JSONObject().apply {
+                                put("status", "OK")
+                                put("cid", block.cid)
+                                put("title", block.title)
+                                put("contentType", block.contentType)
+                                put("sizeBytes", payloadBytes.size.toLong())
+                                put("sha256Hash", block.sha256Hash)
+                                put("protocolPrefix", block.protocolPrefix)
+                                put("authorPeerId", block.authorPeerId)
+                                put("authorAddress", block.authorAddress)
+                                put("signature", block.signature)
+                                put("createdAt", block.createdAt)
+                            }
+                        )
+                        var pos = 0
+                        while (pos < payloadBytes.size) {
+                            val end = minOf(pos + CONTENT_CHUNK_SIZE, payloadBytes.size)
+                            session.sendFrame(FRAME_DATA, payloadBytes.copyOfRange(pos, end))
+                            pos = end
+                        }
+                        session.sendFrame(FRAME_CLOSE, byteArrayOf(1))
+                    }
 
-                        val targetHost = request.optString("host", "").trim()
-                        val targetPort = request.optInt("port", -1)
+                    "P2P_RELAY_FORWARD" -> {
+                        if (!allowRelayForwarding()) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "DENIED")
+                                    put("error", "Peer relay forwarding disabled")
+                                }
+                            )
+                            return
+                        }
+                        val hopsRemaining = request.optInt("hopsRemaining", 1)
+                        val visitedArr = request.optJSONArray("visitedPeerIds")
+                        val visited = mutableSetOf<String>()
+                        if (visitedArr != null) {
+                            for (i in 0 until visitedArr.length()) {
+                                visitedArr.optString(i).takeIf { it.isNotBlank() }?.let { visited.add(it) }
+                            }
+                        }
+                        if (hopsRemaining <= 0 || hopsRemaining > MAX_RELAY_HOPS || visited.contains(localPeerId)) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "DENIED")
+                                    put("error", "Relay hop limit exceeded or routing loop detected")
+                                }
+                            )
+                            return
+                        }
+                        val targetHost = request.optString("targetHost", "").trim()
+                        val targetPort = request.optInt("targetPort", -1)
                         if (targetHost.isBlank() || targetPort !in 1..65535) {
                             session.sendControlJson(
                                 JSONObject().apply {
                                     put("status", "ERR")
-                                    put("error", "Invalid tunnel target")
+                                    put("error", "Invalid relay target")
                                 }
                             )
                             return
                         }
-
-                        if (!isAllowedExitPort(targetPort)) {
+                        val candidates = relayTargetResolver?.invoke(targetHost)
+                            ?: resolveSafeRelayAddresses(
+                                host = targetHost,
+                                allowLanMesh = isSameLocalNetworkAddress(remoteAddress) || allowRemoteInternetExit(),
+                                allowRemoteWan = true
+                            )
+                        if (candidates.isEmpty()) {
                             session.sendControlJson(
                                 JSONObject().apply {
                                     put("status", "FORBIDDEN")
-                                    put("error", "Exit relay only permits HTTP/HTTPS ports 80 and 443")
+                                    put("error", "Relay target blocked by SSRF policy")
                                 }
                             )
                             return
                         }
-
-                        val safeAddrs = resolvePublicAddresses(targetHost)
-                        if (safeAddrs.isEmpty()) {
+                        if (!relayForwardSemaphore.tryAcquire()) {
                             session.sendControlJson(
                                 JSONObject().apply {
-                                    put("status", "FORBIDDEN")
-                                    put("error", "Target resolved to non-public/blocked IP range")
+                                    put("status", "BUSY")
+                                    put("error", "Relay concurrency limit reached")
                                 }
                             )
                             return
                         }
-
-                        upstream = Socket()
-                        upstream.connect(InetSocketAddress(safeAddrs.first(), targetPort), 10000)
-                        upstream.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
-
-                        session.sendControlJson(
-                            JSONObject().apply {
-                                put("status", "CONNECTED")
-                                put("remoteIp", safeAddrs.first().hostAddress ?: targetHost)
-                                put("port", targetPort)
-                            }
-                        )
-
-                        pumpBidirectionalTunnel(
-                            session = session,
-                            rawSocket = upstream,
-                            onBytesMoved = onBytesMoved
-                        )
-                    } catch (e: Exception) {
-                        Log.d(TAG, "Exit tunnel error: ${e.message}")
+                        var relayUpstream: Socket? = null
                         try {
+                            relayUpstream = Socket()
+                            relayUpstream.connect(InetSocketAddress(candidates.first(), targetPort), 6000)
+                            relayUpstream.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "RELAY_READY")
+                                    put("relayedBy", localPeerId)
+                                }
+                            )
+                            pumpBidirectionalTunnel(session, relayUpstream, onBytesMoved)
+                        } catch (e: Exception) {
+                            try {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "ERR")
+                                        put("error", e.message ?: "Relay target unreachable")
+                                    }
+                                )
+                            } catch (_: Exception) {}
+                        } finally {
+                            try { relayUpstream?.close() } catch (_: Exception) {}
+                            relayForwardSemaphore.release()
+                        }
+                        return
+                    }
+
+                    "P2P_DOH_RESOLVE" -> {
+                        if (!clientExitAuthorized) {
+                            val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "DENIED")
+                                    put("error", denyReason)
+                                }
+                            )
+                            return
+                        }
+                        val hostname = request.optString("hostname", "").trim()
+                        val resolved = resolvePublicAddresses(hostname)
+                        if (resolved.isEmpty()) {
                             session.sendControlJson(
                                 JSONObject().apply {
                                     put("status", "ERR")
-                                    put("error", e.message ?: "Upstream connection failed")
+                                    put("error", "DNS resolution failed or non-public address")
                                 }
                             )
-                        } catch (_: Exception) {}
-                    } finally {
-                        try { upstream?.close() } catch (_: Exception) {}
-                        activeTunnelsCounter.decrementAndGet()
-                        exitTunnelSemaphore.release()
-                        onTunnelStateChanged()
-                    }
-                }
-
-                else -> {
-                    session.sendControlJson(
-                        JSONObject().apply {
-                            put("status", "ERR")
-                            put("error", "Unsupported KZM2 command: $cmd")
+                        } else {
+                            val ips = JSONArray()
+                            resolved.forEach { addr ->
+                                addr.hostAddress?.let { ips.put(it) }
+                            }
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "OK")
+                                    put("hostname", hostname)
+                                    put("addresses", ips)
+                                }
+                            )
                         }
-                    )
+                    }
+
+                    "P2P_TUNNEL_CONNECT" -> {
+                        if (!clientExitAuthorized) {
+                            val denyReason = exitAccess.denyReason ?: "Exit relay is restricted to same-local-network peers"
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "DENIED")
+                                    put("error", denyReason)
+                                }
+                            )
+                            return
+                        }
+                        if (!exitTunnelSemaphore.tryAcquire()) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "BUSY")
+                                    put("error", "Exit tunnel concurrency limit reached")
+                                }
+                            )
+                            return
+                        }
+
+                        var upstream: Socket? = null
+                        try {
+                            activeTunnelsCounter.incrementAndGet()
+                            onTunnelStateChanged()
+
+                            val targetHost = request.optString("host", "").trim()
+                            val targetPort = request.optInt("port", -1)
+                            if (targetHost.isBlank() || targetPort !in 1..65535) {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "ERR")
+                                        put("error", "Invalid tunnel target")
+                                    }
+                                )
+                                return
+                            }
+
+                            if (!isAllowedExitPort(targetPort)) {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "FORBIDDEN")
+                                        put("error", "Exit relay only permits HTTP/HTTPS ports 80 and 443")
+                                    }
+                                )
+                                return
+                            }
+
+                            val safeAddrs = resolvePublicAddresses(targetHost)
+                            if (safeAddrs.isEmpty()) {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "FORBIDDEN")
+                                        put("error", "Target resolved to non-public/blocked IP range")
+                                    }
+                                )
+                                return
+                            }
+
+                            upstream = Socket()
+                            upstream.connect(InetSocketAddress(safeAddrs.first(), targetPort), 10000)
+                            upstream.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
+
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "CONNECTED")
+                                    put("remoteIp", safeAddrs.first().hostAddress ?: targetHost)
+                                    put("port", targetPort)
+                                }
+                            )
+
+                            pumpBidirectionalTunnel(
+                                session = session,
+                                rawSocket = upstream,
+                                onBytesMoved = onBytesMoved
+                            )
+                        } catch (e: Exception) {
+                            Log.d(TAG, "Exit tunnel error: ${e.message}")
+                            try {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "ERR")
+                                        put("error", e.message ?: "Upstream connection failed")
+                                    }
+                                )
+                            } catch (_: Exception) {}
+                        } finally {
+                            try { upstream?.close() } catch (_: Exception) {}
+                            activeTunnelsCounter.decrementAndGet()
+                            exitTunnelSemaphore.release()
+                            onTunnelStateChanged()
+                        }
+                        return
+                    }
+
+                    else -> {
+                        session.sendControlJson(
+                            JSONObject().apply {
+                                put("status", "ERR")
+                                put("error", "Unsupported KZM2 command: $cmd")
+                            }
+                        )
+                    }
                 }
             }
         } catch (e: Exception) {
             Log.d(TAG, "Encrypted session ended: ${e.message}")
         } finally {
             try { session?.close() } catch (_: Exception) {}
-            try { clientSocket.close() } catch (_: Exception) {}
+            try { closeable?.close() } catch (_: Exception) {}
         }
     }
 
@@ -1110,13 +1547,242 @@ object MeshTunnelProtocol {
     }
 
     /**
+     * Authenticates an already-open KZM2 EncryptedSession via P2P_HANDSHAKE and enforces an
+     * optional TOFU-pinned Schnorr public key before any content or exit tunnel commands run.
+     */
+    fun verifyPinnedServerIdentity(
+        session: EncryptedSession,
+        expectedIdentityPubKeyHex: String?,
+        localPeerId: String = "",
+        localNodeName: String = "Kazium-Client",
+        listeningPort: Int = 0,
+        localPubKeyHex: String = "",
+        localIdentityKeyPair: NodeIdentityKeyPair? = null
+    ): PeerCapabilities {
+        val clientSig = localIdentityKeyPair?.let { kp ->
+            signHandshakePayload(
+                identityKeyPair = kp,
+                roleTag = "CLIENT",
+                sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                peerId = localPeerId,
+                listeningPort = listeningPort,
+                x25519PubKeyHex = localPubKeyHex
+            )
+        }
+        session.sendControlJson(
+            JSONObject().apply {
+                put("cmd", "P2P_HANDSHAKE")
+                put("fromPeerId", localPeerId)
+                put("fromNodeName", localNodeName)
+                put("listeningPort", listeningPort)
+                put("x25519PubKey", localPubKeyHex)
+                put("blocks", 0)
+                put("supportsExitRelay", false)
+                put("protocol", PROTOCOL_VERSION)
+                if (localIdentityKeyPair != null && !clientSig.isNullOrBlank()) {
+                    put("identityPubKey", localIdentityKeyPair.publicKeyHex)
+                    put("identityFingerprint", localIdentityKeyPair.fingerprint)
+                    put("handshakeSignature", clientSig)
+                }
+            }
+        )
+        val resp = session.readControlJson()
+            ?: throw IOException("Peer closed before identity handshake")
+        if (resp.optString("status") != "OK") {
+            throw IOException("Peer rejected identity handshake: ${resp.optString("error", "ERR")}")
+        }
+        val respPeerId = resp.optString("peerId", "")
+        val respListeningPort = resp.optInt("listeningPort", 0)
+        val respX25519 = resp.optString("x25519PubKey", "")
+        val respIdPubHex = resp.optString("identityPubKey", "")
+        val respSignature = resp.optString("handshakeSignature", "")
+
+        val signatureValid = respIdPubHex.isNotBlank() &&
+            respSignature.isNotBlank() &&
+            verifyPeerHandshakeSignature(
+                roleTag = "SERVER",
+                sessionTranscriptHashHex = session.sessionTranscriptHashHex,
+                peerId = respPeerId,
+                listeningPort = respListeningPort,
+                x25519PubKeyHex = respX25519,
+                identityPubKeyHex = respIdPubHex,
+                signatureHex = respSignature
+            )
+
+        val cleanExpected = expectedIdentityPubKeyHex?.trim()?.lowercase()?.takeIf { it.length == 64 }
+        if (cleanExpected != null) {
+            if (!signatureValid || !respIdPubHex.trim().lowercase().equals(cleanExpected, ignoreCase = true)) {
+                throw IOException("Peer Schnorr identity verification / TOFU pin mismatch")
+            }
+        }
+
+        val fp = if (signatureValid) computeIdentityFingerprint(respIdPubHex) else ""
+        return PeerCapabilities(
+            peerId = respPeerId,
+            nodeName = resp.optString("nodeName", "Kazium Peer"),
+            listeningPort = respListeningPort,
+            x25519PublicKeyHex = respX25519,
+            pinnedBlocks = resp.optInt("blocks", 0),
+            supportsExitRelay = resp.optBoolean("supportsExitRelay", false),
+            protocols = listOf(PROTOCOL_VERSION),
+            identityVerified = signatureValid && fp.isNotBlank(),
+            identityFingerprint = fp,
+            identityPubKeyHex = if (signatureValid) respIdPubHex.lowercase() else "",
+            unverifiedPresentedPubKeyHex = if (!signatureValid && respIdPubHex.isNotBlank()) respIdPubHex.lowercase() else ""
+        )
+    }
+
+    /**
+     * Queries a connected peer's encrypted KZM2 content catalog.
+     */
+    fun fetchContentCatalogOverSession(session: EncryptedSession): List<MeshContentSummary> {
+        session.sendControlJson(JSONObject().apply { put("cmd", "P2P_CONTENT_LIST") })
+        val resp = session.readControlJson() ?: return emptyList()
+        if (resp.optString("status") != "OK") return emptyList()
+        val arr = resp.optJSONArray("items") ?: return emptyList()
+        val out = mutableListOf<MeshContentSummary>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val cid = obj.optString("cid", "").trim()
+            val sha = obj.optString("sha256Hash", "").trim()
+            if (cid.isBlank() || sha.isBlank()) continue
+            out.add(
+                MeshContentSummary(
+                    cid = cid,
+                    title = obj.optString("title", "Decentralized Document"),
+                    contentType = obj.optString("contentType", "text/html"),
+                    sizeBytes = obj.optLong("sizeBytes", 0L),
+                    sha256Hash = sha,
+                    protocolPrefix = obj.optString("protocolPrefix", "ipfs://$cid"),
+                    authorPeerId = obj.optString("authorPeerId", ""),
+                    authorAddress = obj.optString("authorAddress", ""),
+                    signature = obj.optString("signature", ""),
+                    createdAt = obj.optLong("createdAt", 0L)
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * Fetches and cryptographically verifies (SHA-256 + optional Kaspa Schnorr signature) a mesh
+     * content block over an open encrypted KZM2 session.
+     */
+    fun fetchContentOverSession(
+        session: EncryptedSession,
+        queryOrCid: String
+    ): MeshContentBlock? {
+        session.sendControlJson(
+            JSONObject().apply {
+                put("cmd", "P2P_CONTENT_GET")
+                put("query", queryOrCid)
+            }
+        )
+        val resp = session.readControlJson() ?: return null
+        if (resp.optString("status") != "OK") return null
+        val declaredSize = resp.optLong("sizeBytes", 0L)
+        if (declaredSize < 0L || declaredSize > MAX_MESH_CONTENT_BYTES) return null
+
+        val buffer = java.io.ByteArrayOutputStream()
+        while (true) {
+            val frame = session.readFrame() ?: break
+            when (frame.first) {
+                FRAME_DATA -> {
+                    if (buffer.size() + frame.second.size > MAX_MESH_CONTENT_BYTES) {
+                        throw IOException("Peer exceeded declared/maximum content block limit")
+                    }
+                    buffer.write(frame.second)
+                }
+                FRAME_CLOSE -> break
+            }
+        }
+
+        val block = MeshContentBlock(
+            cid = resp.optString("cid", ""),
+            title = resp.optString("title", "Decentralized Document"),
+            content = buffer.toString(Charsets.UTF_8.name()),
+            contentType = resp.optString("contentType", "text/html"),
+            sizeBytes = buffer.size().toLong(),
+            sha256Hash = resp.optString("sha256Hash", ""),
+            protocolPrefix = resp.optString("protocolPrefix", "ipfs://"),
+            authorPeerId = resp.optString("authorPeerId", ""),
+            authorAddress = resp.optString("authorAddress", ""),
+            signature = resp.optString("signature", ""),
+            createdAt = resp.optLong("createdAt", 0L)
+        )
+        if (!verifyReceivedContentIntegrity(block)) {
+            throw IOException("Received P2P content failed cryptographic SHA-256 or Schnorr verification")
+        }
+        return block
+    }
+
+    /**
+     * Opens an end-to-end KZM2 encrypted session with targetHost:targetPort relayed through
+     * relayHost:relayPort. The relay sees only encrypted KZM2 frames and cannot read or tamper
+     * with traffic between initiator and destination peer.
+     */
+    fun openRelayedEndToEndSession(
+        relayHost: String,
+        relayPort: Int,
+        targetHost: String,
+        targetPort: Int,
+        visitedPeerIds: List<String> = emptyList(),
+        hopsRemaining: Int = 1,
+        expectedRelayIdentityPubKeyHex: String? = null,
+        expectedTargetIdentityPubKeyHex: String? = null,
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+    ): Pair<EncryptedSession, EncryptedSession> {
+        val relaySocket = Socket()
+        try { relaySocket.keepAlive = true } catch (_: Exception) {}
+        try { relaySocket.tcpNoDelay = true } catch (_: Exception) {}
+        relaySocket.connect(InetSocketAddress(relayHost, relayPort), 5000)
+        relaySocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
+        val hopSession = EncryptedSession.openAsInitiator(relaySocket, onBytesMoved)
+        try {
+            if (!expectedRelayIdentityPubKeyHex.isNullOrBlank()) {
+                verifyPinnedServerIdentity(hopSession, expectedRelayIdentityPubKeyHex)
+            }
+            val visitedArr = JSONArray().apply { visitedPeerIds.forEach { put(it) } }
+            hopSession.sendControlJson(
+                JSONObject().apply {
+                    put("cmd", "P2P_RELAY_FORWARD")
+                    put("targetHost", targetHost)
+                    put("targetPort", targetPort)
+                    put("hopsRemaining", hopsRemaining.coerceIn(1, MAX_RELAY_HOPS))
+                    put("visitedPeerIds", visitedArr)
+                }
+            )
+            val relayAck = hopSession.readControlJson()
+                ?: throw IOException("Relay peer closed before acknowledgment")
+            if (relayAck.optString("status") != "RELAY_READY") {
+                throw IOException(relayAck.optString("error", "Relay peer refused forwarding"))
+            }
+
+            val e2eSession = EncryptedSession.openStreamAsInitiator(
+                rawIn = hopSession.toTunnelInputStream(),
+                rawOut = hopSession.toTunnelOutputStream(),
+                closeable = hopSession,
+                onBytesMoved = onBytesMoved
+            )
+            if (!expectedTargetIdentityPubKeyHex.isNullOrBlank()) {
+                verifyPinnedServerIdentity(e2eSession, expectedTargetIdentityPubKeyHex)
+            }
+            return Pair(e2eSession, hopSession)
+        } catch (e: Exception) {
+            try { hopSession.close() } catch (_: Exception) {}
+            throw e
+        }
+    }
+
+    /**
      * Resolves DNS over the connected remote Kazium Exit Peer so DNS queries do not hit local ISP.
      */
     fun resolveDnsOverPeer(
         exitHost: String,
         exitPort: Int,
         hostname: String,
-        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> },
+        expectedIdentityPubKeyHex: String? = null
     ): List<InetAddress> {
         var socket: Socket? = null
         var session: EncryptedSession? = null
@@ -1125,6 +1791,9 @@ object MeshTunnelProtocol {
             socket.connect(InetSocketAddress(exitHost, exitPort), 5000)
             socket.soTimeout = 7000
             session = EncryptedSession.openAsInitiator(socket, onBytesMoved)
+            if (!expectedIdentityPubKeyHex.isNullOrBlank()) {
+                verifyPinnedServerIdentity(session, expectedIdentityPubKeyHex)
+            }
             session.sendControlJson(
                 JSONObject().apply {
                     put("cmd", "P2P_DOH_RESOLVE")
@@ -1159,14 +1828,15 @@ object MeshTunnelProtocol {
     fun createExitRoutedHttpClient(
         exitHost: String,
         exitPort: Int,
-        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit,
+        expectedIdentityPubKeyHex: String? = null
     ): OkHttpClient {
-        val tunnelFactory = MeshExitTunnelSocketFactory(exitHost, exitPort, onBytesMoved)
+        val tunnelFactory = MeshExitTunnelSocketFactory(exitHost, exitPort, onBytesMoved, expectedIdentityPubKeyHex)
         return OkHttpClient.Builder()
             .socketFactory(tunnelFactory)
             .dns(object : Dns {
                 override fun lookup(hostname: String): List<InetAddress> {
-                    val remoteResolved = resolveDnsOverPeer(exitHost, exitPort, hostname, onBytesMoved)
+                    val remoteResolved = resolveDnsOverPeer(exitHost, exitPort, hostname, onBytesMoved, expectedIdentityPubKeyHex)
                     if (remoteResolved.isEmpty()) {
                         throw java.net.UnknownHostException("Mesh exit peer could not resolve $hostname")
                     }
@@ -1189,7 +1859,8 @@ object MeshTunnelProtocol {
     class MeshExitTunnelSocketFactory(
         private val exitHost: String,
         private val exitPort: Int,
-        private val onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit
+        private val onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit,
+        private val expectedIdentityPubKeyHex: String? = null
     ) : SocketFactory() {
 
         private val pumpExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
@@ -1247,6 +1918,10 @@ object MeshTunnelProtocol {
                 remoteP2pSocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
                 val session = EncryptedSession.openAsInitiator(remoteP2pSocket, onBytesMoved)
                 p2pSession = session
+
+                if (!expectedIdentityPubKeyHex.isNullOrBlank()) {
+                    verifyPinnedServerIdentity(session, expectedIdentityPubKeyHex)
+                }
 
                 session.sendControlJson(
                     JSONObject().apply {

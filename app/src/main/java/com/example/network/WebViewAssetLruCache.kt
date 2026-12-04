@@ -48,6 +48,21 @@ object WebViewAssetLruCache {
     private val evictionCount = AtomicLong(0)
     private val currentTotalSize = AtomicLong(0)
 
+    private const val DEFAULT_ASSET_TTL_MS = 15L * 60L * 1000L // 15 minutes
+    private const val MAX_ASSET_TTL_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+    private val STRIPPED_RESPONSE_HEADERS = setOf(
+        "content-type",
+        "content-encoding",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "proxy-connection",
+        "upgrade",
+        "set-cookie"
+    )
+
     private data class CacheMetadata(
         val key: String,
         val url: String,
@@ -55,6 +70,7 @@ object WebViewAssetLruCache {
         val encoding: String?,
         val contentLength: Long,
         @Volatile var lastAccessed: Long,
+        val expiresAt: Long,
         val responseHeaders: Map<String, String>
     )
 
@@ -138,7 +154,7 @@ object WebViewAssetLruCache {
                 path.endsWith(".otf") || path.endsWith(".eot") ||
                 path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") ||
                 path.endsWith(".webp") || path.endsWith(".svg") || path.endsWith(".ico") ||
-                path.endsWith(".gif") || path.endsWith(".avif") || path.endsWith(".json")
+                path.endsWith(".gif") || path.endsWith(".avif")
 
         // Never cache WASM, video/audio streams, or Kaspa API/dynamic nodes
         val isMediaExtension = path.endsWith(".mp4") || path.endsWith(".m4v") || path.endsWith(".m4s") ||
@@ -168,16 +184,43 @@ object WebViewAssetLruCache {
     }
 
     /**
-     * Attempts to fetch a cached asset from disk. Returns WebResourceResponse if hit, or null if miss.
+     * Attempts to fetch a fresh, header-safe cached asset from disk.
+     * Returns WebResourceResponse if hit and valid for [requestOrigin], or null on miss/expiry/CORS mismatch.
      */
-    fun get(url: String): WebResourceResponse? {
+    fun get(url: String, requestOrigin: String? = null): WebResourceResponse? {
         val dir = cacheDir ?: return null
         val key = CryptoUtils.sha256(url)
+        val now = System.currentTimeMillis()
 
         rwLock.read {
             val meta = memoryIndex[key] ?: run {
                 missCount.incrementAndGet()
                 return null
+            }
+
+            if (now > meta.expiresAt) {
+                memoryIndex.remove(key)
+                missCount.incrementAndGet()
+                return null
+            }
+
+            if (!requestOrigin.isNullOrBlank()) {
+                val acao = meta.responseHeaders.entries
+                    .firstOrNull { it.key.equals("access-control-allow-origin", ignoreCase = true) }
+                    ?.value?.trim()
+                val sameHostOrigin = try {
+                    val assetUri = java.net.URI(url)
+                    val assetScheme = assetUri.scheme?.lowercase()
+                    val assetHost = assetUri.host?.lowercase()
+                    val reqUri = java.net.URI(requestOrigin)
+                    assetScheme == reqUri.scheme?.lowercase() && assetHost == reqUri.host?.lowercase() && assetUri.port == reqUri.port
+                } catch (_: Exception) {
+                    false
+                }
+                if (!sameHostOrigin && acao != "*" && !acao.equals(requestOrigin.trim(), ignoreCase = true)) {
+                    missCount.incrementAndGet()
+                    return null
+                }
             }
 
             val dataFile = File(dir, "$key.data")
@@ -188,14 +231,12 @@ object WebViewAssetLruCache {
             }
 
             // Update LRU access time
-            meta.lastAccessed = System.currentTimeMillis()
+            meta.lastAccessed = now
             hitCount.incrementAndGet()
 
             return try {
                 val inputStream = NativeMmapCacheEngine.openMmapStream(dataFile)
-                
-                // CRITICAL: Overwrite MIME type for .wasm and .mjs on cache hit, 
-                // in case it was previously cached with a bad MIME type (e.g. application/octet-stream)
+
                 var resolvedMime = meta.mimeType
                 val path = try { java.net.URI(url).path?.lowercase() ?: "" } catch (_: Exception) { url.lowercase() }
                 if (path.endsWith(".wasm")) {
@@ -205,9 +246,9 @@ object WebViewAssetLruCache {
                 }
 
                 val resolvedEncoding = if (resolvedMime == "application/wasm") null else meta.encoding
-                val finalHeaders = meta.responseHeaders.toMutableMap()
-                finalHeaders.keys.removeAll { it.equals("content-type", ignoreCase = true) }
+                val finalHeaders = sanitizeResponseHeaders(meta.responseHeaders).toMutableMap()
                 finalHeaders["Content-Type"] = if (resolvedEncoding != null) "$resolvedMime; charset=$resolvedEncoding" else resolvedMime
+                finalHeaders["Content-Length"] = dataFile.length().toString()
 
                 WebResourceResponse(
                     resolvedMime,
@@ -228,7 +269,10 @@ object WebViewAssetLruCache {
      * Network fetch & cache method for intercepted WebResourceRequests.
      */
     fun fetchAndCache(url: String, requestHeaders: Map<String, String>? = null): WebResourceResponse? {
-        val cached = get(url)
+        val reqOrigin = requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("origin", ignoreCase = true) }
+            ?.value
+        val cached = get(url, reqOrigin)
         if (cached != null) return cached
 
         // Network Fetch
@@ -239,7 +283,7 @@ object WebViewAssetLruCache {
                     reqBuilder.addHeader(k, v)
                 }
             }
-            
+
             // Inject WebView cookies to support auth-gated fetches (do not persist cookie-authenticated responses to shared disk cache)
             val cookies = android.webkit.CookieManager.getInstance().getCookie(url)
             val hasCookies = !cookies.isNullOrEmpty()
@@ -258,14 +302,19 @@ object WebViewAssetLruCache {
                 val (mimeType, encoding) = parseContentType(rawContentType, url)
 
                 val cacheControlHeader = response.header("Cache-Control").orEmpty().lowercase()
+                val varyHeader = response.header("Vary").orEmpty().lowercase()
                 val isPrivateOrNoStore = cacheControlHeader.contains("no-store") ||
                     cacheControlHeader.contains("private") ||
-                    cacheControlHeader.contains("no-cache")
+                    cacheControlHeader.contains("no-cache") ||
+                    cacheControlHeader.contains("must-revalidate") ||
+                    cacheControlHeader.contains("max-age=0") ||
+                    varyHeader.contains("*") ||
+                    varyHeader.contains("origin")
 
                 val headers = mutableMapOf<String, String>()
                 response.headers.names().forEach { name ->
-                    response.header(name)?.let { valStr ->
-                        if (!name.equals("content-type", ignoreCase = true)) {
+                    if (!STRIPPED_RESPONSE_HEADERS.contains(name.lowercase())) {
+                        response.header(name)?.let { valStr ->
                             headers[name] = valStr
                         }
                     }
@@ -274,10 +323,12 @@ object WebViewAssetLruCache {
 
                 val finalEncoding = if (mimeType == "application/wasm") null else encoding
                 headers["Content-Type"] = if (finalEncoding != null) "$mimeType; charset=$finalEncoding" else mimeType
+                headers["Content-Length"] = bytes.size.toString()
 
                 // Store in disk LRU cache only when response is non-personalized and cacheable
                 if (!hasCookies && !isPrivateOrNoStore) {
-                    put(url, mimeType, finalEncoding, headers, bytes)
+                    val ttlMs = parseTtlMs(cacheControlHeader)
+                    put(url, mimeType, finalEncoding, headers, bytes, ttlMs)
                 }
 
                 WebResourceResponse(
@@ -331,6 +382,26 @@ object WebViewAssetLruCache {
         return true
     }
 
+    fun sanitizeResponseHeaders(headers: Map<String, String>): Map<String, String> {
+        val cleaned = mutableMapOf<String, String>()
+        headers.forEach { (k, v) ->
+            if (!STRIPPED_RESPONSE_HEADERS.contains(k.lowercase())) {
+                cleaned[k] = v
+            }
+        }
+        return cleaned
+    }
+
+    private fun parseTtlMs(cacheControlHeader: String): Long {
+        val match = Regex("(?:s-maxage|max-age)=(\\d+)").find(cacheControlHeader)
+        val seconds = match?.groupValues?.getOrNull(1)?.toLongOrNull()
+        return if (seconds != null && seconds > 0L) {
+            (seconds * 1000L).coerceIn(30_000L, MAX_ASSET_TTL_MS)
+        } else {
+            DEFAULT_ASSET_TTL_MS
+        }
+    }
+
     /**
      * Stores an asset in the disk LRU cache.
      */
@@ -339,12 +410,15 @@ object WebViewAssetLruCache {
         mimeType: String,
         encoding: String?,
         headers: Map<String, String>,
-        data: ByteArray
+        data: ByteArray,
+        ttlMs: Long = DEFAULT_ASSET_TTL_MS
     ) {
         val dir = cacheDir ?: return
         if (data.isEmpty() || data.size > (maxSizeBytes / 4)) return // Skip huge single files > 64MB (at 256MB max)
 
         val key = CryptoUtils.sha256(url)
+        val now = System.currentTimeMillis()
+        val safeHeaders = sanitizeResponseHeaders(headers)
 
         rwLock.write {
             try {
@@ -359,8 +433,9 @@ object WebViewAssetLruCache {
                     mimeType = mimeType,
                     encoding = encoding,
                     contentLength = data.size.toLong(),
-                    lastAccessed = System.currentTimeMillis(),
-                    responseHeaders = headers
+                    lastAccessed = now,
+                    expiresAt = now + ttlMs.coerceIn(1L, MAX_ASSET_TTL_MS),
+                    responseHeaders = safeHeaders
                 )
 
                 writeMetaFile(metaFile, meta)
@@ -422,6 +497,7 @@ object WebViewAssetLruCache {
             writer.write("encoding=${cleanLine(meta.encoding ?: "")}\n")
             writer.write("contentLength=${meta.contentLength}\n")
             writer.write("lastAccessed=${meta.lastAccessed}\n")
+            writer.write("expiresAt=${meta.expiresAt}\n")
             meta.responseHeaders.forEach { (k, v) ->
                 writer.write("header:${cleanLine(k)}=${cleanLine(v)}\n")
             }
@@ -435,6 +511,7 @@ object WebViewAssetLruCache {
         var encoding: String? = null
         var contentLength = 0L
         var lastAccessed = 0L
+        var expiresAt = 0L
         val headers = mutableMapOf<String, String>()
 
         file.forEachLine { line ->
@@ -445,6 +522,7 @@ object WebViewAssetLruCache {
                 line.startsWith("encoding=") -> encoding = line.removePrefix("encoding=").ifEmpty { null }
                 line.startsWith("contentLength=") -> contentLength = line.removePrefix("contentLength=").toLongOrNull() ?: 0L
                 line.startsWith("lastAccessed=") -> lastAccessed = line.removePrefix("lastAccessed=").toLongOrNull() ?: 0L
+                line.startsWith("expiresAt=") -> expiresAt = line.removePrefix("expiresAt=").toLongOrNull() ?: 0L
                 line.startsWith("header:") -> {
                     val kv = line.removePrefix("header:").split("=", limit = 2)
                     if (kv.size == 2) {
@@ -454,7 +532,8 @@ object WebViewAssetLruCache {
             }
         }
 
-        return CacheMetadata(key, url, mimeType, encoding, contentLength, lastAccessed, headers)
+        val resolvedExpiresAt = if (expiresAt > 0L) expiresAt else (lastAccessed + DEFAULT_ASSET_TTL_MS)
+        return CacheMetadata(key, url, mimeType, encoding, contentLength, lastAccessed, resolvedExpiresAt, headers)
     }
 
     private fun deduceMimeType(url: String): String {

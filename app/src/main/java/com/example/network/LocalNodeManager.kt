@@ -26,11 +26,9 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
-import java.io.BufferedReader
 import java.io.ByteArrayInputStream
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
-import java.net.InetAddress
+import java.io.IOException
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -38,6 +36,7 @@ import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.runBlocking
 
 class LocalNodeManager(
     private val context: Context,
@@ -129,8 +128,13 @@ class LocalNodeManager(
     private var latestPeers: List<PeerEntity> = emptyList()
     private var latestPinnedCount: Int = 0
     private var latestNetworkConnected: Boolean = false
+    private var latestHasLocalLink: Boolean = false
     private var latestIsWifi: Boolean = false
     private var daemonSocketBound: Boolean = false
+
+    @Volatile
+    var bluetoothMeshManager: BluetoothMeshManager? = null
+        private set
 
     @Volatile
     private var cachedExitHttpClient: OkHttpClient? = null
@@ -203,6 +207,17 @@ class LocalNodeManager(
                 stopDaemon()
             }
         }
+        discoveryManager.onPeerConnectedCallback = { host, port, caps ->
+            nodeScope.launch(Dispatchers.IO) {
+                try {
+                    syncPeersFromRemote(host, port)
+                } catch (_: Exception) {}
+                try {
+                    val pinnedHex = caps.identityPubKeyHex.takeIf { caps.identityVerified && it.length == 64 }
+                    syncContentFromPeer(host, port, expectedIdentityPubKeyHex = pinnedHex)
+                } catch (_: Exception) {}
+            }
+        }
 
         nodeScope.launch(Dispatchers.IO) {
             try {
@@ -251,9 +266,29 @@ class LocalNodeManager(
         return true
     }
 
+    fun attachBluetoothMeshManager(btManager: BluetoothMeshManager) {
+        bluetoothMeshManager = btManager
+        btManager.attachNodeHost {
+            BluetoothMeshManager.BtNodeHost(
+                localPeerId = localNodeId,
+                localNodeName = "Kazium-${Build.MODEL.take(16)}",
+                listeningPort = listeningPort,
+                localPubKeyHex = nodeKeyPair?.publicKeyHex ?: "",
+                localIdentityKeyPair = nodeIdentityKeyPair,
+                pinnedBlocksProvider = { latestPinnedCount },
+                contentCatalogProvider = ::buildSeededContentCatalog,
+                contentFetcher = ::fetchLocalSeededBlock,
+                onBytesMoved = ::recordP2pBytes
+            )
+        }
+    }
+
     private fun recalculateSwarmMetrics() {
         val current = _metrics.value
-        val online = latestNetworkConnected && daemonSocketBound && current.isDaemonRunning
+        val btActive = bluetoothMeshManager?.isMeshRunning?.value == true
+        val btPeers = bluetoothMeshManager?.discoveredBtPeersCount?.value ?: 0
+        val hasTransportLink = latestNetworkConnected || latestHasLocalLink || (btActive && btPeers > 0)
+        val online = hasTransportLink && daemonSocketBound && current.isDaemonRunning
         val onlineRemotePeers = latestPeers.filter { it.isOnline && it.peerId != localNodeId }
         val activeRemoteCount = onlineRemotePeers.size
 
@@ -261,7 +296,7 @@ class LocalNodeManager(
             0
         } else {
             var score = 25 // Bound listening socket
-            if (latestNetworkConnected) score += 25 // Active interface up
+            if (hasTransportLink) score += 25 // Active WAN, LAN, or Bluetooth transport link up
             if (activeRemoteCount > 0) {
                 score += 25 // At least one live verified remote peer
                 val rtts = onlineRemotePeers.mapNotNull { p -> p.latencyMs.takeIf { it > 0L } }
@@ -282,6 +317,7 @@ class LocalNodeManager(
             !daemonSocketBound -> "Socket Stopped"
             isExitRelayPermittedRightNow() -> "Listening :$listeningPort · KZM2 + Exit Relay"
             current.allowExitRelay && current.wifiOnlyRelay && !latestIsWifi -> "Listening :$listeningPort · Exit Paused (Wi-Fi Only)"
+            !latestNetworkConnected && (latestHasLocalLink || btActive) -> "Listening :$listeningPort · Local Mesh (No WAN)"
             else -> "Listening :$listeningPort · KZM2 Encrypted"
         }
 
@@ -433,6 +469,7 @@ class LocalNodeManager(
         nodeScope.launch(Dispatchers.IO) {
             discoveryManager.networkState.collect { netState ->
                 latestNetworkConnected = netState.isConnected
+                latestHasLocalLink = netState.hasLocalLink
                 latestIsWifi = netState.isWifi
                 _metrics.value = _metrics.value.copy(
                     activeInterface = netState.interfaceName,
@@ -530,31 +567,8 @@ class LocalNodeManager(
                     )
                 )
             } else {
-                // Fall back to direct TCP probe without mutating pinned TOFU warning if offline
-                val start = System.currentTimeMillis()
-                var isOnline = false
-                var latency = 0L
-                try {
-                    Socket().use { s ->
-                        s.connect(java.net.InetSocketAddress(host, port), 3500)
-                        latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
-                        isOnline = true
-                    }
-                } catch (_: Exception) {
-                    isOnline = false
-                    latency = 0L
-                }
-                database.peerDao().insertPeers(
-                    listOf(
-                        peer.copy(
-                            latencyMs = latency,
-                            isOnline = isOnline,
-                            isIdentityVerified = false,
-                            identityFingerprint = "",
-                            identityPubKeyHex = ""
-                        )
-                    )
-                )
+                // Strict encrypted KZM2 requirement: if KZM2 probe fails, mark peer offline without clearing TOFU pin
+                database.peerDao().updatePeerLatency(peer.peerId, 0L, false)
             }
         }
     }
@@ -737,121 +751,81 @@ class LocalNodeManager(
                             }
                         }
                     },
-                    allowRemoteInternetExit = { _metrics.value.allowRemoteExitPeers }
+                    allowRemoteInternetExit = { _metrics.value.allowRemoteExitPeers },
+                    contentCatalogProvider = ::buildSeededContentCatalog,
+                    contentFetcher = ::fetchLocalSeededBlock,
+                    allowRelayForwarding = { true }
                 )
                 return@withContext
             }
 
-            bufferedIn.reset()
-            val reader = BufferedReader(InputStreamReader(bufferedIn))
-            val writer = OutputStreamWriter(client.getOutputStream())
-            val requestLine = reader.readLine() ?: ""
-            if (requestLine.isNotEmpty()) {
-                recordP2pBytes(requestLine.toByteArray(Charsets.UTF_8).size.toLong(), 0L)
-            }
-
-            val remoteHost = client.inetAddress?.hostAddress ?: return@withContext
-
-            if (requestLine.startsWith("{") && requestLine.contains("P2P_HANDSHAKE")) {
-                try {
-                    val reqJson = JSONObject(requestLine)
-                    val incomingPeerId = reqJson.optString("fromPeerId", "")
-                        .take(64)
-                        .filter { it.isLetterOrDigit() || it == '-' || it == '_' }
-                    if (incomingPeerId.isNotBlank() && incomingPeerId != localNodeId) {
-                        val incomingNodeName = reqJson.optString("fromNodeName", "Kazium Peer ($remoteHost)").take(48)
-                        val incomingPort = reqJson.optInt("listeningPort", client.port).coerceIn(1, 65535)
-                        val incomingBlocks = reqJson.optInt("blocks", 0).coerceAtLeast(0)
-                        val incomingExit = reqJson.optBoolean("supportsExitRelay", false)
-
-                        val formattedAddr = if (remoteHost.contains(":")) "/ip6/$remoteHost/tcp/$incomingPort" else "/ip4/$remoteHost/tcp/$incomingPort"
-                        val peerEntity = PeerEntity(
-                            peerId = incomingPeerId,
-                            name = incomingNodeName,
-                            multiaddress = formattedAddr,
-                            latencyMs = 1L,
-                            isOnline = true,
-                            blocksShared = incomingBlocks,
-                            region = if (incomingExit) "Exit Relay · Local Subnet (NSD)" else "Local Subnet (NSD / mDNS)",
-                            isBootstrap = false,
-                            isIdentityVerified = false,
-                            identityFingerprint = "",
-                            identityPubKeyHex = ""
-                        )
-                        database.peerDao().insertPeers(listOf(peerEntity))
-                    }
-
-                    val respJson = JSONObject().apply {
-                        put("status", "OK")
-                        put("peerId", localNodeId)
-                        put("nodeName", "Kazium-${Build.MODEL.take(16)}")
-                        put("blocks", latestPinnedCount)
-                        put("supportsExitRelay", isExitRelayPermittedRightNow())
-                        put("x25519PubKey", nodeKeyPair?.publicKeyHex ?: "")
-                        put("protocol", MeshTunnelProtocol.PROTOCOL_VERSION)
-                        put("timestamp", System.currentTimeMillis())
-                    }
-                    val respText = respJson.toString() + "\n"
-                    writer.write(respText)
-                    writer.flush()
-                    recordP2pBytes(0L, respText.toByteArray(Charsets.UTF_8).size.toLong())
-                } catch (_: Exception) {
-                    val err = "{\"status\":\"ERR\"}\n"
-                    writer.write(err)
-                    writer.flush()
-                    recordP2pBytes(0L, err.toByteArray(Charsets.UTF_8).size.toLong())
-                }
-            } else if (requestLine.startsWith("GET /ipfs/") || requestLine.startsWith("GET /block/")) {
-                val path = requestLine.split(" ").getOrNull(1) ?: ""
-                val rawCid = path.substringAfterLast("/").substringBefore("?").substringBefore("#")
-                val cid = rawCid.filter { it.isLetterOrDigit() }
-                val entity = if (cid.isNotEmpty()) database.contentDao().getContentByCid(cid) else null
-
-                if (entity != null) {
-                    val body = entity.content
-                    val bodyBytes = body.toByteArray(Charsets.UTF_8)
-                    val contentTypeHeader = if (entity.contentType.contains("html")) "text/html; charset=utf-8" else "${entity.contentType}; charset=utf-8"
-                    val headers = "HTTP/1.1 200 OK\r\n" +
-                        "Content-Type: $contentTypeHeader\r\n" +
-                        "Content-Length: ${bodyBytes.size}\r\n" +
-                        "X-Kazium-Peer: $localNodeId\r\n" +
-                        "X-Content-CID: ${entity.cid}\r\n" +
-                        "X-Content-SHA256: ${entity.sha256Hash}\r\n" +
-                        "Connection: close\r\n\r\n"
-                    val fullResp = headers + body
-                    writer.write(fullResp)
-                    writer.flush()
-
-                    val totalBytes = fullResp.toByteArray(Charsets.UTF_8).size.toLong()
-                    recordP2pBytes(0L, totalBytes)
-                    addP2pBandwidth(bodyBytes.size.toLong())
-                    incrementCrossVerifications()
-                } else {
-                    val notFound = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                    writer.write(notFound)
-                    writer.flush()
-                    recordP2pBytes(0L, notFound.toByteArray(Charsets.UTF_8).size.toLong())
-                }
-            } else {
-                val infoJson = JSONObject().apply {
-                    put("node", "kazium-mesh")
-                    put("peerId", localNodeId)
-                    put("port", listeningPort)
-                    put("protocol", MeshTunnelProtocol.PROTOCOL_VERSION)
-                    put("exitRelay", isExitRelayPermittedRightNow())
-                }.toString()
-                val httpResponse = "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: application/json\r\n" +
-                    "Content-Length: ${infoJson.toByteArray(Charsets.UTF_8).size}\r\n" +
-                    "Connection: close\r\n\r\n" +
-                    infoJson
-                writer.write(httpResponse)
-                writer.flush()
-                recordP2pBytes(0L, httpResponse.toByteArray(Charsets.UTF_8).size.toLong())
-            }
+            // Reject any plaintext HTTP or legacy unencrypted peer handshake attempts cleanly (426 Upgrade Required)
+            val errResp = "HTTP/1.1 426 Upgrade Required\r\n" +
+                "Content-Type: text/plain\r\n" +
+                "Connection: close\r\n\r\n" +
+                "Kazium Mesh requires KZM2 encrypted framing.\n"
+            try {
+                client.getOutputStream().write(errResp.toByteArray(Charsets.UTF_8))
+                client.getOutputStream().flush()
+            } catch (_: Exception) {}
         } catch (_: Exception) {
         } finally {
             try { client.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun buildSeededContentCatalog(): List<MeshTunnelProtocol.MeshContentSummary> {
+        return try {
+            runBlocking {
+                database.contentDao().getSeededContentsSync(100).map { entity ->
+                    MeshTunnelProtocol.MeshContentSummary(
+                        cid = entity.cid,
+                        title = entity.title,
+                        contentType = entity.contentType,
+                        sizeBytes = entity.sizeBytes,
+                        sha256Hash = entity.sha256Hash,
+                        protocolPrefix = entity.protocolPrefix,
+                        authorPeerId = entity.authorPeerId,
+                        authorAddress = entity.authorAddress,
+                        signature = entity.signature,
+                        createdAt = entity.createdAt
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun fetchLocalSeededBlock(queryOrCid: String): MeshTunnelProtocol.MeshContentBlock? {
+        val clean = queryOrCid.trim()
+        if (clean.isBlank()) return null
+        return try {
+            runBlocking {
+                val entity = database.contentDao().getContentByCid(clean)?.takeIf { it.isSeeding }
+                    ?: database.contentDao().searchSeededContent(clean)
+                    ?: return@runBlocking null
+                if (entity.content.toByteArray(Charsets.UTF_8).size > MeshTunnelProtocol.MAX_MESH_CONTENT_BYTES) {
+                    return@runBlocking null
+                }
+                addP2pBandwidth(entity.sizeBytes)
+                incrementCrossVerifications()
+                MeshTunnelProtocol.MeshContentBlock(
+                    cid = entity.cid,
+                    title = entity.title,
+                    content = entity.content,
+                    contentType = entity.contentType,
+                    sizeBytes = entity.sizeBytes,
+                    sha256Hash = entity.sha256Hash,
+                    protocolPrefix = entity.protocolPrefix,
+                    authorPeerId = entity.authorPeerId,
+                    authorAddress = entity.authorAddress,
+                    signature = entity.signature,
+                    createdAt = entity.createdAt
+                )
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -902,6 +876,13 @@ class LocalNodeManager(
         if (res.success) {
             nodeScope.launch(Dispatchers.IO) {
                 syncPeersFromRemote(host, port)
+                val peerPin = try {
+                    database.peerDao().getAllPeersList()
+                        .firstOrNull { it.peerId == res.peerId }
+                        ?.identityPubKeyHex
+                        ?.takeIf { it.length == 64 }
+                } catch (_: Exception) { null }
+                syncContentFromPeer(host, port, expectedIdentityPubKeyHex = peerPin)
             }
         }
         return res
@@ -935,6 +916,228 @@ class LocalNodeManager(
             if (res.success) added++
         }
         added
+    }
+
+    /**
+     * Opportunistically replicates verified KZM2 content blocks from a connected peer so surviving
+     * nodes and offline browsers continue serving content if the original author disconnects.
+     */
+    suspend fun syncContentFromPeer(
+        host: String,
+        port: Int,
+        expectedIdentityPubKeyHex: String? = null,
+        maxItems: Int = 10
+    ): Int = withContext(Dispatchers.IO) {
+        var replicated = 0
+        var socket: Socket? = null
+        var session: MeshTunnelProtocol.EncryptedSession? = null
+        try {
+            socket = Socket()
+            socket.connect(InetSocketAddress(host, port), 5000)
+            socket.soTimeout = 10000
+            session = MeshTunnelProtocol.EncryptedSession.openAsInitiator(socket, ::recordP2pBytes)
+            if (!expectedIdentityPubKeyHex.isNullOrBlank()) {
+                MeshTunnelProtocol.verifyPinnedServerIdentity(
+                    session = session,
+                    expectedIdentityPubKeyHex = expectedIdentityPubKeyHex,
+                    localPeerId = localNodeId,
+                    localNodeName = "Kazium-${Build.MODEL.take(16)}",
+                    listeningPort = listeningPort,
+                    localPubKeyHex = nodeKeyPair?.publicKeyHex ?: "",
+                    localIdentityKeyPair = nodeIdentityKeyPair
+                )
+            }
+            val catalog = MeshTunnelProtocol.fetchContentCatalogOverSession(session)
+            for (summary in catalog) {
+                if (replicated >= maxItems) break
+                if (summary.sizeBytes <= 0L || summary.sizeBytes > MeshTunnelProtocol.MAX_MESH_CONTENT_BYTES) continue
+                val alreadyLocal = database.contentDao().getContentByCid(summary.cid)
+                if (alreadyLocal != null) continue
+                val block = try {
+                    MeshTunnelProtocol.fetchContentOverSession(session, summary.cid)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+
+                persistVerifiedReplica(block)
+                replicated++
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { session?.close() } catch (_: Exception) {}
+            try { socket?.close() } catch (_: Exception) {}
+        }
+        replicated
+    }
+
+    /**
+     * Searches connected KZM2 peers directly, then 1-hop E2E encrypted relays through surviving
+     * peers, and finally off-grid Bluetooth RFCOMM peers for decentralized content when local DB misses.
+     */
+    suspend fun fetchContentFromMeshSwarm(queryOrCid: String): Pair<ContentEntity, String>? = withContext(Dispatchers.IO) {
+        val clean = queryOrCid.trim()
+        if (clean.isBlank()) return@withContext null
+
+        val allPeers = try { database.peerDao().getAllPeersList() } catch (_: Exception) { emptyList() }
+        val tcpPeers = allPeers.filter {
+            it.peerId != localNodeId &&
+                !it.identityKeyChanged &&
+                !it.multiaddress.startsWith("/bluetooth/") &&
+                extractHostFromMultiaddress(it.multiaddress) != null
+        }.sortedWith(compareByDescending<PeerEntity> { it.isOnline }.thenByDescending { it.isIdentityVerified }.thenBy { it.latencyMs })
+
+        val onlinePeers = mutableListOf<PeerEntity>()
+        val unreachablePeers = mutableListOf<PeerEntity>()
+
+        for (peer in tcpPeers) {
+            val host = extractHostFromMultiaddress(peer.multiaddress) ?: continue
+            val port = extractPortFromMultiaddress(peer.multiaddress)
+            if (port <= 0) continue
+
+            if (peer.isOnline) {
+                var socket: Socket? = null
+                var session: MeshTunnelProtocol.EncryptedSession? = null
+                try {
+                    socket = Socket()
+                    socket.connect(InetSocketAddress(host, port), 4500)
+                    socket.soTimeout = 10000
+                    session = MeshTunnelProtocol.EncryptedSession.openAsInitiator(socket, ::recordP2pBytes)
+                    val pinnedHex = peer.identityPubKeyHex.takeIf { peer.isIdentityVerified && it.length == 64 }
+                    if (pinnedHex != null) {
+                        MeshTunnelProtocol.verifyPinnedServerIdentity(
+                            session = session,
+                            expectedIdentityPubKeyHex = pinnedHex,
+                            localPeerId = localNodeId,
+                            localNodeName = "Kazium-${Build.MODEL.take(16)}",
+                            listeningPort = listeningPort,
+                            localPubKeyHex = nodeKeyPair?.publicKeyHex ?: "",
+                            localIdentityKeyPair = nodeIdentityKeyPair
+                        )
+                    }
+                    val block = MeshTunnelProtocol.fetchContentOverSession(session, clean)
+                    onlinePeers.add(peer)
+                    if (block != null) {
+                        val stored = persistVerifiedReplica(block)
+                        addP2pBandwidth(stored.sizeBytes)
+                        incrementCrossVerifications()
+                        return@withContext Pair(stored, "Peer Mesh (KZM2 Direct · ${peer.name})")
+                    }
+                } catch (_: Exception) {
+                    unreachablePeers.add(peer)
+                    try { database.peerDao().updatePeerLatency(peer.peerId, 0L, false) } catch (_: Exception) {}
+                } finally {
+                    try { session?.close() } catch (_: Exception) {}
+                    try { socket?.close() } catch (_: Exception) {}
+                }
+            } else {
+                unreachablePeers.add(peer)
+            }
+        }
+
+        // Fallback via 1-hop E2E encrypted relay: A -> surviving relay R -> target peer T
+        for (relayPeer in onlinePeers) {
+            val relayHost = extractHostFromMultiaddress(relayPeer.multiaddress) ?: continue
+            val relayPort = extractPortFromMultiaddress(relayPeer.multiaddress)
+            if (relayPort <= 0) continue
+            val relayPin = relayPeer.identityPubKeyHex.takeIf { relayPeer.isIdentityVerified && it.length == 64 }
+
+            for (targetPeer in unreachablePeers) {
+                if (targetPeer.peerId == relayPeer.peerId) continue
+                val targetHost = extractHostFromMultiaddress(targetPeer.multiaddress) ?: continue
+                val targetPort = extractPortFromMultiaddress(targetPeer.multiaddress)
+                if (targetPort <= 0) continue
+                val targetPin = targetPeer.identityPubKeyHex.takeIf { targetPeer.isIdentityVerified && it.length == 64 }
+
+                var e2e: MeshTunnelProtocol.EncryptedSession? = null
+                var hop: MeshTunnelProtocol.EncryptedSession? = null
+                try {
+                    val pair = MeshTunnelProtocol.openRelayedEndToEndSession(
+                        relayHost = relayHost,
+                        relayPort = relayPort,
+                        targetHost = targetHost,
+                        targetPort = targetPort,
+                        visitedPeerIds = listOf(localNodeId),
+                        hopsRemaining = 1,
+                        expectedRelayIdentityPubKeyHex = relayPin,
+                        expectedTargetIdentityPubKeyHex = targetPin,
+                        onBytesMoved = ::recordP2pBytes
+                    )
+                    e2e = pair.first
+                    hop = pair.second
+                    val block = MeshTunnelProtocol.fetchContentOverSession(e2e, clean)
+                    if (block != null) {
+                        val stored = persistVerifiedReplica(block)
+                        addP2pBandwidth(stored.sizeBytes)
+                        incrementCrossVerifications()
+                        return@withContext Pair(stored, "E2E Encrypted Relay (${relayPeer.name} -> ${targetPeer.name})")
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    try { e2e?.close() } catch (_: Exception) {}
+                    try { hop?.close() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        // Off-grid Bluetooth RFCOMM KZM2 fallback when Wi-Fi/Cellular unavailable
+        val btBlock = try {
+            bluetoothMeshManager?.fetchContentFromBluetoothPeers(
+                queryOrCid = clean,
+                localPeerId = localNodeId,
+                localKeyPair = nodeKeyPair,
+                localIdentityKeyPair = nodeIdentityKeyPair,
+                onBytesMoved = ::recordP2pBytes
+            )
+        } catch (_: Exception) { null }
+
+        if (btBlock != null) {
+            val stored = persistVerifiedReplica(btBlock)
+            addP2pBandwidth(stored.sizeBytes)
+            incrementCrossVerifications()
+            return@withContext Pair(stored, "Off-Grid Bluetooth KZM2 Mesh")
+        }
+
+        null
+    }
+
+    private suspend fun persistVerifiedReplica(block: MeshTunnelProtocol.MeshContentBlock): ContentEntity {
+        val existing = database.contentDao().getContentByCid(block.cid)
+        val entity = ContentEntity(
+            cid = block.cid,
+            title = block.title,
+            content = block.content,
+            contentType = block.contentType,
+            sizeBytes = block.sizeBytes,
+            isPinned = existing?.isPinned ?: false,
+            isSeeding = true,
+            centralizedMirrorUrl = existing?.centralizedMirrorUrl,
+            authorPeerId = block.authorPeerId,
+            authorAddress = block.authorAddress,
+            signature = block.signature,
+            createdAt = block.createdAt,
+            sha256Hash = block.sha256Hash,
+            protocolPrefix = block.protocolPrefix
+        )
+        database.contentDao().insertContent(entity)
+        return entity
+    }
+
+    fun selectExitFailoverCandidates(
+        peers: List<PeerEntity>,
+        failedPeerId: String?
+    ): List<PeerEntity> {
+        return peers.filter { peer ->
+            peer.peerId != localNodeId &&
+                peer.peerId != failedPeerId &&
+                !peer.identityKeyChanged &&
+                !peer.multiaddress.startsWith("/bluetooth/") &&
+                peer.region.contains("Exit Relay", ignoreCase = true) &&
+                extractHostFromMultiaddress(peer.multiaddress) != null
+        }.sortedWith(
+            compareByDescending<PeerEntity> { it.isOnline }
+                .thenByDescending { it.isIdentityVerified }
+                .thenBy { it.latencyMs }
+        )
     }
 
     fun setAllowExitRelay(enabled: Boolean) {
@@ -977,16 +1180,19 @@ class LocalNodeManager(
      * fail-closed WebView Exit Routing. Returns true if the peer has valid host/port.
      */
     fun connectBrowserToExitPeer(peer: PeerEntity): Boolean {
+        if (peer.identityKeyChanged) return false
         val host = extractHostFromMultiaddress(peer.multiaddress) ?: return false
         val port = extractPortFromMultiaddress(peer.multiaddress)
         if (port <= 0) return false
-        val key = "$host:$port"
+        val pinnedHex = peer.identityPubKeyHex.takeIf { peer.isIdentityVerified && it.length == 64 }
+        val key = "$host:$port:${pinnedHex ?: ""}"
         synchronized(this) {
             if (cachedExitTargetKey != key) {
                 cachedExitHttpClient = MeshTunnelProtocol.createExitRoutedHttpClient(
                     exitHost = host,
                     exitPort = port,
-                    onBytesMoved = ::recordP2pBytes
+                    onBytesMoved = ::recordP2pBytes,
+                    expectedIdentityPubKeyHex = pinnedHex
                 )
                 cachedExitTargetKey = key
             }
@@ -1034,7 +1240,8 @@ class LocalNodeManager(
     /**
      * Executes a WebView GET/HEAD request transparently through the selected remote Kazium Exit Peer
      * using X25519 + ChaCha20-Poly1305 encryption and remote DoH resolution.
-     * Fail-closed: if the exit tunnel drops, returns 502 instead of silently bypassing to local ISP.
+     * Automatically fails over to a verified backup Exit Peer if the primary exit peer drops, and
+     * remains strictly fail-closed (returns 502, never leaks to local ISP) if all exit peers are down.
      */
     fun executeExitProxiedRequest(request: WebResourceRequest): WebResourceResponse? {
         val client = cachedExitHttpClient ?: return null
@@ -1043,7 +1250,7 @@ class LocalNodeManager(
             return null
         }
 
-        return try {
+        fun buildOkHttpRequest(): Request {
             val reqBuilder = Request.Builder().url(url)
             if (request.method.equals("HEAD", ignoreCase = true)) {
                 reqBuilder.head()
@@ -1055,8 +1262,10 @@ class LocalNodeManager(
                     reqBuilder.header(k, v)
                 }
             }
+            return reqBuilder.build()
+        }
 
-            val response = client.newCall(reqBuilder.build()).execute()
+        fun toWebResourceResponse(response: okhttp3.Response): WebResourceResponse {
             val body = response.body
             val contentType = response.header("Content-Type") ?: "text/html; charset=utf-8"
             val mimeType = contentType.substringBefore(";").trim().ifBlank { "text/html" }
@@ -1074,7 +1283,7 @@ class LocalNodeManager(
                 decentralizedRequestsResolved = _metrics.value.decentralizedRequestsResolved + 1
             )
 
-            WebResourceResponse(
+            return WebResourceResponse(
                 mimeType,
                 charset,
                 response.code,
@@ -1082,20 +1291,99 @@ class LocalNodeManager(
                 responseHeaders,
                 body?.byteStream() ?: ByteArrayInputStream(ByteArray(0))
             )
-        } catch (e: Exception) {
-            val errHtml = "<html><body style='background:#0B101B;color:#E5EDF7;font-family:sans-serif;padding:24px;'>" +
-                "<h3>Kazium Mesh Exit Tunnel Error (Fail-Closed)</h3>" +
-                "<p>Request was blocked from leaking to local ISP because the active Exit Peer tunnel failed:</p>" +
-                "<pre>${e.message ?: "Connection reset"}</pre></body></html>"
-            WebResourceResponse(
-                "text/html",
-                "utf-8",
-                502,
-                "Mesh Exit Tunnel Error",
-                mapOf("Cache-Control" to "no-store"),
-                ByteArrayInputStream(errHtml.toByteArray(Charsets.UTF_8))
-            )
         }
+
+        return try {
+            val response = client.newCall(buildOkHttpRequest()).execute()
+            toWebResourceResponse(response)
+        } catch (primaryErr: IOException) {
+            val failedPeerId = _metrics.value.activeExitPeerId
+            if (!failedPeerId.isNullOrBlank()) {
+                nodeScope.launch(Dispatchers.IO) {
+                    try { database.peerDao().updatePeerLatency(failedPeerId, 0L, false) } catch (_: Exception) {}
+                }
+            }
+            val backupCandidates = selectExitFailoverCandidates(latestPeers, failedPeerId)
+            for (backup in backupCandidates) {
+                val backupHost = extractHostFromMultiaddress(backup.multiaddress) ?: continue
+                val backupPort = extractPortFromMultiaddress(backup.multiaddress)
+                if (backupPort <= 0) continue
+
+                val keyPair = nodeKeyPair
+                val probe = if (keyPair != null) {
+                    MeshTunnelProtocol.probeEncryptedHandshake(
+                        host = backupHost,
+                        port = backupPort,
+                        localPeerId = localNodeId,
+                        localNodeName = "Kazium-${Build.MODEL.take(16)}",
+                        listeningPort = listeningPort,
+                        localPubKeyHex = keyPair.publicKeyHex,
+                        pinnedBlocks = latestPinnedCount,
+                        allowExitRelay = isExitRelayPermittedRightNow(),
+                        onBytesMoved = ::recordP2pBytes,
+                        localIdentityKeyPair = nodeIdentityKeyPair
+                    )
+                } else null
+
+                if (probe != null) {
+                    val (rtt, caps) = probe
+                    if (!caps.supportsExitRelay) continue
+                    val idVerified = caps.identityVerified && caps.identityFingerprint.isNotBlank()
+                    val tofuEval = MeshTunnelProtocol.resolveAndPinPeerIdentity(
+                        context = context,
+                        peerId = backup.peerId,
+                        incomingVerifiedPubKeyHex = if (idVerified) caps.identityPubKeyHex else null,
+                        incomingRawPubKeyHexIfFailed = caps.unverifiedPresentedPubKeyHex
+                    )
+                    if (tofuEval.identityKeyChanged) continue
+
+                    val promotedPeer = backup.copy(
+                        latencyMs = rtt,
+                        isOnline = true,
+                        isIdentityVerified = tofuEval.isIdentityVerified,
+                        identityPubKeyHex = if (tofuEval.isIdentityVerified) caps.identityPubKeyHex else "",
+                        identityFingerprint = tofuEval.currentFingerprint.ifBlank { backup.identityFingerprint }
+                    )
+                    nodeScope.launch(Dispatchers.IO) {
+                        try { database.peerDao().insertPeers(listOf(promotedPeer)) } catch (_: Exception) {}
+                    }
+                    if (connectBrowserToExitPeer(promotedPeer)) {
+                        val backupClient = cachedExitHttpClient
+                        if (backupClient != null) {
+                            try {
+                                val retryResp = backupClient.newCall(buildOkHttpRequest()).execute()
+                                return toWebResourceResponse(retryResp)
+                            } catch (_: Exception) {
+                                // Try next backup candidate
+                            }
+                        }
+                    }
+                }
+            }
+
+            failClosedExitResponse(primaryErr.message ?: "Exit tunnel connection reset")
+        } catch (e: Exception) {
+            failClosedExitResponse(e.message ?: "Connection reset")
+        }
+    }
+
+    private fun failClosedExitResponse(reason: String): WebResourceResponse {
+        val safeReason = reason
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        val errHtml = "<html><body style='background:#0B101B;color:#E5EDF7;font-family:sans-serif;padding:24px;'>" +
+            "<h3>Kazium Mesh Exit Tunnel Error (Fail-Closed)</h3>" +
+            "<p>Request was blocked from leaking to local ISP because the active Exit Peer tunnel failed and no backup Exit Peer was reachable:</p>" +
+            "<pre>$safeReason</pre></body></html>"
+        return WebResourceResponse(
+            "text/html",
+            "utf-8",
+            502,
+            "Mesh Exit Tunnel Error",
+            mapOf("Cache-Control" to "no-store"),
+            ByteArrayInputStream(errHtml.toByteArray(Charsets.UTF_8))
+        )
     }
 
     suspend fun publishContent(

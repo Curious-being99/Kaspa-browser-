@@ -1235,9 +1235,9 @@ object CryptoUtils {
         }
     }
 
-    fun deriveKeyPairFromSeed(seedPhrase: String): java.security.KeyPair {
+    fun deriveKeyPairFromSeed(seedPhrase: String, passphrase: String = ""): java.security.KeyPair {
         val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
-        val kaspaKey = deriveKaspaKeyPair(authorizedSeed)
+        val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
         val pubPoint = ECPoint(
             java.math.BigInteger(1, kaspaKey.publicKeyBytes),
             java.math.BigInteger.ZERO
@@ -1261,9 +1261,9 @@ object CryptoUtils {
         return java.security.KeyPair(keyFactory.generatePublic(pubKeySpec), keyFactory.generatePrivate(privKeySpec))
     }
 
-    fun signMessage(message: String, seedPhrase: String): String {
+    fun signMessage(message: String, seedPhrase: String, passphrase: String = ""): String {
         val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
-        val kaspaKey = deriveKaspaKeyPair(authorizedSeed)
+        val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
         return signKaspaPersonalMessage(kaspaKey.privateKey, message.toByteArray(Charsets.UTF_8))
     }
 
@@ -1271,9 +1271,9 @@ object CryptoUtils {
         return verifyKaspaPersonalMessage(signatureHex, message.toByteArray(Charsets.UTF_8), pubKey32Bytes)
     }
 
-    fun signTransaction(txPayload: String, seedPhrase: String): String {
+    fun signTransaction(txPayload: String, seedPhrase: String, passphrase: String = ""): String {
         val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
-        val kaspaKey = deriveKaspaKeyPair(authorizedSeed)
+        val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
         return signKaspaTransaction(kaspaKey.privateKey, txPayload.toByteArray(Charsets.UTF_8))
     }
 

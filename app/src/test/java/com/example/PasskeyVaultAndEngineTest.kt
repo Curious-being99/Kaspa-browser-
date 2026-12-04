@@ -789,5 +789,106 @@ class PasskeyVaultAndEngineTest {
             standby?.destroy()
         }
     }
+
+    @Test
+    fun toolbarProgressTrackerHandlesSlowTrickleAndRejectsSpuriousCompletions() {
+        val tracker = com.example.util.ToolbarProgressTracker()
+        tracker.startNavigation("https://www.bybit.com/en/convert/kas-to-cop", sessionId = 10)
+
+        // Diminishing Chrome LoadProgressSimulator creep climbs above old 0.34 cap up toward 0.80
+        repeat(60) { tracker.trickle() }
+        assertTrue(
+            "Slow-network trickle must advance past 0.34f so slow links do not appear stalled",
+            tracker.state.value.progress > 0.50f
+        )
+        assertTrue(
+            "Trickle must remain bounded at TRICKLE_CAP_PROGRESS",
+            tracker.state.value.progress <= com.example.util.ToolbarProgressTracker.TRICKLE_CAP_PROGRESS + 0.001f
+        )
+
+        // Spurious about:blank completion must never cut off active HTTP navigation
+        assertFalse(
+            tracker.finishNavigationIfMatches(
+                finishedUrl = "about:blank",
+                webViewCurrentUrl = "https://www.bybit.com/en/convert/kas-to-cop",
+                webViewProgress = 25
+            )
+        )
+        assertEquals(com.example.util.ToolbarProgressPhase.LOADING, tracker.state.value.phase)
+
+        // Superseded redirect hop finishing while WebView already moved to final URL at <95% must not end loading
+        assertFalse(
+            tracker.finishNavigationIfMatches(
+                finishedUrl = "https://bybit.com/old-redirect",
+                webViewCurrentUrl = "https://www.bybit.com/en/convert/kas-to-cop",
+                webViewProgress = 65
+            )
+        )
+        assertEquals(com.example.util.ToolbarProgressPhase.LOADING, tracker.state.value.phase)
+
+        // Genuine completion at target URL completes cleanly
+        assertTrue(
+            tracker.finishNavigationIfMatches(
+                finishedUrl = "https://www.bybit.com/en/convert/kas-to-cop",
+                webViewCurrentUrl = "https://www.bybit.com/en/convert/kas-to-cop",
+                webViewProgress = 100
+            )
+        )
+        assertEquals(com.example.util.ToolbarProgressPhase.FINISHING, tracker.state.value.phase)
+        assertEquals(1.0f, tracker.state.value.progress, 0.001f)
+    }
+
+    @Test
+    fun webViewSingleLoadGuardDetectsUnloadedUrlsAndAssetCacheEnforcesHeadersCorsAndTtl() {
+        val context = RuntimeEnvironment.getApplication()
+        assertTrue(com.example.util.WebViewSingleLoadGuard.isUnloadedWebViewUrl(null))
+        assertTrue(com.example.util.WebViewSingleLoadGuard.isUnloadedWebViewUrl(""))
+        assertTrue(com.example.util.WebViewSingleLoadGuard.isUnloadedWebViewUrl("about:blank"))
+        assertFalse(com.example.util.WebViewSingleLoadGuard.isUnloadedWebViewUrl("https://www.bybit.com"))
+
+        com.example.network.WebViewAssetLruCache.initialize(context)
+        com.example.network.WebViewAssetLruCache.clearCache()
+
+        // Dynamic JSON must not be treated as static cacheable asset
+        assertFalse(com.example.network.WebViewAssetLruCache.shouldCache("https://cdn.example.org/data.json"))
+        assertTrue(com.example.network.WebViewAssetLruCache.shouldCache("https://cdn.example.org/app.js"))
+
+        // Put JS bundle with gzip/transfer-encoding headers & restricted CORS origin
+        com.example.network.WebViewAssetLruCache.put(
+            url = "https://cdn.example.org/bundle.js",
+            mimeType = "application/javascript",
+            encoding = "UTF-8",
+            headers = mapOf(
+                "Content-Encoding" to "gzip",
+                "Transfer-Encoding" to "chunked",
+                "Content-Length" to "999999",
+                "Access-Control-Allow-Origin" to "https://app.example.org",
+                "Cache-Control" to "public, max-age=3600"
+            ),
+            data = "console.log('ok');".toByteArray(),
+            ttlMs = 60_000L
+        )
+
+        // Mismatched CORS origin must bypass custom cache so Chromium validates natively
+        org.junit.Assert.assertNull(
+            com.example.network.WebViewAssetLruCache.get(
+                url = "https://cdn.example.org/bundle.js",
+                requestOrigin = "https://evil.example.net"
+            )
+        )
+
+        // Matching CORS origin succeeds and strips Content-Encoding / Transfer-Encoding with exact Content-Length
+        val hit = com.example.network.WebViewAssetLruCache.get(
+            url = "https://cdn.example.org/bundle.js",
+            requestOrigin = "https://app.example.org"
+        )
+        assertNotNull(hit)
+        hit!!.data.close()
+        assertFalse(hit.responseHeaders.keys.any { it.equals("Content-Encoding", ignoreCase = true) })
+        assertFalse(hit.responseHeaders.keys.any { it.equals("Transfer-Encoding", ignoreCase = true) })
+        assertEquals("18", hit.responseHeaders["Content-Length"])
+
+        com.example.network.WebViewAssetLruCache.clearCache()
+    }
 }
 

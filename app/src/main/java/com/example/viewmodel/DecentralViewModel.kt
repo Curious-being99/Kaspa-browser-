@@ -270,6 +270,8 @@ class DecentralViewModel(
             val accountAddress: String,
             val accountHandle: String = "",
             val balanceKas: String = "",
+            val insufficientFundsMessage: String? = null,
+            val balanceUnavailable: Boolean = false,
             val kcc20Tokens: List<Kcc20WalletToken> = emptyList(),
             val onApprove: () -> Unit,
             val onReject: () -> Unit
@@ -288,6 +290,9 @@ class DecentralViewModel(
             val inputsCount: Int = 1,
             val feeKas: String = "",
             val totalAmountKas: String = "",
+            val walletBalanceKas: String = "",
+            val insufficientFundsMessage: String? = null,
+            val balanceUnavailable: Boolean = false,
             val isBroadcast: Boolean = true,
             val onApprove: () -> Unit,
             val onReject: () -> Unit
@@ -422,7 +427,9 @@ class DecentralViewModel(
 
     val metrics: StateFlow<NetworkMetrics> = nodeManager.metrics
     val nsdState = nodeManager.discoveryManager.nsdState
-    val bluetoothMeshManager = com.example.network.BluetoothMeshManager(application, database, viewModelScope)
+    val bluetoothMeshManager = com.example.network.BluetoothMeshManager(application, database, viewModelScope).also {
+        nodeManager.attachBluetoothMeshManager(it)
+    }
 
     val isBluetoothMeshRunning: StateFlow<Boolean> = bluetoothMeshManager.isMeshRunning
     val isBluetoothEnabled: StateFlow<Boolean> = bluetoothMeshManager.isBluetoothEnabled
@@ -1288,7 +1295,8 @@ class DecentralViewModel(
                     webViewTabManager.pauseTab(prevId)
                 }
                 // Update resource/URL BEFORE switching _activeTabId so the new tab never mounts
-                // with the previous tab's resource and triggers an extra WebView load.
+                _activeTabId.value = newId
+                savedStateHandle["active_tab_id"] = newId
                 if (url.isBlank()) {
                     _navigationSessionId.value = _navigationSessionId.value + 1
                     _urlInput.value = ""
@@ -1304,8 +1312,6 @@ class DecentralViewModel(
                 } else {
                     resolveUrl(url)
                 }
-                _activeTabId.value = newId
-                savedStateHandle["active_tab_id"] = newId
                 BrowserStateLog.save("Created new tab $newId ($title)")
                 scheduleSaveDebounced("new tab created: $newId")
                 android.util.Log.d("BrowserGateway", "createNewTab: finish - created newId=$newId, totalTabs=${tabs.size + 1}")
@@ -1839,12 +1845,19 @@ class DecentralViewModel(
         if (currentAcc != null) {
             viewModelScope.launch {
                 try {
-                    val newAddress = if (isEvm) {
-                        com.example.dapp.EvmWalletEngine.address(currentAcc.seedPhrase)
-                    } else {
-                        val prefix = if (networkName.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
-                        val seed = CryptoUtils.getDecryptedSeed(currentAcc.seedPhrase)
-                        CryptoUtils.deriveKaspaKeyPair(seed, prefix = prefix).kaspaAddress
+                    val newAddress = withContext(Dispatchers.IO) {
+                        if (isEvm) {
+                            val seed = CryptoUtils.getDecryptedSeed(currentAcc.seedPhrase)
+                            val passphrase = resolveVerifiedPassphrase(currentAcc, seed).getOrElse { throw it }
+                            com.example.dapp.EvmWalletEngine.address(currentAcc.seedPhrase, passphrase)
+                        } else {
+                            val prefix = if (networkName.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+                            getKaspaAddressFromPublicKey(currentAcc, prefix).ifBlank {
+                                val seed = CryptoUtils.getDecryptedSeed(currentAcc.seedPhrase)
+                                val passphrase = resolveVerifiedPassphrase(currentAcc, seed, prefix).getOrElse { throw it }
+                                CryptoUtils.deriveKaspaKeyPair(seed, prefix = prefix, passphrase = passphrase).kaspaAddress
+                            }
+                        }
                     }
                     val updatedAcc = currentAcc.copy(kaspaAddress = newAddress)
                     database.accountDao().insertAccount(updatedAcc)
@@ -1855,11 +1868,100 @@ class DecentralViewModel(
                     )
                     refreshTestnetWallet()
                 } catch (e: Throwable) {
-                    _statusMessage.value = "Failed to switch network: ${e.message}"
+                    _statusMessage.value = e.message ?: "Failed to switch network"
                 }
             }
         }
     }
+
+    private fun loadStoredPassphrase(account: AccountEntity?): String {
+        if (account == null) return ""
+        val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
+        if (accountId.isBlank()) return ""
+        return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
+    }
+
+    private fun resolveVerifiedPassphrase(
+        account: AccountEntity,
+        decryptedSeed: String,
+        prefix: String = "kaspa"
+    ): Result<String> = runCatching {
+        val passphrase = loadStoredPassphrase(account)
+        val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+        if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+            val derived = CryptoUtils.deriveKaspaKeyPair(
+                seedPhrase = decryptedSeed,
+                prefix = prefix,
+                passphrase = passphrase,
+                isAuthorizedMigration = true
+            )
+            val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+            derived.wipe()
+            if (!matches) {
+                throw IllegalStateException(
+                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                )
+            }
+        }
+        passphrase
+    }
+
+    suspend fun checkActivePassphraseStatus(): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val account = activeAccount.value
+                    ?: throw IllegalStateException("No active wallet found.")
+                val seed = CryptoUtils.getDecryptedSeed(account.seedPhrase)
+                val passphrase = resolveVerifiedPassphrase(account, seed).getOrElse { throw it }
+                passphrase.isNotEmpty()
+            }
+        }
+
+    suspend fun verifyAndUnlockBip39Passphrase(passphrase: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val account = activeAccount.value
+                    ?: throw IllegalStateException("No active wallet found.")
+                val decryptedSeed = CryptoUtils.getDecryptedSeedForSigning(account)
+                val currentNet = _selectedNetwork.value
+                val prefix = if (currentNet.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+                val derived = CryptoUtils.deriveKaspaKeyPair(
+                    seedPhrase = decryptedSeed,
+                    prefix = prefix,
+                    passphrase = passphrase,
+                    isAuthorizedMigration = true
+                )
+                val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                val matches = !expectedPub.matches(Regex("[0-9a-f]{64}")) ||
+                    derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                derived.wipe()
+                if (!matches) {
+                    throw IllegalArgumentException("Incorrect BIP-39 passphrase for this wallet.")
+                }
+                val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
+                require(accountId.isNotBlank()) { "Active wallet identifier is missing." }
+                com.example.dapp.EvmPassphraseVault.save(getApplication(), accountId, passphrase)
+                val updatedAccount = if (isEvmNetwork(currentNet)) {
+                    val evmAddress = com.example.dapp.EvmWalletEngine.address(decryptedSeed, passphrase)
+                    account.copy(kaspaAddress = evmAddress).also {
+                        database.accountDao().insertAccount(it)
+                    }
+                } else {
+                    account
+                }
+                com.example.dapp.KaspaDappBridge.notifyProviderStateChanged(
+                    context = getApplication(),
+                    network = currentNet,
+                    account = updatedAccount
+                )
+                refreshTestnetWallet()
+                if (passphrase.isEmpty()) {
+                    "Cleared stored BIP-39 passphrase."
+                } else {
+                    "BIP-39 passphrase verified and unlocked."
+                }
+            }
+        }
 
     fun setExplorerPreference(url: String) {
         _selectedExplorerUrl.value = url
@@ -1885,7 +1987,18 @@ class DecentralViewModel(
         val currentNet = _selectedNetwork.value
         if (isEvmNetwork(currentNet)) {
             return try {
-                com.example.dapp.EvmWalletEngine.address(account.seedPhrase)
+                val passphrase = loadStoredPassphrase(account)
+                val seed = CryptoUtils.getDecryptedSeed(account.seedPhrase)
+                val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+                    val derived = CryptoUtils.deriveKaspaKeyPair(seed, prefix = "kaspa", passphrase = passphrase)
+                    val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                    derived.wipe()
+                    if (!matches) {
+                        return account.kaspaAddress.takeIf { it.startsWith("0x", ignoreCase = true) }.orEmpty()
+                    }
+                }
+                com.example.dapp.EvmWalletEngine.address(account.seedPhrase, passphrase)
             } catch (_: Throwable) {
                 if (account.kaspaAddress.startsWith("0x", ignoreCase = true)) account.kaspaAddress else ""
             }
@@ -2681,16 +2794,23 @@ class DecentralViewModel(
                             // Rebuild native wallet identity from the existing locally stored seed.
                             // Account identity never depends on external account metadata.
                             val existingNetworkPrefix = if (acc.kaspaAddress.startsWith("kaspa:", ignoreCase = true)) "kaspa" else "kaspatest"
+                            val passphrase = runCatching { loadStoredPassphrase(acc) }.getOrNull() ?: continue
+                            val expectedPub = acc.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
                             val refreshedAcc = CryptoUtils.deriveDecentralizedAccount(
                                 customHandle = cleanHandle,
                                 seedMnemonic = acc.seedPhrase,
                                 networkPrefix = existingNetworkPrefix,
+                                passphrase = passphrase,
                                 accountType = acc.accountType
                             ).copy(
                                 isActive = acc.isActive,
                                 createdAt = acc.createdAt,
                                 accountType = acc.accountType
                             )
+                            if (expectedPub.matches(Regex("[0-9a-f]{64}")) && !refreshedAcc.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
+                                // Wallet uses a BIP-39 passphrase that is not unlocked on this device; never overwrite its identity.
+                                continue
+                            }
                             database.accountDao().insertAccount(refreshedAcc)
                         }
                     }
@@ -3337,8 +3457,11 @@ class DecentralViewModel(
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalStateException(e.message ?: "Failed to decrypt seed phrase"))
         }
+        val passphrase = resolveVerifiedPassphrase(account, decryptedSeed, expectedPrefix).getOrElse { err ->
+            return@withContext Result.failure(IllegalStateException(err.message ?: "Failed to verify BIP-39 passphrase", err))
+        }
         val keyPair = try {
-            CryptoUtils.deriveKaspaKeyPair(decryptedSeed, prefix = expectedPrefix)
+            CryptoUtils.deriveKaspaKeyPair(decryptedSeed, prefix = expectedPrefix, passphrase = passphrase)
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalStateException("Failed to derive wallet keys for KCC-20 transfer: ${e.message}", e))
         }
@@ -3729,12 +3852,16 @@ class DecentralViewModel(
                     account = source,
                     isAuthorizedMigration = true
                 )
+                val sourcePassphrase = withContext(Dispatchers.IO) {
+                    resolveVerifiedPassphrase(source, sourceSeed, prefix).getOrElse { throw it }
+                }
                 val prepared = kaspaWalletService.prepareFullBalanceTransfer(
                     senderAddress = sourceAddress,
                     senderSeed = sourceSeed,
                     recipientAddress = destination.kaspaAddress,
                     networkName = network,
-                    sompiPerMass = sompiPerMass
+                    sompiPerMass = sompiPerMass,
+                    passphrase = sourcePassphrase
                 ).getOrElse { throw it }
                 require(prepared.senderAddress == sourceAddress && prepared.recipientAddress == destination.kaspaAddress) {
                     "Prepared migration addresses changed unexpectedly."
@@ -3885,6 +4012,18 @@ class DecentralViewModel(
                     )
                     return@launch
                 }
+                val passphrase = withContext(Dispatchers.IO) {
+                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, "kaspa")
+                }.getOrElse { err ->
+                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
+                    _statusMessage.value = errMsg
+                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
+                        isSending = false,
+                        lastBroadcastTxId = null,
+                        statusNotice = "Error: $errMsg"
+                    )
+                    return@launch
+                }
                 val chainId = getEvmChainIdForNetwork(currentNet)
                 val net = com.example.dapp.EvmWalletEngine.network(chainId)
                 try {
@@ -3894,7 +4033,7 @@ class DecentralViewModel(
                             network = net,
                             toAddress = cleanRecipient,
                             amountTokens = amountKas,
-                            passphrase = ""
+                            passphrase = passphrase
                         )
                     }
                     val estFee = 0.00042
@@ -3985,13 +4124,27 @@ class DecentralViewModel(
                     return@launch
                 }
 
+                val passphrase = withContext(Dispatchers.IO) {
+                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
+                }.getOrElse { err ->
+                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
+                    _statusMessage.value = errMsg
+                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
+                        isSending = false,
+                        lastBroadcastTxId = null,
+                        statusNotice = "Error: $errMsg"
+                    )
+                    return@launch
+                }
+
                 val result = kaspaWalletService.sendKaspa(
                     senderAddress = senderAddress,
                     senderSeed = decryptedSeed,
                     recipientAddress = targetRecipient,
                     amountKas = amountKas,
                     sompiPerMass = sompiPerMass,
-                    networkName = currentNet
+                    networkName = currentNet,
+                    passphrase = passphrase
                 )
                 result.onSuccess { txItem ->
                     // Persist the outgoing transaction immediately as pending.
@@ -4119,11 +4272,24 @@ class DecentralViewModel(
                     return@launch
                 }
 
+                val passphrase = withContext(Dispatchers.IO) {
+                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
+                }.getOrElse { err ->
+                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
+                    _statusMessage.value = errMsg
+                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
+                        isSending = false,
+                        statusNotice = "Error: $errMsg"
+                    )
+                    return@launch
+                }
+
                 // Derive the sender from the network captured for this operation,
                 // not the mutable currently selected network.
                 val senderAddress = CryptoUtils.deriveKaspaKeyPair(
                     decryptedSeed,
-                    prefix = expectedPrefix
+                    prefix = expectedPrefix,
+                    passphrase = passphrase
                 ).kaspaAddress
                 val addressPrefix = "$expectedPrefix:"
                 require(senderAddress.startsWith(addressPrefix, ignoreCase = true)) {
@@ -4133,7 +4299,8 @@ class DecentralViewModel(
                 val result = kaspaWalletService.compoundUtxos(
                     senderAddress = senderAddress,
                     senderSeed = decryptedSeed,
-                    networkName = networkAtBroadcast
+                    networkName = networkAtBroadcast,
+                    passphrase = passphrase
                 )
                 result.onSuccess { txItem ->
                     withContext(Dispatchers.IO) {
@@ -4233,25 +4400,27 @@ class DecentralViewModel(
                 val newAcc = CryptoUtils.deriveDecentralizedAccount(
                     customHandle = customName?.ifBlank { null } ?: defaultName,
                     networkPrefix = networkPrefix,
-                    passphrase = passphrase.trim()
+                    passphrase = passphrase
                 )
                 database.accountDao().deactivateAll()
                 database.accountDao().insertAccount(newAcc)
+                com.example.dapp.EvmPassphraseVault.save(getApplication(), newAcc.did, passphrase)
+                val displayAddr = getTestnetAddressForAccount(newAcc).ifBlank { newAcc.kaspaAddress }
                 _kaspaWalletState.value = _kaspaWalletState.value.copy(
                     isLoading = true,
-                    kaspaAddress = newAcc.kaspaAddress,
-                    statusNotice = "Scanning on-chain $networkStatusName for ${newAcc.kaspaAddress.take(18)}..."
+                    kaspaAddress = displayAddr,
+                    statusNotice = "Scanning on-chain $networkStatusName for ${displayAddr.take(18)}..."
                 )
                 _statusMessage.value = "Created $defaultName. Performing on-chain scan..."
                 
                 // Immediate full on-chain scan
-                val scanned = kaspaWalletService.fetchWalletState(newAcc.kaspaAddress, _selectedNetwork.value)
+                val scanned = kaspaWalletService.fetchWalletState(displayAddr, _selectedNetwork.value)
                 _kaspaWalletState.value = scanned.copy(
-                    kaspaAddress = newAcc.kaspaAddress,
+                    kaspaAddress = displayAddr,
                     networkStatus = networkStatusName,
                     statusNotice = null
                 )
-                _statusMessage.value = "Wallet active: ${newAcc.kaspaAddress.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
+                _statusMessage.value = "Wallet active: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to create wallet: ${e.message}"
             }
@@ -4285,25 +4454,27 @@ class DecentralViewModel(
                     customHandle = customName?.ifBlank { null } ?: defaultName,
                     seedMnemonic = cleanMnemonic,
                     networkPrefix = networkPrefix,
-                    passphrase = passphrase.trim()
+                    passphrase = passphrase
                 )
                 database.accountDao().deactivateAll()
                 database.accountDao().insertAccount(importedAcc)
+                com.example.dapp.EvmPassphraseVault.save(getApplication(), importedAcc.did, passphrase)
+                val displayAddr = getTestnetAddressForAccount(importedAcc).ifBlank { importedAcc.kaspaAddress }
                 _kaspaWalletState.value = _kaspaWalletState.value.copy(
                     isLoading = true,
-                    kaspaAddress = importedAcc.kaspaAddress,
-                    statusNotice = "Scanning on-chain $networkStatusName for ${importedAcc.kaspaAddress.take(18)}..."
+                    kaspaAddress = displayAddr,
+                    statusNotice = "Scanning on-chain $networkStatusName for ${displayAddr.take(18)}..."
                 )
                 _statusMessage.value = "Imported $defaultName. Performing on-chain BlockDAG scan..."
                 
                 // Immediate full on-chain scan
-                val scanned = kaspaWalletService.fetchWalletState(importedAcc.kaspaAddress, _selectedNetwork.value)
+                val scanned = kaspaWalletService.fetchWalletState(displayAddr, _selectedNetwork.value)
                 _kaspaWalletState.value = scanned.copy(
-                    kaspaAddress = importedAcc.kaspaAddress,
+                    kaspaAddress = displayAddr,
                     networkStatus = networkStatusName,
                     statusNotice = null
                 )
-                _statusMessage.value = "Wallet imported: ${importedAcc.kaspaAddress.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
+                _statusMessage.value = "Wallet imported: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to import wallet: ${e.message}"
             }
@@ -4401,6 +4572,10 @@ class DecentralViewModel(
         viewModelScope.launch {
             try {
                 database.accountDao().deleteAccount(account)
+                com.example.dapp.EvmPassphraseVault.delete(getApplication(), account.did)
+                if (account.handle.isNotBlank() && account.handle != account.did) {
+                    com.example.dapp.EvmPassphraseVault.delete(getApplication(), account.handle)
+                }
                 _statusMessage.value = "Removed account: ${account.handle}"
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to delete account: ${e.message}"
@@ -4419,6 +4594,10 @@ class DecentralViewModel(
 
                 if (activeAccount != null) {
                     database.accountDao().deleteAccount(activeAccount)
+                    com.example.dapp.EvmPassphraseVault.delete(getApplication(), activeAccount.did)
+                    if (activeAccount.handle.isNotBlank() && activeAccount.handle != activeAccount.did) {
+                        com.example.dapp.EvmPassphraseVault.delete(getApplication(), activeAccount.handle)
+                    }
                 }
                 database.accountDao().deactivateAll()
 
@@ -4465,9 +4644,9 @@ class DecentralViewModel(
                 if (activeId != null && !_backgroundPlaybackEnabled.value) {
                     webViewTabManager.pauseTab(activeId)
                 }
-                resolveUrl(cleanTarget)
                 _activeTabId.value = newId
                 savedStateHandle["active_tab_id"] = newId
+                resolveUrl(cleanTarget)
             } else {
                 // Inside the browser (clicking bookmark, history, or speed dial), load it in the CURRENT active tab.
                 if (activeTab != null) {
@@ -4488,9 +4667,9 @@ class DecentralViewModel(
                         lastAccessed = System.currentTimeMillis()
                     )
                     database.browserTabDao().insert(newTab)
-                    resolveUrl(cleanTarget)
                     _activeTabId.value = newId
                     savedStateHandle["active_tab_id"] = newId
+                    resolveUrl(cleanTarget)
                 }
             }
         }
@@ -4571,9 +4750,9 @@ class DecentralViewModel(
                     if (!_backgroundPlaybackEnabled.value) {
                         webViewTabManager.pauseTab(activeTab.id)
                     }
-                    resolveUrl(target, overrideDisplayInput = displayInput)
                     _activeTabId.value = newId
                     savedStateHandle["active_tab_id"] = newId
+                    resolveUrl(target, overrideDisplayInput = displayInput)
                 } else {
                     resolveUrl(target, overrideDisplayInput = displayInput)
                 }
@@ -5027,7 +5206,8 @@ class DecentralViewModel(
                         
                         authorAddress = account.publicKeyHex
                         val seedBytes = com.example.network.CryptoUtils.getDecryptedSeedForSigning(account)
-                        val keyPair = com.example.network.CryptoUtils.deriveKaspaKeyPair(seedBytes)
+                        val passphrase = resolveVerifiedPassphrase(account, seedBytes).getOrElse { throw it }
+                        val keyPair = com.example.network.CryptoUtils.deriveKaspaKeyPair(seedBytes, passphrase = passphrase)
                         
                         val messageBytes = (content + protocolPrefix).toByteArray(Charsets.UTF_8)
                         signature = com.example.network.CryptoUtils.signKaspaPersonalMessage(keyPair.privateKey, messageBytes)

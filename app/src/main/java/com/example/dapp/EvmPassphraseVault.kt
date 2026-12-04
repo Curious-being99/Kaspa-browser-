@@ -52,6 +52,15 @@ internal object EvmPassphraseVault {
     }
 
     @Synchronized
+    fun delete(context: Context, accountId: String) {
+        if (accountId.isBlank()) return
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(preferenceKey(accountId))
+            .apply()
+    }
+
+    @Synchronized
     fun isLegacyPhraseConfirmed(context: Context, accountId: String, derivedAddress: String): Boolean {
         if (derivedAddress.isBlank()) return false
         return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

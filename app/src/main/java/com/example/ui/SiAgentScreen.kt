@@ -458,8 +458,8 @@ fun SiAgentScreen(
                 InlineBotButton("Wallet Details", Icons.Default.AccountBalanceWallet, "OPEN_WALLET")
             )
             lower.contains("kcc20") || lower.contains("token balance") || lower.contains("token holdings") -> listOf(
-                InlineBotButton("Open KCC-20 Tokens", Icons.Default.Token, "OPEN_SWAP"),
-                InlineBotButton("Wallet Details", Icons.Default.AccountBalanceWallet, "OPEN_WALLET")
+                InlineBotButton("Open Wallet (KCC-20)", Icons.Default.Token, "OPEN_WALLET"),
+                InlineBotButton("Open dApps", Icons.Default.SwapHoriz, "OPEN_SWAP")
             )
             lower.contains("swap") || lower.contains("dapp") -> listOf(
                 InlineBotButton("Open dApps", Icons.Default.SwapHoriz, "OPEN_SWAP"),
@@ -655,7 +655,8 @@ fun SiAgentScreen(
                 messages.add(SiAgentMessage(text = "🌐 Switched to Kazium Browser.", isUser = false)); return
             }
             commandText.equals("/wallet", true) -> viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
-            commandText.equals("/swap", true) || commandText.equals("/kcc20", true) -> viewModel.setTab(com.example.viewmodel.AppTab.DAPPS)
+            commandText.equals("/kcc20", true) -> viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
+            commandText.equals("/swap", true) -> viewModel.setTab(com.example.viewmodel.AppTab.DAPPS)
             commandText.equals("/newtab", true) -> {
                 viewModel.createNewTab()
                 viewModel.setTab(com.example.viewmodel.AppTab.BROWSER_GATEWAY)

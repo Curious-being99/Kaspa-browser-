@@ -3590,6 +3590,27 @@ private fun ManageTabContent(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    var showBip39PassphraseDialog by remember { mutableStateOf(false) }
+    var passphraseStatusMessage by remember { mutableStateOf<String?>(null) }
+    var passphraseRequiresUnlock by remember { mutableStateOf(false) }
+    var hasCustomPassphrase by remember { mutableStateOf(false) }
+
+    LaunchedEffect(activeAccountId) {
+        val status = viewModel.checkActivePassphraseStatus()
+        status.onSuccess { nonEmpty ->
+            hasCustomPassphrase = nonEmpty
+            passphraseRequiresUnlock = false
+            passphraseStatusMessage = if (nonEmpty) {
+                "Verified BIP-39 passphrase unlocked on this device"
+            } else {
+                "No BIP-39 passphrase configured (standard seed)"
+            }
+        }.onFailure { err ->
+            hasCustomPassphrase = false
+            passphraseRequiresUnlock = true
+            passphraseStatusMessage = err.message ?: "BIP-39 passphrase is required to unlock signing"
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -3689,6 +3710,14 @@ private fun ManageTabContent(
                 subtitle = "Securely view or back up your phrase",
                 onClick = onOpenRecovery
             )
+            Spacer(modifier = Modifier.height(9.dp))
+            ManagementOptionCard(
+                icon = Icons.Default.Key,
+                iconColor = if (passphraseRequiresUnlock) RedTamper else KaspaTea,
+                title = "BIP-39 Passphrase",
+                subtitle = passphraseStatusMessage ?: "Verify or unlock optional 13th/25th word",
+                onClick = { showBip39PassphraseDialog = true }
+            )
         }
 
         item {
@@ -3702,6 +3731,104 @@ private fun ManageTabContent(
                 onClick = onSignOut
             )
         }
+    }
+
+    if (showBip39PassphraseDialog) {
+        var passphraseInput by remember { mutableStateOf("") }
+        var isPassphraseVisible by remember { mutableStateOf(false) }
+        var isVerifying by remember { mutableStateOf(false) }
+        var dialogError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isVerifying) showBip39PassphraseDialog = false },
+            containerColor = SurfaceCard,
+            title = {
+                Text("BIP-39 Passphrase", color = TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter your exact BIP-39 passphrase (13th/25th word). Passphrases are case-sensitive and spaces are preserved.",
+                        fontSize = 12.sp,
+                        color = TextSecondary
+                    )
+                    if (!passphraseStatusMessage.isNullOrBlank()) {
+                        Text(
+                            text = passphraseStatusMessage!!,
+                            fontSize = 11.sp,
+                            color = if (passphraseRequiresUnlock) RedTamper else KaspaTea,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    OutlinedTextField(
+                        value = passphraseInput,
+                        onValueChange = {
+                            passphraseInput = it
+                            dialogError = null
+                        },
+                        label = { Text("BIP-39 Passphrase") },
+                        singleLine = true,
+                        visualTransformation = if (isPassphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { isPassphraseVisible = !isPassphraseVisible }) {
+                                Icon(
+                                    imageVector = if (isPassphraseVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (isPassphraseVisible) "Hide Passphrase" else "Show Passphrase",
+                                    tint = if (isPassphraseVisible) KaspaTea else TextMuted
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manage_bip39_passphrase_input")
+                    )
+                    if (!dialogError.isNullOrBlank()) {
+                        Text(text = dialogError!!, color = RedTamper, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isVerifying = true
+                        dialogError = null
+                        scope.launch {
+                            val result = viewModel.verifyAndUnlockBip39Passphrase(passphraseInput)
+                            isVerifying = false
+                            result.onSuccess { msg ->
+                                hasCustomPassphrase = passphraseInput.isNotEmpty()
+                                passphraseRequiresUnlock = false
+                                passphraseStatusMessage = msg
+                                showBip39PassphraseDialog = false
+                            }.onFailure { err ->
+                                dialogError = err.message ?: "Passphrase verification failed"
+                            }
+                        }
+                    },
+                    enabled = !isVerifying,
+                    colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
+                    modifier = Modifier.testTag("manage_bip39_passphrase_confirm")
+                ) {
+                    if (isVerifying) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = SurfaceDark
+                        )
+                    } else {
+                        Text("Verify & Save", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!isVerifying) showBip39PassphraseDialog = false },
+                    enabled = !isVerifying
+                ) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
     }
 }
 
@@ -7314,7 +7441,7 @@ fun WalletSetupFlow(
                                     viewModel.importTestnetWallet(
                                         mnemonic = importMnemonic.trim(),
                                         customName = if (walletName.isBlank()) "Imported Wallet" else walletName,
-                                        passphrase = bip39Passphrase.trim()
+                                        passphrase = bip39Passphrase
                                     )
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()
@@ -7508,7 +7635,7 @@ fun WalletSetupFlow(
                                     viewModel.importTestnetWallet(
                                         mnemonic = generatedMnemonic,
                                         customName = if (walletName.isBlank()) "My Wallet" else walletName,
-                                        passphrase = bip39Passphrase.trim()
+                                        passphrase = bip39Passphrase
                                     )
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()

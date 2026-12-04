@@ -19,6 +19,12 @@ interface ContentDao {
     @Query("SELECT * FROM pinned_contents WHERE cid = :query OR title LIKE '%' || :query || '%' OR protocolPrefix LIKE '%' || :query || '%' LIMIT 1")
     suspend fun searchContent(query: String): ContentEntity?
 
+    @Query("SELECT * FROM pinned_contents WHERE isSeeding = 1 ORDER BY createdAt DESC LIMIT :limit")
+    suspend fun getSeededContentsSync(limit: Int = 100): List<ContentEntity>
+
+    @Query("SELECT * FROM pinned_contents WHERE isSeeding = 1 AND (cid = :query OR title LIKE '%' || :query || '%' OR protocolPrefix LIKE '%' || :query || '%') LIMIT 1")
+    suspend fun searchSeededContent(query: String): ContentEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertContent(content: ContentEntity)
 

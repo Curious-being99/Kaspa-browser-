@@ -23,17 +23,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.io.OutputStreamWriter
 import java.net.Inet4Address
-import java.net.InetSocketAddress
 import java.net.NetworkInterface
-import java.net.Socket
 
 data class RealNetworkState(
     val isConnected: Boolean = false,
+    val hasLocalLink: Boolean = false,
     val isWifi: Boolean = false,
     val isCellular: Boolean = false,
     val interfaceName: String = "Detecting...",
@@ -115,6 +110,9 @@ class NetworkDiscoveryManager(
     @Volatile
     private var daemonRunningForUpnp: Boolean = false
 
+    @Volatile
+    var onPeerConnectedCallback: ((host: String, port: Int, caps: MeshTunnelProtocol.PeerCapabilities) -> Unit)? = null
+
     init {
         monitorNetworkConnectivity()
         scope.launch(Dispatchers.IO) {
@@ -156,28 +154,41 @@ class NetworkDiscoveryManager(
     private fun monitorNetworkConnectivity() {
         if (connectivityManager == null) return
 
-        val request = NetworkRequest.Builder()
+        val internetRequest = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .build()
 
+        val localMeshRequest = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                evaluateNetwork(network)
+            }
+
+            override fun onLost(network: Network) {
+                scope.launch(Dispatchers.IO) {
+                    refreshActiveInterfaces()
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                evaluateNetwork(network)
+            }
+        }
+
         try {
-            connectivityManager.registerNetworkCallback(request, object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    evaluateNetwork(network)
-                }
-
-                override fun onLost(network: Network) {
-                    scope.launch(Dispatchers.IO) {
-                        refreshActiveInterfaces()
-                    }
-                }
-
-                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
-                    evaluateNetwork(network)
-                }
-            })
+            connectivityManager.registerNetworkCallback(internetRequest, callback)
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to register network callback: ${e.message}")
+            Log.w(TAG, "Failed to register internet network callback: ${e.message}")
+        }
+        try {
+            connectivityManager.registerNetworkCallback(localMeshRequest, callback)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register local-mesh network callback: ${e.message}")
         }
     }
 
@@ -189,6 +200,7 @@ class NetworkDiscoveryManager(
             val caps = connectivityManager?.getNetworkCapabilities(net)
 
             val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+            val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
             val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
             val isConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
@@ -196,9 +208,11 @@ class NetworkDiscoveryManager(
             val iface = getRealActiveInterfaceName()
             val ipv6List = StunNatDiscovery.getGlobalIpv6Addresses()
             val globalIpv6 = ipv6List.firstOrNull().orEmpty()
+            val hasLocalLink = realIp.isNotBlank() || isWifi || isEthernet || globalIpv6.isNotBlank()
 
             val natType = when {
-                !isConnected -> "Offline / Disconnected"
+                !isConnected && hasLocalLink -> "Local Mesh Subnet (No WAN · $realIp)"
+                !isConnected -> "Offline / Bluetooth Ready"
                 isWifi -> "Behind Wi-Fi Router (probing STUN/UPnP...)"
                 isCellular && globalIpv6.isNotBlank() -> "Cellular CGNAT IPv4 · Global IPv6 Ready"
                 isCellular -> "Carrier-Grade NAT (probing STUN...)"
@@ -207,6 +221,7 @@ class NetworkDiscoveryManager(
 
             _networkState.value = _networkState.value.copy(
                 isConnected = isConnected,
+                hasLocalLink = hasLocalLink,
                 isWifi = isWifi,
                 isCellular = isCellular,
                 interfaceName = iface,
@@ -226,15 +241,18 @@ class NetworkDiscoveryManager(
         val caps = connectivityManager?.getNetworkCapabilities(activeNet)
 
         val isWifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val isEthernet = caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
         val isCellular = caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
-        val isConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true || activeNet != null
+        val isConnected = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
 
         val realIp = getRealLocalIpAddress()
         val iface = getRealActiveInterfaceName()
         val globalIpv6 = StunNatDiscovery.getGlobalIpv6Addresses().firstOrNull().orEmpty()
+        val hasLocalLink = realIp.isNotBlank() || isWifi || isEthernet || globalIpv6.isNotBlank()
 
         val natType = when {
-            !isConnected -> "Offline / Loopback"
+            !isConnected && hasLocalLink -> "Local Mesh Subnet (No WAN · $realIp)"
+            !isConnected -> "Offline / Bluetooth Ready"
             isWifi -> "Wi-Fi Local Subnet (probing STUN/UPnP...)"
             isCellular && globalIpv6.isNotBlank() -> "Cellular CGNAT IPv4 · Global IPv6 Ready"
             isCellular -> "Carrier-Grade NAT (CGNAT)"
@@ -243,6 +261,7 @@ class NetworkDiscoveryManager(
 
         _networkState.value = _networkState.value.copy(
             isConnected = isConnected,
+            hasLocalLink = hasLocalLink,
             isWifi = isWifi,
             isCellular = isCellular,
             interfaceName = iface,
@@ -644,7 +663,6 @@ class NetworkDiscoveryManager(
         onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
     ): P2PHandshakeResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        var socket: Socket? = null
 
         try {
             val localKeyPair = try {
@@ -672,83 +690,29 @@ class NetworkDiscoveryManager(
                 )
             } else null
 
-            val remotePeerId: String
-            val remoteNodeName: String
-            val latency: Long
-            val blocksShared: Int
-            val regionLabel: String
-            val verifiedIdentity: Boolean
-            val verifiedFingerprint: String
-            val verifiedPubKeyHex: String
-            val presentedUnverifiedKeyHex: String
+            val (rtt, caps) = encryptedResult ?: return@withContext P2PHandshakeResult(
+                success = false,
+                peerId = peerIdHint ?: "",
+                nodeName = nodeNameHint ?: "Unreachable",
+                host = host,
+                port = port,
+                latencyMs = (System.currentTimeMillis() - startTime).coerceAtLeast(1L),
+                errorMessage = "Peer unreachable or declined encrypted KZM2 session"
+            )
 
-            if (encryptedResult != null) {
-                val (rtt, caps) = encryptedResult
-                latency = rtt
-                remotePeerId = caps.peerId.ifBlank { peerIdHint ?: "12D3KooWP2P${host.replace(".", "")}" }
-                remoteNodeName = caps.nodeName.ifBlank { nodeNameHint ?: "Kazium Peer ($host:$port)" }
-                blocksShared = caps.pinnedBlocks.coerceAtLeast(0)
-                verifiedIdentity = caps.identityVerified && caps.identityFingerprint.isNotBlank()
-                verifiedFingerprint = if (verifiedIdentity) caps.identityFingerprint else ""
-                verifiedPubKeyHex = if (verifiedIdentity) caps.identityPubKeyHex else ""
-                presentedUnverifiedKeyHex = caps.unverifiedPresentedPubKeyHex
-                regionLabel = buildString {
-                    append(if (caps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2")
-                    if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
-                        append(" · Local Subnet (NSD)")
-                    }
+            val latency = rtt
+            val remotePeerId = caps.peerId.ifBlank { peerIdHint ?: "12D3KooWP2P${host.replace(".", "")}" }
+            val remoteNodeName = caps.nodeName.ifBlank { nodeNameHint ?: "Kazium Peer ($host:$port)" }
+            val blocksShared = caps.pinnedBlocks.coerceAtLeast(0)
+            val verifiedIdentity = caps.identityVerified && caps.identityFingerprint.isNotBlank()
+            val verifiedFingerprint = if (verifiedIdentity) caps.identityFingerprint else ""
+            val verifiedPubKeyHex = if (verifiedIdentity) caps.identityPubKeyHex else ""
+            val presentedUnverifiedKeyHex = caps.unverifiedPresentedPubKeyHex
+            val regionLabel = buildString {
+                append(if (caps.supportsExitRelay) "Exit Relay · KZM2" else "Encrypted Peer · KZM2")
+                if (host.startsWith("192.168.") || host.startsWith("10.") || host.startsWith("172.")) {
+                    append(" · Local Subnet (NSD)")
                 }
-            } else {
-                socket = Socket()
-                socket.connect(InetSocketAddress(host, port), 4000)
-                socket.soTimeout = 4000
-
-                val writer = OutputStreamWriter(socket.getOutputStream())
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
-
-                val handshakeJson = JSONObject().apply {
-                    put("cmd", "P2P_HANDSHAKE")
-                    put("fromPeerId", currentLocalPeerId)
-                    put("fromNodeName", "Kazium-${Build.MODEL.take(16)}")
-                    put("listeningPort", currentListeningPort)
-                    put("protocol", "/dnet/p2p/1.0.0")
-                    put("timestamp", System.currentTimeMillis())
-                }
-
-                val payloadText = handshakeJson.toString() + "\n"
-                writer.write(payloadText)
-                writer.flush()
-                onBytesMoved(0L, payloadText.toByteArray(Charsets.UTF_8).size.toLong())
-
-                val responseLine = reader.readLine()
-                if (!responseLine.isNullOrEmpty()) {
-                    onBytesMoved(responseLine.toByteArray(Charsets.UTF_8).size.toLong(), 0L)
-                }
-                latency = (System.currentTimeMillis() - startTime).coerceAtLeast(1L)
-
-                var parsedPeerId = peerIdHint ?: "12D3KooWLAN${host.replace(".", "")}"
-                var parsedNodeName = nodeNameHint ?: "Peer ($host:$port)"
-                var parsedBlocks = 0
-                var exitSupported = false
-
-                if (!responseLine.isNullOrBlank()) {
-                    try {
-                        val respJson = JSONObject(responseLine)
-                        parsedPeerId = respJson.optString("peerId", parsedPeerId)
-                        parsedNodeName = respJson.optString("nodeName", parsedNodeName)
-                        parsedBlocks = respJson.optInt("blocks", 0).coerceAtLeast(0)
-                        exitSupported = respJson.optBoolean("supportsExitRelay", false)
-                    } catch (_: Exception) {}
-                }
-
-                remotePeerId = parsedPeerId
-                remoteNodeName = parsedNodeName
-                blocksShared = parsedBlocks
-                verifiedIdentity = false
-                verifiedFingerprint = ""
-                verifiedPubKeyHex = ""
-                presentedUnverifiedKeyHex = ""
-                regionLabel = if (exitSupported) "Exit Relay · Local Subnet (NSD / mDNS)" else "Local Subnet (NSD / mDNS)"
             }
 
             if (remotePeerId != currentLocalPeerId && !(host == _networkState.value.localIpV4Address && port == currentListeningPort)) {
@@ -776,6 +740,9 @@ class NetworkDiscoveryManager(
                 )
                 database.peerDao().insertPeers(listOf(peerEntity))
                 discoveredHandshakeKeys.add("$host:$port")
+                if (!tofuEval.identityKeyChanged) {
+                    onPeerConnectedCallback?.invoke(host, port, caps)
+                }
             }
 
             _networkState.value = _networkState.value.copy(
@@ -783,7 +750,7 @@ class NetworkDiscoveryManager(
             )
 
             _nsdState.value = _nsdState.value.copy(
-                lastDiscoveryEvent = "P2P Connection Established with $remoteNodeName (${latency}ms)"
+                lastDiscoveryEvent = "Encrypted KZM2 link established with $remoteNodeName (${latency}ms)"
             )
 
             P2PHandshakeResult(
@@ -807,10 +774,6 @@ class NetworkDiscoveryManager(
                 latencyMs = latency,
                 errorMessage = e.message ?: "Connection failed"
             )
-        } finally {
-            try {
-                socket?.close()
-            } catch (_: Exception) {}
         }
     }
 

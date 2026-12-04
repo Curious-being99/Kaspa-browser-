@@ -205,7 +205,8 @@ class KaspaDomainRegistry(
     suspend fun claimDomainOnChain(
         rawName: String,
         account: AccountEntity,
-        customCid: String? = null
+        customCid: String? = null,
+        passphrase: String = ""
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val (isValid, errorReason) = validateDomainSyntax(rawName)
@@ -243,7 +244,8 @@ class KaspaDomainRegistry(
                 senderSeed = seedPhrase,
                 domain = formattedDomain,
                 registrationFeeKas = registrationFeeKas,
-                targetCid = customCid
+                targetCid = customCid,
+                passphrase = passphrase
             )
 
             if (txResult.isFailure) {
@@ -267,7 +269,8 @@ class KaspaDomainRegistry(
                 customDnsRecord = "kns:v1|did:${account.did}|tx:${txItem.txId}",
                 signature = CryptoUtils.signMessage(
                     "kns-claim:$formattedDomain|owner:${account.kaspaAddress}|tx:${txItem.txId}",
-                    seedPhrase
+                    seedPhrase,
+                    passphrase = passphrase
                 )
             )
 
@@ -304,7 +307,8 @@ class KaspaDomainRegistry(
     suspend fun transferDomain(
         rawName: String,
         account: AccountEntity,
-        newOwnerAddress: String
+        newOwnerAddress: String,
+        passphrase: String = ""
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -329,7 +333,8 @@ class KaspaDomainRegistry(
                 senderAddress = account.kaspaAddress,
                 senderSeed = seedPhrase,
                 domain = formattedDomain,
-                newOwnerAddress = newOwnerAddress
+                newOwnerAddress = newOwnerAddress,
+                passphrase = passphrase
             )
 
             if (txResult.isFailure) {
@@ -356,7 +361,8 @@ class KaspaDomainRegistry(
     suspend fun releaseDomain(
         rawName: String,
         account: AccountEntity,
-        refundAddress: String = account.kaspaAddress
+        refundAddress: String = account.kaspaAddress,
+        passphrase: String = ""
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -377,7 +383,8 @@ class KaspaDomainRegistry(
                 ownerAddress = account.kaspaAddress,
                 ownerSeed = seedPhrase,
                 domain = formattedDomain,
-                refundAddress = refundAddress
+                refundAddress = refundAddress,
+                passphrase = passphrase
             )
 
             if (txResult.isFailure) {
@@ -397,7 +404,8 @@ class KaspaDomainRegistry(
         rawName: String,
         records: Map<String, Any>,
         account: AccountEntity,
-        cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE
+        cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE,
+        passphrase: String = ""
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -419,7 +427,8 @@ class KaspaDomainRegistry(
                 ownerSeed = seedPhrase,
                 domain = formattedDomain,
                 records = records,
-                cardValue = cardValue
+                cardValue = cardValue,
+                passphrase = passphrase
             )
 
             if (txResult.isFailure) {

@@ -601,7 +601,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     }
     var lastDownloadedUrl by remember { mutableStateOf<String?>(null) }
     var lastDownloadTimestamp by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
-    var lastSuccessfulWebUrl by remember { mutableStateOf("") }
+    var lastSuccessfulWebUrl by remember(activeTabId) { mutableStateOf("") }
     var activeAutofillEvent by remember { mutableStateOf<com.example.security.AutofillFormEvent?>(null) }
     var matchingAutofillCredentials by remember { mutableStateOf<List<com.example.data.VaultCredentialEntity>>(emptyList()) }
     var pendingCredentialSave by remember { mutableStateOf<com.example.security.PendingCredentialSave?>(null) }
@@ -711,20 +711,37 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         if (res != null && res.content.isBlank() && com.example.util.ToolbarProgressTracker.isTrackableUrl(res.url)) {
             hasMainPageFinished = false
             isWebLoading = true
-            progressTracker.startNavigation(res.url, sessionId = navigationSessionId)
+            pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+            progressTracker.startNavigation(res.url, sessionId = navigationSessionId, forceRestart = true)
         }
     }
 
-    // Lingering load watchdog: automatically dismiss stuck or hanging loading states after 12 seconds
-    LaunchedEffect(isWebLoading, navigationSessionId) {
-        if (isWebLoading) {
-            kotlinx.coroutines.delay(12000L)
-            if (isWebLoading) {
+    // Reconcile loading indicator only when Chromium legitimately reaches 100% on a trackable URL
+    // (never cut off slow mobile connections that are still actively downloading).
+    LaunchedEffect(isWebLoading, navigationSessionId, activeTabId) {
+        while (isWebLoading) {
+            kotlinx.coroutines.delay(500L)
+            val wv = webViewInstance
+            val res = currentResource
+            if (res == null || !com.example.util.ToolbarProgressTracker.isTrackableUrl(res.url)) {
                 isWebLoading = false
                 hasMainPageFinished = true
-                progressTracker.finishNavigation()
+                progressTracker.resetImmediately()
                 viewModel.setIsLoading(false)
-                (webViewInstance?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.isRefreshing = false
+                break
+            }
+            val wvUrl = wv?.url
+            val wvProgress = wv?.progress ?: 0
+            if (wv != null &&
+                wvProgress >= 100 &&
+                com.example.util.ToolbarProgressTracker.isTrackableUrl(wvUrl) &&
+                progressTracker.finishNavigationIfMatches(wvUrl, wvUrl, wvProgress)
+            ) {
+                isWebLoading = false
+                hasMainPageFinished = true
+                viewModel.setIsLoading(false)
+                (wv.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.isRefreshing = false
+                break
             }
         }
     }
@@ -775,6 +792,22 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         val tabId = activeTabId ?: return@LaunchedEffect
         com.example.engine.BrowserEngineManager.cancelSpeculativeWork("tab_switched")
         viewModel.webViewTabManager.activateTab(tabId)
+        val tabWv = viewModel.webViewTabManager.getWebView(tabId)
+        val tabUrl = tabWv?.url
+        val tabProg = tabWv?.progress ?: 0
+        if (tabWv != null && com.example.util.ToolbarProgressTracker.isTrackableUrl(tabUrl)) {
+            if (tabProg in 1..99) {
+                hasMainPageFinished = false
+                isWebLoading = true
+                progressTracker.startNavigation(tabUrl, sessionId = navigationSessionId, forceRestart = true)
+                progressTracker.onProgressChanged(tabProg)
+            } else if (tabProg >= 100) {
+                hasMainPageFinished = true
+                isWebLoading = false
+                viewModel.setIsLoading(false)
+                progressTracker.resetImmediately()
+            }
+        }
         viewModel.webViewTabManager.logMemorySnapshot(context, "tab-activated:$tabId")
     }
 
@@ -1156,11 +1189,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 resourceUrl = currentResource?.url
             )
             wv.stopLoading()
-            wv.settings.useWideViewPort = newMode
-            wv.settings.loadWithOverviewMode = newMode
-            if (newMode) {
-                wv.setInitialScale(0)
-            }
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = true
+            wv.setInitialScale(0)
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
                 KaspaPrivacyEngine.convertMobileUrlToDesktop(rawUrl)
@@ -1935,19 +1966,60 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                     viewModel.setIsLoading(false)
                                                 } else {
                                                     com.example.util.BrowserStateLog.reload("User clicked omnibar reload")
-                                                    val activeUrl = webViewInstance?.url.orEmpty()
-                                                    if (activeUrl.isBlank() || activeUrl == "about:blank" || activeUrl.startsWith("kaspa-error://", ignoreCase = true)) {
-                                                        val fallbackTarget = currentResource?.url?.takeIf {
-                                                            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-                                                        } ?: urlInput
+                                                    val wv = webViewInstance
+                                                    val wvUrl = wv?.url.orEmpty()
+                                                    val fallbackTarget = listOf(
+                                                        wvUrl,
+                                                        currentResource?.url.orEmpty(),
+                                                        lastSuccessfulWebUrl,
+                                                        urlInput
+                                                    ).firstOrNull {
+                                                        it.startsWith("http://", ignoreCase = true) ||
+                                                            it.startsWith("https://", ignoreCase = true)
+                                                    } ?: currentResource?.url?.takeIf { it.isNotBlank() } ?: urlInput
+
+                                                    val hasCommittedHistory = wv != null && runCatching {
+                                                        val history = wv.copyBackForwardList()
+                                                        history.size > 0 && history.currentItem != null
+                                                    }.getOrDefault(false)
+
+                                                    if (wv == null) {
                                                         if (fallbackTarget.isNotBlank()) {
+                                                            rendererCrashCount = 0
+                                                            webViewRecreateKey++
+                                                            viewModel.onUserSubmitUrl(fallbackTarget)
+                                                        }
+                                                    } else if (wvUrl.isBlank() ||
+                                                        wvUrl.equals("about:blank", ignoreCase = true) ||
+                                                        wvUrl.startsWith("kaspa-error://", ignoreCase = true) ||
+                                                        !hasCommittedHistory
+                                                    ) {
+                                                        if (fallbackTarget.startsWith("http://", ignoreCase = true) ||
+                                                            fallbackTarget.startsWith("https://", ignoreCase = true)
+                                                        ) {
+                                                            val isWebStore = fallbackTarget.contains("chromewebstore.google.com") ||
+                                                                fallbackTarget.contains("chrome.google.com/webstore")
+                                                            val headers = KaspaPrivacyEngine.getDesktopHeaders(
+                                                                viewModel.desktopModeEnabled.value || isWebStore,
+                                                                defaultDeviceUa
+                                                            )
+                                                            hasMainPageFinished = false
+                                                            isWebLoading = true
+                                                            pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+                                                            progressTracker.startNavigation(fallbackTarget, sessionId = navigationSessionId, forceRestart = true)
+                                                            com.example.util.WebViewSingleLoadGuard.markDispatched(wv, navigationSessionId, fallbackTarget)
+                                                            wv.tag = Pair(fallbackTarget, navigationSessionId)
+                                                            wv.stopLoading()
+                                                            wv.loadUrl(fallbackTarget, headers)
+                                                        } else if (fallbackTarget.isNotBlank()) {
                                                             viewModel.onUserSubmitUrl(fallbackTarget)
                                                         }
                                                     } else {
                                                         hasMainPageFinished = false
                                                         isWebLoading = true
-                                                        progressTracker.startNavigation(activeUrl, sessionId = navigationSessionId, forceRestart = true)
-                                                        webViewInstance?.reload()
+                                                        pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+                                                        progressTracker.startNavigation(wvUrl, sessionId = navigationSessionId, forceRestart = true)
+                                                        wv.reload()
                                                     }
                                                 }
                                             },
@@ -2010,7 +2082,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.AccountBalanceWallet,
-                                    contentDescription = "Kaspa Testnet 10 Wallet",
+                                    contentDescription = "Open Wallet",
                                     tint = KaspaTea,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -2563,8 +2635,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 setSupportZoom(true)
                                 builtInZoomControls = true
                                 displayZoomControls = false
-                                useWideViewPort = desktopModeEnabled
-                                loadWithOverviewMode = desktopModeEnabled
+                                useWideViewPort = true
+                                loadWithOverviewMode = true
                                 textZoom = 100
                                 javaScriptCanOpenWindowsAutomatically = false
                                 setSupportMultipleWindows(true)
@@ -2851,22 +2923,37 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
                                 }
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                    progressTracker.onProgressChanged(newProgress)
+                                    val viewUrl = view?.url
+                                    val pendingTarget = progressTracker.state.value.activeUrl ?: currentResource?.url
                                     if (newProgress >= 100) {
-                                        hasMainPageFinished = true
-                                        if (isWebLoading) {
-                                            isWebLoading = false
+                                        val completed = progressTracker.finishNavigationIfMatches(
+                                            finishedUrl = viewUrl,
+                                            webViewCurrentUrl = viewUrl,
+                                            webViewProgress = newProgress
+                                        )
+                                        if (completed || !com.example.util.ToolbarProgressTracker.isTrackableUrl(pendingTarget)) {
+                                            hasMainPageFinished = true
+                                            if (isWebLoading) {
+                                                isWebLoading = false
+                                            }
+                                            viewModel.setIsLoading(false)
+                                            (view?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.let { swipe ->
+                                                swipe.isRefreshing = false
+                                            }
+                                            val cur = viewUrl ?: ""
+                                            if (cur.isNotBlank() && !cur.startsWith("data:") && !cur.startsWith("about:") && !cur.startsWith("kaspa-error:", ignoreCase = true)) {
+                                                viewModel.recordBrowserTraffic(cur, 0L)
+                                            }
                                         }
-                                        viewModel.setIsLoading(false)
-                                        (view?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.let { swipe ->
-                                            swipe.isRefreshing = false
+                                    } else if (newProgress > 0) {
+                                        val isInitialBlankTick = viewUrl.equals("about:blank", ignoreCase = true) &&
+                                            com.example.util.ToolbarProgressTracker.isTrackableUrl(pendingTarget)
+                                        if (!isInitialBlankTick) {
+                                            progressTracker.onProgressChanged(newProgress)
+                                            if (!hasMainPageFinished && !isWebLoading) {
+                                                isWebLoading = true
+                                            }
                                         }
-                                        val cur = view?.url ?: ""
-                                        if (cur.isNotBlank() && !cur.startsWith("data:") && !cur.startsWith("about:")) {
-                                            viewModel.recordBrowserTraffic(cur, 0L)
-                                        }
-                                    } else if (!hasMainPageFinished && !isWebLoading) {
-                                        isWebLoading = true
                                     }
                                 }
 
@@ -3081,7 +3168,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     if (transport != null) {
                                         transport.webView = tempWebView
                                         resultMsg.sendToTarget()
-                                        view.postDelayed({ destroyTempWebView() }, 15_000L)
+                                        view.postDelayed({ destroyTempWebView() }, 45_000L)
                                         return true
                                     }
                                     destroyTempWebView()
@@ -3232,7 +3319,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 }
 
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                    pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+                                    if (!url.isNullOrBlank() &&
+                                        url.equals("about:blank", ignoreCase = true) &&
+                                        com.example.util.ToolbarProgressTracker.isTrackableUrl(currentResource?.url)
+                                    ) {
+                                        return
+                                    }
+                                    val wasFinished = hasMainPageFinished
+                                    if (pageNavStartMs == 0L || wasFinished) {
+                                        pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+                                    }
                                     if (view != null) {
                                         val isDesktop = viewModel.desktopModeEnabled.value
                                         KaspaPrivacyEngine.applyUserAgentAndMetadata(view.settings, isDesktop, defaultDeviceUa)
@@ -3264,7 +3360,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
                                     hasMainPageFinished = false
                                     isWebLoading = true
-                                    progressTracker.startNavigation(url, sessionId = navigationSessionId)
+                                    progressTracker.startNavigation(url, sessionId = navigationSessionId, forceRestart = wasFinished)
                                     if (url != null && !url.startsWith("data:") && !com.example.util.WebPageTranslator.isGatewayTranslateUrl(url)) {
                                         activeTranslationJob?.cancel()
                                         activeTranslationJob = null
@@ -3347,20 +3443,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     ) {
                                         pendingPasskeyRecovery = null
                                     }
-                                    if (url != null &&
-                                        url.startsWith("https://", ignoreCase = true) &&
-                                        !viewModel.incognitoMode.value &&
-                                        !viewModel.isPrivacyRelayEnabled.value &&
-                                        rendererCrashCount == 0
-                                    ) {
-                                        com.example.network.OriginAssetManifestStore.warmOriginAssets(
-                                            urlOrOrigin = url,
-                                            isPrivacyBlocked = false,
-                                            maxAssets = 6
-                                        ) {
-                                            com.example.engine.BrowserEngineManager.recordManifestWarm()
-                                        }
-                                    }
+                                    // Do not run duplicate OkHttp asset pre-fetching during an active top-level navigation
+                                    // so Chromium retains full slow-network bandwidth for the main document & bundles.
                                 }
 
                                 override fun onPageCommitVisible(view: WebView?, url: String?) {
@@ -3400,6 +3484,19 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 }
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
+                                    val curUrl = view?.url
+                                    val curProg = view?.progress ?: 100
+                                    val isBlankWhileTrackable = !com.example.util.ToolbarProgressTracker.isTrackableUrl(url) &&
+                                        (com.example.util.ToolbarProgressTracker.isTrackableUrl(currentResource?.url) ||
+                                            com.example.util.ToolbarProgressTracker.isTrackableUrl(curUrl))
+                                    val isSupersededRedirectFinish = curProg in 1..94 &&
+                                        !url.isNullOrBlank() &&
+                                        !curUrl.isNullOrBlank() &&
+                                        com.example.util.ToolbarProgressTracker.isTrackableUrl(curUrl) &&
+                                        !com.example.util.BrowserTabWebViewManager.isSameUrl(url, curUrl)
+                                    if (isBlankWhileTrackable || isSupersededRedirectFinish) {
+                                        return
+                                    }
                                     val isChallengeOrAuthUrl = !url.isNullOrBlank() && (
                                         KaspaPrivacyEngine.isGoogleAuthUrl(url) ||
                                             KaspaPrivacyEngine.isEssentialAuthOrCaptchaUrl(url)
@@ -3443,7 +3540,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     isWebLoading = false
                                     hasMainPageFinished = true
                                     (view?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.isRefreshing = false
-                                    progressTracker.finishNavigation()
+                                    progressTracker.finishNavigationIfMatches(url, curUrl, curProg)
                                     viewModel.setIsLoading(false)
                                     canGoBack = view?.canGoBack() == true
                                     canGoForward = view?.canGoForward() == true
@@ -3696,7 +3793,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                     val cm = android.webkit.CookieManager.getInstance()
                                                     cm.setAcceptCookie(true)
                                                     cm.setAcceptThirdPartyCookies(view, true)
-                                                    cm.flush()
                                                 } catch (_: Throwable) {}
                                             }
                                         }
@@ -3768,17 +3864,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                 isPrivacyBlocked = false
                                             )
                                         }
-                                        val cachedResponse = com.example.network.WebViewAssetLruCache.get(reqUrl)
+                                        val requestOrigin = request.requestHeaders?.get("Origin")
+                                            ?: request.requestHeaders?.get("origin")
+                                        val cachedResponse = com.example.network.WebViewAssetLruCache.get(reqUrl, requestOrigin)
                                         if (cachedResponse != null) {
                                             return cachedResponse
-                                        }
-                                        if (isCriticalStatic) {
-                                            com.example.network.WebViewAssetLruCache.warmSubresourceAsync(
-                                                url = reqUrl,
-                                                requestHeaders = request.requestHeaders
-                                            ) {
-                                                com.example.engine.BrowserEngineManager.recordMmapWarm()
-                                            }
                                         }
                                     }
 
@@ -3908,10 +3998,18 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
 
                                     val isTopFrame = request?.isForMainFrame != false
-                                    if (hasGesture && isTopFrame) {
+                                    if (isTopFrame) {
+                                        val shouldRestart = hasGesture || hasMainPageFinished
                                         hasMainPageFinished = false
                                         isWebLoading = true
-                                        progressTracker.startNavigation(effectiveUrl, sessionId = navigationSessionId, forceRestart = true)
+                                        if (shouldRestart || pageNavStartMs == 0L) {
+                                            pageNavStartMs = android.os.SystemClock.elapsedRealtime()
+                                        }
+                                        progressTracker.startNavigation(
+                                            url = effectiveUrl,
+                                            sessionId = navigationSessionId,
+                                            forceRestart = shouldRestart
+                                        )
                                     }
 
                                     if (effectiveUrl.startsWith("https://", ignoreCase = true) &&
@@ -3922,13 +4020,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             effectiveUrl,
                                             isPrivacyRelayActive = false
                                         )
-                                        com.example.network.OriginAssetManifestStore.warmOriginAssets(
-                                            urlOrOrigin = effectiveUrl,
-                                            isPrivacyBlocked = false,
-                                            maxAssets = 6
-                                        ) {
-                                            com.example.engine.BrowserEngineManager.recordManifestWarm()
-                                        }
                                     }
 
                                     return false
@@ -4012,6 +4103,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                                     super.onReceivedError(view, request, error)
                                     val failingUrl = request?.url?.toString() ?: view?.url ?: ""
+                                    val errorDesc = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                                        error?.description?.toString().orEmpty()
+                                    } else {
+                                        ""
+                                    }
+                                    if (errorDesc.contains("ERR_ABORTED", ignoreCase = true) ||
+                                        errorDesc.contains("ERR_BLOCKED_BY_CLIENT", ignoreCase = true)
+                                    ) {
+                                        return
+                                    }
                                     if (failingUrl.startsWith("market://", ignoreCase = true) ||
                                         failingUrl.startsWith("intent://", ignoreCase = true) ||
                                         failingUrl.startsWith("snssdk", ignoreCase = true) ||
@@ -4026,6 +4127,17 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         return
                                     }
                                     if (request == null || request.isForMainFrame) {
+                                        val activeExpectedUrl = progressTracker.state.value.activeUrl
+                                            ?: view?.url
+                                            ?: currentResource?.url
+                                        if (failingUrl.isNotBlank() &&
+                                            !activeExpectedUrl.isNullOrBlank() &&
+                                            com.example.util.ToolbarProgressTracker.isTrackableUrl(activeExpectedUrl) &&
+                                            !com.example.util.BrowserTabWebViewManager.isSameUrl(failingUrl, activeExpectedUrl) &&
+                                            !com.example.util.BrowserTabWebViewManager.isSameUrl(failingUrl, view?.url)
+                                        ) {
+                                            return
+                                        }
                                         isWebLoading = false
                                         hasMainPageFinished = true
                                         progressTracker.finishNavigation()
@@ -4117,8 +4229,10 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         if (!isNewlyCreated || savedBundle != null) {
                             com.example.util.BrowserStateLog.tabSwitch("Reusing preserved WebView for tab $currentTabId (current url=${webView.url})")
                             val existingUrl = webView.url
-                            if (!existingUrl.isNullOrBlank() && existingUrl != "about:blank") {
-                                com.example.util.WebViewSingleLoadGuard.markDispatched(webView, navigationSessionId, existingUrl)
+                            if (com.example.util.WebViewSingleLoadGuard.isUnloadedWebViewUrl(existingUrl)) {
+                                com.example.util.WebViewSingleLoadGuard.clear(webView)
+                            } else {
+                                com.example.util.WebViewSingleLoadGuard.markDispatched(webView, navigationSessionId, existingUrl!!)
                             }
                             webView.tag = Pair(resource.url, navigationSessionId)
                             if (currentTab != null && (currentTab.scrollX > 0 || currentTab.scrollY > 0)) {

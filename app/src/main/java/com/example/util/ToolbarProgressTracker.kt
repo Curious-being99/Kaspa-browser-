@@ -44,6 +44,7 @@ data class ToolbarProgressState(
     val progress: Float = 0f,
     val isVisible: Boolean = false,
     val activeSessionId: Int = -1,
+    val activeUrl: String? = null,
     val hasMainPageFinished: Boolean = false,
     val completionEpoch: Int = 0
 )
@@ -51,18 +52,23 @@ data class ToolbarProgressState(
 /**
  * Chrome & Brave-style monotonic top-level navigation progress state machine:
  * - Appears once at the start of a real navigation (ignoring about:blank / data: / kaspa-error://).
+ * - Uses Chromium LoadProgressSimulator-style asymptotic creep during slow TTFB/network stalls
+ *   so slow connections remain visibly active without cutting off early or freezing dead.
  * - Never resets backward across HTTP 301/302 redirects or duplicate start callbacks in the same navigation.
- * - Sweeps smoothly to 1.0f on completion, holds progress at 1.0f throughout fade-out, and resets to 0f
- *   only after the bar is completely hidden.
- * - Ignores trailing subresource/iframe progress ticks after the main document has finished.
+ * - Sweeps smoothly to 1.0f on genuine completion, holds progress at 1.0f throughout fade-out,
+ *   and resets to 0f only after the bar is completely hidden.
+ * - Ignores trailing subresource/iframe progress ticks and stale redirect callbacks.
  */
 class ToolbarProgressTracker {
     companion object {
         const val INITIAL_PROGRESS = 0.08f
         const val VISUAL_COMMIT_MIN_PROGRESS = 0.72f
         const val MAX_ACTIVE_PROGRESS = 0.96f
-        const val TRICKLE_CAP_PROGRESS = 0.34f
+        const val TRICKLE_CAP_PROGRESS = 0.80f
         const val TRICKLE_STEP = 0.025f
+        private const val TRICKLE_DECAY_RATE = 0.06f
+        private const val MIN_TRICKLE_STEP = 0.004f
+        private const val MAX_TRICKLE_STEP = 0.030f
 
         fun isTrackableUrl(url: String?): Boolean {
             if (url.isNullOrBlank()) return false
@@ -85,6 +91,7 @@ class ToolbarProgressTracker {
         forceRestart: Boolean = false
     ) {
         if (!isTrackableUrl(url)) return
+        val normalizedUrl = url?.trim()
         synchronized(lock) {
             val cur = _state.value
             val isSameActiveLoad = !forceRestart &&
@@ -95,11 +102,16 @@ class ToolbarProgressTracker {
             if (isSameActiveLoad) {
                 val resolvedSession = if (sessionId != -1) sessionId else cur.activeSessionId
                 val nextProgress = maxOf(cur.progress, INITIAL_PROGRESS)
-                if (resolvedSession != cur.activeSessionId || nextProgress != cur.progress || !cur.isVisible) {
+                if (resolvedSession != cur.activeSessionId ||
+                    nextProgress != cur.progress ||
+                    !cur.isVisible ||
+                    normalizedUrl != cur.activeUrl
+                ) {
                     _state.value = cur.copy(
                         isVisible = true,
                         progress = nextProgress,
-                        activeSessionId = resolvedSession
+                        activeSessionId = resolvedSession,
+                        activeUrl = normalizedUrl ?: cur.activeUrl
                     )
                 }
                 return
@@ -110,6 +122,7 @@ class ToolbarProgressTracker {
                 progress = INITIAL_PROGRESS,
                 isVisible = true,
                 activeSessionId = sessionId,
+                activeUrl = normalizedUrl,
                 hasMainPageFinished = false,
                 completionEpoch = cur.completionEpoch
             )
@@ -153,10 +166,48 @@ class ToolbarProgressTracker {
                 !cur.hasMainPageFinished &&
                 cur.progress < TRICKLE_CAP_PROGRESS
             ) {
-                val next = (cur.progress + TRICKLE_STEP).coerceAtMost(TRICKLE_CAP_PROGRESS)
+                val remaining = (TRICKLE_CAP_PROGRESS - cur.progress).coerceAtLeast(0f)
+                val step = (remaining * TRICKLE_DECAY_RATE).coerceIn(MIN_TRICKLE_STEP, MAX_TRICKLE_STEP)
+                val next = (cur.progress + step).coerceAtMost(TRICKLE_CAP_PROGRESS)
                 _state.value = cur.copy(progress = next)
             }
         }
+    }
+
+    /**
+     * Completes navigation only if the finished callback belongs to a real trackable page
+     * rather than an intermediate about:blank frame or a superseded redirect hop while
+     * Chromium is still downloading the destination document.
+     */
+    fun finishNavigationIfMatches(
+        finishedUrl: String?,
+        webViewCurrentUrl: String? = null,
+        webViewProgress: Int = 100
+    ): Boolean {
+        synchronized(lock) {
+            val cur = _state.value
+            if (cur.phase == ToolbarProgressPhase.IDLE) return false
+            if (cur.phase == ToolbarProgressPhase.FINISHING && cur.hasMainPageFinished) return true
+
+            val curActiveUrl = cur.activeUrl
+            // Never let an initial about:blank completion cancel an active trackable HTTP navigation.
+            if (!isTrackableUrl(finishedUrl) && isTrackableUrl(curActiveUrl)) {
+                return false
+            }
+
+            // If Chromium's current target URL has already moved to a newer URL than the finished one
+            // while WebView is still actively loading (< 95%), keep progress alive for the new hop.
+            if (webViewProgress in 1..94 &&
+                !finishedUrl.isNullOrBlank() &&
+                !webViewCurrentUrl.isNullOrBlank() &&
+                isTrackableUrl(webViewCurrentUrl) &&
+                !BrowserTabWebViewManager.isSameUrl(finishedUrl, webViewCurrentUrl)
+            ) {
+                return false
+            }
+        }
+        finishNavigation()
+        return true
     }
 
     fun finishNavigation() {
@@ -199,6 +250,7 @@ class ToolbarProgressTracker {
                     progress = 0f,
                     isVisible = false,
                     activeSessionId = -1,
+                    activeUrl = null,
                     hasMainPageFinished = false,
                     completionEpoch = expectedEpoch
                 )
@@ -214,6 +266,7 @@ class ToolbarProgressTracker {
                 progress = 0f,
                 isVisible = false,
                 activeSessionId = -1,
+                activeUrl = null,
                 hasMainPageFinished = false,
                 completionEpoch = cur.completionEpoch + 1
             )
@@ -234,6 +287,12 @@ object WebViewSingleLoadGuard {
     )
 
     private val dispatchedByWebView = Collections.synchronizedMap(WeakHashMap<WebView, DispatchedLoadState>())
+
+    fun isUnloadedWebViewUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return true
+        val trimmed = url.trim()
+        return trimmed.equals("about:blank", ignoreCase = true)
+    }
 
     fun shouldDispatchHttpLoad(
         currentState: DispatchedLoadState?,
