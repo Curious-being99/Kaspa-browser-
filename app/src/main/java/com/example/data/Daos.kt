@@ -82,6 +82,9 @@ interface PeerDao {
     @Query("SELECT * FROM peer_nodes")
     suspend fun getAllPeersList(): List<PeerEntity>
 
+    @Query("SELECT * FROM peer_nodes")
+    fun getAllPeersSync(): List<PeerEntity>
+
     @Query("UPDATE peer_nodes SET latencyMs = :latencyMs, isOnline = :isOnline WHERE peerId = :peerId")
     suspend fun updatePeerLatency(peerId: String, latencyMs: Long, isOnline: Boolean)
 

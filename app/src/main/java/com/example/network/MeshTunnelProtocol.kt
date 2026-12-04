@@ -910,9 +910,10 @@ object MeshTunnelProtocol {
         allowRemoteInternetExit: () -> Boolean = { false },
         contentCatalogProvider: () -> List<MeshContentSummary> = { emptyList() },
         contentFetcher: (String) -> MeshContentBlock? = { null },
-        allowRelayForwarding: () -> Boolean = { true },
+        allowRelayForwarding: () -> Boolean = { false },
         relayForwardSemaphore: Semaphore = Semaphore(4),
-        relayTargetResolver: ((String) -> List<InetAddress>)? = null
+        relayTargetResolver: ((String) -> List<InetAddress>)? = null,
+        knownPeerTargetValidator: ((targetHost: String, targetPort: Int) -> Boolean)? = null
     ) {
         try {
             clientSocket.soTimeout = TUNNEL_IDLE_TIMEOUT_MS
@@ -940,7 +941,8 @@ object MeshTunnelProtocol {
                 contentFetcher = contentFetcher,
                 allowRelayForwarding = allowRelayForwarding,
                 relayForwardSemaphore = relayForwardSemaphore,
-                relayTargetResolver = relayTargetResolver
+                relayTargetResolver = relayTargetResolver,
+                knownPeerTargetValidator = knownPeerTargetValidator
             )
         } catch (_: Exception) {
             try { clientSocket.close() } catch (_: Exception) {}
@@ -972,9 +974,10 @@ object MeshTunnelProtocol {
         allowRemoteInternetExit: () -> Boolean = { false },
         contentCatalogProvider: () -> List<MeshContentSummary> = { emptyList() },
         contentFetcher: (String) -> MeshContentBlock? = { null },
-        allowRelayForwarding: () -> Boolean = { true },
+        allowRelayForwarding: () -> Boolean = { false },
         relayForwardSemaphore: Semaphore = Semaphore(4),
-        relayTargetResolver: ((String) -> List<InetAddress>)? = null
+        relayTargetResolver: ((String) -> List<InetAddress>)? = null,
+        knownPeerTargetValidator: ((targetHost: String, targetPort: Int) -> Boolean)? = null
     ) {
         var session: EncryptedSession? = null
         try {
@@ -1207,12 +1210,38 @@ object MeshTunnelProtocol {
                             )
                             return
                         }
+
+                        // 1. Known peer and listening port validation
+                        val isKnownPeerTarget = knownPeerTargetValidator?.invoke(targetHost, targetPort)
+                            ?: (relayTargetResolver != null) // allow test resolver if validator omitted in legacy test
+                        if (!isKnownPeerTarget) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "DENIED")
+                                    put("error", "Target is not a known Kazium mesh peer or listening port")
+                                }
+                            )
+                            return
+                        }
+
+                        // 3. Local network isolation: Never allow a relay target on the local network (private IP ranges)
+                        // when the requesting peer is not on the same local network, regardless of any setting.
+                        val requestingIsLocal = isSameLocalNetworkAddress(remoteAddress)
                         val candidates = relayTargetResolver?.invoke(targetHost)
                             ?: resolveSafeRelayAddresses(
                                 host = targetHost,
-                                allowLanMesh = isSameLocalNetworkAddress(remoteAddress) || allowRemoteInternetExit(),
+                                allowLanMesh = requestingIsLocal,
                                 allowRemoteWan = true
                             )
+                        if (!requestingIsLocal && candidates.any { isSameLocalNetworkAddress(it) }) {
+                            session.sendControlJson(
+                                JSONObject().apply {
+                                    put("status", "FORBIDDEN")
+                                    put("error", "Relay target on local network is forbidden for non-local peers")
+                                }
+                            )
+                            return
+                        }
                         if (candidates.isEmpty()) {
                             session.sendControlJson(
                                 JSONObject().apply {
@@ -1271,8 +1300,9 @@ object MeshTunnelProtocol {
                             return
                         }
                         val hostname = request.optString("hostname", "").trim()
+                        val requestingIsLocal = isSameLocalNetworkAddress(remoteAddress)
                         val resolved = resolvePublicAddresses(hostname)
-                        if (resolved.isEmpty()) {
+                        if (resolved.isEmpty() || (!requestingIsLocal && resolved.any { isSameLocalNetworkAddress(it) })) {
                             session.sendControlJson(
                                 JSONObject().apply {
                                     put("status", "ERR")
@@ -1342,8 +1372,22 @@ object MeshTunnelProtocol {
                                 return
                             }
 
+                            // 3. Local network isolation: Never allow exit target on local network (private IP ranges)
+                            // when requesting peer is not on same local network, regardless of any setting.
+                            val requestingIsLocal = isSameLocalNetworkAddress(remoteAddress)
+                            val candidateAddrs = try { InetAddress.getAllByName(targetHost).toList() } catch (_: Exception) { emptyList() }
+                            if (!requestingIsLocal && candidateAddrs.any { isSameLocalNetworkAddress(it) }) {
+                                session.sendControlJson(
+                                    JSONObject().apply {
+                                        put("status", "FORBIDDEN")
+                                        put("error", "Exit target on local network is forbidden for non-local peers")
+                                    }
+                                )
+                                return
+                            }
+
                             val safeAddrs = resolvePublicAddresses(targetHost)
-                            if (safeAddrs.isEmpty()) {
+                            if (safeAddrs.isEmpty() || (!requestingIsLocal && safeAddrs.any { isSameLocalNetworkAddress(it) })) {
                                 session.sendControlJson(
                                     JSONObject().apply {
                                         put("status", "FORBIDDEN")

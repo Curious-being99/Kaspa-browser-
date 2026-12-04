@@ -273,6 +273,7 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                 onToggleAllowExitRelay = { viewModel.setAllowExitRelay(it) },
                 onToggleWifiOnly = { viewModel.setWifiOnlyRelay(it) },
                 onToggleRemoteExitPeers = { viewModel.setAllowRemoteExitPeers(it) },
+                onToggleRelayForwarding = { viewModel.setAllowRelayForwarding(it) },
                 onToggleBrowserExit = { viewModel.setUseExitPeerForBrowser(it) },
                 onDisconnectExit = { viewModel.disconnectExitPeer() }
             )
@@ -766,7 +767,8 @@ fun MeshInternetConnectionCard(
     onToggleBrowserExit: (Boolean) -> Unit,
     onDisconnectExit: () -> Unit,
     onToggleAllowInternetConnections: (Boolean) -> Unit = {},
-    onToggleRemoteExitPeers: (Boolean) -> Unit = {}
+    onToggleRemoteExitPeers: (Boolean) -> Unit = {},
+    onToggleRelayForwarding: (Boolean) -> Unit = {}
 ) {
     var showEnableInternetConnectionsConfirm by remember { mutableStateOf(false) }
     var showEnableExitRelayConfirm by remember { mutableStateOf(false) }
@@ -1040,6 +1042,50 @@ fun MeshInternetConnectionCard(
                             )
                         }
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Option 1B: Relay traffic for other Kazium nodes (Multi-hop P2P mesh relay)
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = SurfaceDark,
+                border = BorderStroke(1.dp, SurfaceCardBorder)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Relay traffic for other Kazium nodes",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        Text(
+                            text = if (metrics.allowRelayForwarding) {
+                                "On · Forwarding encrypted mesh traffic between verified Kazium peers"
+                            } else {
+                                "Off · Node does not relay third-party peer traffic"
+                            },
+                            fontSize = 10.sp,
+                            color = if (metrics.allowRelayForwarding) EmeraldMesh else TextSecondary
+                        )
+                    }
+                    Switch(
+                        checked = metrics.allowRelayForwarding,
+                        onCheckedChange = onToggleRelayForwarding,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = ObsidianBg,
+                            checkedTrackColor = EmeraldMesh
+                        ),
+                        modifier = Modifier.testTag("relay_traffic_switch")
+                    )
                 }
             }
 

@@ -52,6 +52,7 @@ class LocalNodeManager(
         private const val KEY_DAEMON_ENABLED = "daemon_enabled"
         private const val KEY_ALLOW_INTERNET_CONNECTIONS = "allow_internet_connections"
         private const val KEY_ALLOW_REMOTE_EXIT_PEERS = "allow_remote_exit_peers"
+        private const val KEY_ALLOW_RELAY_FORWARDING = "allow_relay_forwarding"
 
         @Volatile
         var activeInstance: LocalNodeManager? = null
@@ -161,6 +162,10 @@ class LocalNodeManager(
         nodePrefs.getBoolean(KEY_ALLOW_REMOTE_EXIT_PEERS, false)
     } catch (_: Exception) { false }
 
+    private val initialAllowRelayForwarding = try {
+        nodePrefs.getBoolean(KEY_ALLOW_RELAY_FORWARDING, false)
+    } catch (_: Exception) { false }
+
     private val _metrics = MutableStateFlow(
         NetworkMetrics(
             localNodeId = localNodeId,
@@ -193,7 +198,8 @@ class LocalNodeManager(
             nodeIdentityFingerprint = nodeIdentityKeyPair?.fingerprint ?: "",
             nodeIdentityPubKeyHex = nodeIdentityKeyPair?.publicKeyHex ?: "",
             allowInternetConnections = initialAllowInternetConnections,
-            allowRemoteExitPeers = initialAllowRemoteExitPeers
+            allowRemoteExitPeers = initialAllowRemoteExitPeers,
+            allowRelayForwarding = initialAllowRelayForwarding
         )
     )
     val metrics: StateFlow<NetworkMetrics> = _metrics.asStateFlow()
@@ -754,7 +760,8 @@ class LocalNodeManager(
                     allowRemoteInternetExit = { _metrics.value.allowRemoteExitPeers },
                     contentCatalogProvider = ::buildSeededContentCatalog,
                     contentFetcher = ::fetchLocalSeededBlock,
-                    allowRelayForwarding = { true }
+                    allowRelayForwarding = { _metrics.value.allowRelayForwarding },
+                    knownPeerTargetValidator = ::isKnownMeshPeerTarget
                 )
                 return@withContext
             }
@@ -1173,6 +1180,43 @@ class LocalNodeManager(
         nodePrefs.edit().putBoolean(KEY_ALLOW_REMOTE_EXIT_PEERS, enabled).apply()
         _metrics.value = _metrics.value.copy(allowRemoteExitPeers = enabled)
         recalculateSwarmMetrics()
+    }
+
+    fun setAllowRelayForwarding(enabled: Boolean) {
+        nodePrefs.edit().putBoolean(KEY_ALLOW_RELAY_FORWARDING, enabled).apply()
+        _metrics.value = _metrics.value.copy(allowRelayForwarding = enabled)
+        recalculateSwarmMetrics()
+    }
+
+    /**
+     * Validates whether targetHost and targetPort correspond to a known Kazium mesh peer
+     * that was discovered and handshaken, and only on their mesh listening port.
+     */
+    fun isKnownMeshPeerTarget(targetHost: String, targetPort: Int): Boolean {
+        if (targetHost.isBlank() || targetPort !in 1..65535) return false
+        val peers = if (latestPeers.isNotEmpty()) latestPeers else runCatching { database.peerDao().getAllPeersSync() }.getOrDefault(emptyList())
+        if (peers.isEmpty()) return false
+
+        val cleanTargetHost = targetHost.trim()
+        for (peer in peers) {
+            if (peer.peerId == localNodeId) continue
+            val peerHost = extractHostFromMultiaddress(peer.multiaddress)?.trim() ?: continue
+            val peerPort = extractPortFromMultiaddress(peer.multiaddress)
+            if (targetPort != peerPort) continue
+
+            if (cleanTargetHost.equals(peerHost, ignoreCase = true)) {
+                return true
+            }
+            val targetAddrs = try { java.net.InetAddress.getAllByName(cleanTargetHost) } catch (_: Exception) { null }
+            val peerAddrs = try { java.net.InetAddress.getAllByName(peerHost) } catch (_: Exception) { null }
+            if (targetAddrs != null && peerAddrs != null) {
+                val targetSet = targetAddrs.mapNotNull { it.hostAddress }.toSet()
+                if (peerAddrs.any { addr -> addr.hostAddress?.let { it in targetSet } == true }) {
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     /**

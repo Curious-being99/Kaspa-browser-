@@ -94,7 +94,8 @@ class MeshBrowserToBrowserResilienceTest {
         val identityKey: MeshTunnelProtocol.NodeIdentityKeyPair,
         val allowExitRelay: Boolean = false,
         val allowRelayForwarding: Boolean = true,
-        val relayTargetResolver: ((String) -> List<InetAddress>)? = null
+        val relayTargetResolver: ((String) -> List<InetAddress>)? = null,
+        val knownPeerTargetValidator: ((String, Int) -> Boolean)? = null
     ) : AutoCloseable {
         val store = ConcurrentHashMap<String, MeshTunnelProtocol.MeshContentBlock>()
         val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
@@ -155,7 +156,8 @@ class MeshBrowserToBrowserResilienceTest {
                             },
                             allowRelayForwarding = { allowRelayForwarding },
                             relayForwardSemaphore = relaySem,
-                            relayTargetResolver = relayTargetResolver
+                            relayTargetResolver = relayTargetResolver,
+                            knownPeerTargetValidator = knownPeerTargetValidator
                         )
                     } catch (_: Exception) {
                         try { client.close() } catch (_: Exception) {}
@@ -316,6 +318,9 @@ class MeshBrowserToBrowserResilienceTest {
             relayTargetResolver = { host ->
                 if (host == "target-c.mesh.local") listOf(InetAddress.getByName("127.0.0.1"))
                 else MeshTunnelProtocol.resolveSafeRelayAddresses(host)
+            },
+            knownPeerTargetValidator = { host, port ->
+                host == "target-c.mesh.local" && port == targetNode.port
             }
         )
 
@@ -375,7 +380,40 @@ class MeshBrowserToBrowserResilienceTest {
                 hopCapSess.close()
             }
 
-            // 4. SSRF guard blocks loopback / metadata / localhost in default relay target resolver
+            // 4. Known peer and port validation: reject unknown peer targetHost
+            Socket("127.0.0.1", relayNode.port).use { raw ->
+                val sess = MeshTunnelProtocol.EncryptedSession.openAsInitiator(raw)
+                sess.sendControlJson(
+                    JSONObject().apply {
+                        put("cmd", "P2P_RELAY_FORWARD")
+                        put("targetHost", "unknown-peer.mesh.local")
+                        put("targetPort", targetNode.port)
+                        put("hopsRemaining", 1)
+                    }
+                )
+                val resp = sess.readControlJson()
+                assertEquals("DENIED", resp?.optString("status"))
+                assertTrue(resp?.optString("error")?.contains("Target is not a known Kazium mesh peer", ignoreCase = true) == true)
+                sess.close()
+            }
+
+            // 5. Known peer and port validation: reject wrong targetPort on known host
+            Socket("127.0.0.1", relayNode.port).use { raw ->
+                val sess = MeshTunnelProtocol.EncryptedSession.openAsInitiator(raw)
+                sess.sendControlJson(
+                    JSONObject().apply {
+                        put("cmd", "P2P_RELAY_FORWARD")
+                        put("targetHost", "target-c.mesh.local")
+                        put("targetPort", 9999) // wrong port
+                        put("hopsRemaining", 1)
+                    }
+                )
+                val resp = sess.readControlJson()
+                assertEquals("DENIED", resp?.optString("status"))
+                sess.close()
+            }
+
+            // 6. SSRF guard blocks loopback / metadata / localhost in default relay target resolver
             assertTrue(MeshTunnelProtocol.resolveSafeRelayAddresses("127.0.0.1").isEmpty())
             assertTrue(MeshTunnelProtocol.resolveSafeRelayAddresses("localhost").isEmpty())
             assertTrue(MeshTunnelProtocol.resolveSafeRelayAddresses("169.254.169.254").isEmpty())
@@ -386,6 +424,78 @@ class MeshBrowserToBrowserResilienceTest {
             targetNode.close()
             relayNode.close()
         }
+    }
+
+    @Test
+    fun localNodeManagerRelayForwardingSettingAndPeerTargetValidation() {
+        val context = RuntimeEnvironment.getApplication()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val job = Job()
+        val scope = CoroutineScope(job)
+        val nodeManager = LocalNodeManager(context, db, scope)
+
+        try {
+            // Setting is off by default
+            assertFalse(nodeManager.metrics.value.allowRelayForwarding)
+
+            // Toggle setting
+            nodeManager.setAllowRelayForwarding(true)
+            assertTrue(nodeManager.metrics.value.allowRelayForwarding)
+
+            // Unknown peer returns false
+            assertFalse(nodeManager.isKnownMeshPeerTarget("192.168.1.50", 8080))
+
+            // Insert discovered peer
+            runBlocking {
+                db.peerDao().insertPeers(
+                    listOf(
+                        PeerEntity(
+                            peerId = "12D3KooWKnownPeer",
+                            name = "KnownPeer",
+                            multiaddress = "/ip4/192.168.1.50/tcp/8080",
+                            latencyMs = 10L,
+                            isOnline = true,
+                            blocksShared = 5,
+                            region = "Encrypted Peer · KZM2",
+                            isBootstrap = false
+                        )
+                    )
+                )
+            }
+
+            // Target host & listening port match known peer
+            assertTrue(nodeManager.isKnownMeshPeerTarget("192.168.1.50", 8080))
+
+            // Wrong port must be rejected
+            assertFalse(nodeManager.isKnownMeshPeerTarget("192.168.1.50", 9090))
+
+            // Another host must be rejected
+            assertFalse(nodeManager.isKnownMeshPeerTarget("192.168.1.99", 8080))
+        } finally {
+            job.cancel()
+            db.close()
+        }
+    }
+
+    @Test
+    fun nonLocalRequestingPeerCannotTargetLocalNetworkRelayOrExit() {
+        val nonLocalClient = InetAddress.getByName("203.0.113.195")
+        assertFalse(MeshTunnelProtocol.isSameLocalNetworkAddress(nonLocalClient))
+
+        val localTarget = InetAddress.getByName("192.168.1.1")
+        assertTrue(MeshTunnelProtocol.isSameLocalNetworkAddress(localTarget))
+
+        val relayAddrs = MeshTunnelProtocol.resolveSafeRelayAddresses(
+            host = "192.168.1.1",
+            allowLanMesh = MeshTunnelProtocol.isSameLocalNetworkAddress(nonLocalClient),
+            allowRemoteWan = true
+        )
+        assertTrue("Local network targets must be excluded when requesting peer is not on same local network", relayAddrs.isEmpty())
+
+        val publicAddrs = MeshTunnelProtocol.resolvePublicAddresses("192.168.1.1")
+        assertTrue("Exit tunnel public address resolution must reject private LAN IPs", publicAddrs.isEmpty())
     }
 
     @Test

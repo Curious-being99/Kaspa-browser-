@@ -5333,6 +5333,15 @@ class DecentralViewModel(
         }
     }
 
+    fun setAllowRelayForwarding(enabled: Boolean) {
+        nodeManager.setAllowRelayForwarding(enabled)
+        _statusMessage.value = if (enabled) {
+            "Relay forwarding enabled · Relaying traffic for other Kazium nodes"
+        } else {
+            "Relay forwarding disabled · Direct peer requests only"
+        }
+    }
+
     fun usePeerAsInternetExit(peer: PeerEntity) {
         val ok = nodeManager.connectBrowserToExitPeer(peer)
         _statusMessage.value = if (ok) {

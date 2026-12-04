@@ -85,7 +85,8 @@ data class NetworkMetrics(
     val upnpStatus: String = "Off (Local network only)",
     val wanReachable: Boolean = false,
     val allowInternetConnections: Boolean = false,
-    val allowRemoteExitPeers: Boolean = false
+    val allowRemoteExitPeers: Boolean = false,
+    val allowRelayForwarding: Boolean = false
 )
 
 data class KaspaProof(
