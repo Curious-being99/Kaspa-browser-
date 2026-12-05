@@ -594,7 +594,7 @@ object KaspaWebAuthnBridge {
                         val isSlowUserCancel = e is GetCredentialCancellationException &&
                             elapsed >= 1800L &&
                             (nativeElapsedMs < 0L || nativeElapsedMs >= 1800L)
-                        if (!isSlowUserCancel || e is GetCredentialProviderConfigurationException) {
+                        if (!isSlowUserCancel) {
                             callbacks.onRecoveryNeeded(
                                 PasskeyRecoveryEvent(
                                     url = pageUrl,

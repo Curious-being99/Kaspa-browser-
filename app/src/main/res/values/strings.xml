@@ -14,4 +14,8 @@
     <string name="news_desk_fallback">News Desk</string>
     <string name="news_play_video">Play video</string>
     <string name="news_close_video">Close video</string>
+    <string name="kcc20_assets_title">KCC-20 ASSETS</string>
+    <string name="kcc20_token_balances_unavailable">Token balances unavailable.</string>
+    <string name="kcc20_no_tokens_found">No KCC-20 tokens found in wallet</string>
+    <string name="kcc20_syncing_tokens">Syncing KCC-20 tokens…</string>
 </resources>

@@ -140,13 +140,20 @@ data class Kcc20WalletToken(
     val priceChange24hPercent: String?,
     val imageUrl: String?,
     val bondingCurveProgressKas: Double? = null,
-    val isGraduated: Boolean = false
+    val isGraduated: Boolean = false,
+    val outpoints: List<String> = emptyList(),
+    val coins: List<Kcc20TokenCoin> = emptyList(),
+    val isKnownToken: Boolean = true
 ) {
     val balanceFormatted: String
         get() {
             val raw = balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO
             if (raw == java.math.BigDecimal.ZERO) return "0"
-            val scaled = raw.movePointLeft(decimals).stripTrailingZeros()
+            if (!isKnownToken) {
+                return balanceRaw.trim().toBigIntegerOrNull()?.toString() ?: raw.toBigInteger().toString()
+            }
+            val safeDec = decimals.coerceIn(0, 18)
+            val scaled = raw.movePointLeft(safeDec).stripTrailingZeros()
             return scaled.toPlainString()
         }
 }
@@ -166,10 +173,10 @@ class Kcc20KasivoService(
 ) {
 
     companion object {
-        const val KASCOV_PRIMARY_BASE = "https://kascov.io/v1/kcc20"
+        const val KASCOV_PRIMARY_BASE = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20"
 
         val KASCOV_ENDPOINTS = listOf(
-            "https://kascov.io/v1/kcc20",
+            "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20",
             "https://api.kaspa.org"
         )
 
@@ -180,65 +187,37 @@ class Kcc20KasivoService(
             val ticker: String,
             val name: String,
             val decimals: Int,
-            val imageUrl: String?
+            val imageUrl: String?,
+            val isKnownToken: Boolean = true
         )
 
+        /**
+         * Resolves token metadata STRICTLY from the curated bundled token list keyed by covenant ID.
+         * Never trusts or uses any name, ticker, or decimals claimed by the indexer or token JSON.
+         * Tokens absent from the list resolve to "Unknown token <first 8 chars>", empty ticker, and 0 decimals.
+         */
         internal fun resolveTokenMetadataFromJson(
             tokenId: String,
-            token: JSONObject
+            @Suppress("UNUSED_PARAMETER") token: JSONObject,
+            context: Context? = null
         ): ResolvedTokenMeta {
             val cleanId = tokenId.trim().lowercase().removePrefix("0x")
-            val knownMeta = Kcc20NoteScanner.KNOWN_TOKENS[cleanId]
-            val fieldsObj = token.optJSONObject("fields")
-
-            val claimedDecimals = if (token.has("claimed_decimals") && !token.isNull("claimed_decimals")) token.optInt("claimed_decimals") else null
-            val displayDecimals = if (token.has("display_decimals") && !token.isNull("display_decimals")) token.optInt("display_decimals") else null
-            val rawDecimals = if (token.has("decimals") && !token.isNull("decimals")) token.optInt("decimals") else null
-            val fieldDecimals = if (fieldsObj != null && fieldsObj.has("dec") && !fieldsObj.isNull("dec")) fieldsObj.optInt("dec") else null
-
-            val ticker = listOf(
-                token.optString("claimed_ticker", ""),
-                token.optString("ticker", ""),
-                token.optString("symbol", ""),
-                fieldsObj?.optString("tick", "") ?: "",
-                knownMeta?.ticker ?: "",
-                token.optString("claimed_name", ""),
-                token.optString("name", "")
-            ).map { it.trim() }
-                .firstOrNull { it.isNotBlank() && it != "null" }
-                ?: "KCC-${cleanId.take(4).uppercase()}"
-
-            val isKbContract = cleanId == KbKcc20Protocol.TOKEN_COVENANT_ID
-            val decimals = (claimedDecimals ?: displayDecimals ?: rawDecimals ?: fieldDecimals ?: knownMeta?.decimals)
-                ?: if (isKbContract) 3 else 0
-
-            val name = listOf(
-                token.optString("claimed_name", ""),
-                token.optString("name", ""),
-                knownMeta?.name ?: ""
-            ).map { it.trim() }
-                .firstOrNull { it.isNotBlank() && it != "null" }
-                ?: ticker
-
-            val claimedImg = token.optString("claimed_image", "")
-            val iconUrl = token.optString("icon_url", "")
-            val imageUrl = token.optString("image_url", "")
-            val iconImg = token.optString("icon", "")
-            val imageImg = token.optString("image", "")
-            val logoImg = token.optString("logo", "")
-            val metaImg = token.optJSONObject("metadata")?.optString("image", "") ?: ""
-            val resolvedImage = listOf(claimedImg, iconUrl, imageUrl, iconImg, imageImg, logoImg, metaImg, knownMeta?.imageUrl.orEmpty())
-                .map { it.trim() }
-                .firstOrNull { it.startsWith("http://") || it.startsWith("https://") }
-                ?: if (isKbContract) {
-                    "https://storage.googleapis.com/kaspa-rocket-prod-uploads/7c70c6f4-faa9-4d84-ba81-62553168f1a9.png"
-                } else null
-
+            val knownMeta = Kcc20TokenListRepository.findByCovenantId(cleanId, context)
+            if (knownMeta != null) {
+                return ResolvedTokenMeta(
+                    ticker = knownMeta.ticker,
+                    name = knownMeta.name,
+                    decimals = knownMeta.decimals.coerceIn(0, 18),
+                    imageUrl = knownMeta.imageUrl,
+                    isKnownToken = true
+                )
+            }
             return ResolvedTokenMeta(
-                ticker = ticker,
-                name = name,
-                decimals = decimals.coerceIn(0, 18),
-                imageUrl = resolvedImage
+                ticker = "",
+                name = "Unknown token ${cleanId.take(8)}",
+                decimals = 0,
+                imageUrl = null,
+                isKnownToken = false
             )
         }
 
@@ -451,7 +430,8 @@ class Kcc20KasivoService(
             ?: return@withContext Result.failure(IllegalArgumentException("Unsupported KCC-20 network: " + network))
         try {
             fun getJson(path: String): JSONObject {
-                val connection = (URL("https://kascov.io/data/$kascovNetwork/$path").openConnection() as HttpURLConnection).apply {
+                val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
+                val connection = (URL("$base/data/$kascovNetwork/$path").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     connectTimeout = 8000
                     readTimeout = 12000
@@ -511,7 +491,7 @@ class Kcc20KasivoService(
                     ?: row.optString("total_balance").takeIf { it.isNotBlank() && it != "null" }
                     ?: row.opt("balance")?.toString()?.takeIf { it.isNotBlank() && it != "null" }
             }
-            val resolvedMeta = resolveTokenMetadataFromJson(tokenId, token)
+            val resolvedMeta = resolveTokenMetadataFromJson(tokenId, token, context)
             val ticker = resolvedMeta.ticker
             val decimals = resolvedMeta.decimals
 
@@ -612,7 +592,8 @@ class Kcc20KasivoService(
                 val liveKasUsd = kasUsd?.toBigDecimalOrNull() 
                     ?: java.math.BigDecimal.valueOf(com.example.network.KaspaPriceService.priceState.value.priceUsd).takeIf { it.signum() > 0 }
                     ?: try {
-                    val conn = (URL("https://kascov.io/data/price.json").openConnection() as HttpURLConnection).apply {
+                    val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
+                    val conn = (URL("$base/data/price.json").openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         connectTimeout = 4000
                         readTimeout = 4000
@@ -673,7 +654,8 @@ class Kcc20KasivoService(
                 priceChange24hPercent = change24h,
                 imageUrl = resolvedImage,
                 bondingCurveProgressKas = raisedKasDouble,
-                isGraduated = isGraduatedFlag
+                isGraduated = isGraduatedFlag,
+                isKnownToken = resolvedMeta.isKnownToken
             ))
         } catch (error: Throwable) {
             Result.failure(error)
@@ -681,11 +663,12 @@ class Kcc20KasivoService(
     }
 
     /**
-     * Fetch real-time KAS oracle price stream straight from Kascov (https://kascov.io/data/price.json).
+     * Fetch real-time KAS oracle price stream straight from configured Kascov oracle.
      */
     suspend fun fetchKasUsdPriceFromOracle(): Result<Double> = withContext(Dispatchers.IO) {
         try {
-            val conn = (URL("https://kascov.io/data/price.json").openConnection() as HttpURLConnection).apply {
+            val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
+            val conn = (URL("$base/data/price.json").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4000
                 readTimeout = 4000
@@ -729,15 +712,16 @@ class Kcc20KasivoService(
 
         val isTestnet = address.startsWith("kaspatest:")
         val network = if (isTestnet) "testnet-10" else "mainnet"
+        val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
         val dynamicEndpoints = if (isTestnet) {
-            listOf("https://kascov.io/v1/$network/kcc20", "https://api-tn10.kaspa.org")
+            listOf("$base/v1/$network/kcc20", "https://api-tn10.kaspa.org")
         } else {
             endpointBases
         }
 
         for (baseEndpoint in dynamicEndpoints) {
             try {
-                val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org")) {
+                val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org") || baseEndpoint.startsWith(base)) {
                     "$baseEndpoint/address/$address/token/$identifier"
                 } else {
                     "$baseEndpoint/addresses/$address/full-transactions?limit=10"
@@ -749,7 +733,7 @@ class Kcc20KasivoService(
                     connectTimeout = 5000
                     readTimeout = 5000
                     setRequestProperty("Accept", "application/json")
-                    setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io Indexer)")
+                    setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (KCC-20 Indexer)")
                 }
 
                 try {
@@ -758,10 +742,11 @@ class Kcc20KasivoService(
                         val root = JSONObject(responseText)
                         if (root.has("balance") || root.has("status") || root.has("result")) {
                             val rawBalance = root.optString("balance", "0")
-                            val dec = root.optInt("decimals", known?.decimals ?: 8)
-                            val doubleBal = rawBalance.toDoubleOrNull()?.div(10.0.pow(dec)) ?: 0.0
                             val contractId = root.optString("contractId", known?.tokenContractId ?: identifier)
-                            val tick = root.optString("ticker", known?.ticker ?: identifier)
+                            val listedMeta = Kcc20TokenListRepository.findByCovenantId(contractId, context)
+                            val dec = listedMeta?.decimals ?: 0
+                            val doubleBal = rawBalance.toDoubleOrNull()?.div(10.0.pow(dec)) ?: 0.0
+                            val tick = listedMeta?.ticker ?: ""
                             val state = root.optString("state", "active")
                             val holders = root.optLong("holders", known?.holderCount ?: 0L)
 
@@ -804,16 +789,17 @@ class Kcc20KasivoService(
         val identifier = tokenContractIdOrTicker.uppercase().trim()
         val items = mutableListOf<Kcc20TransactionHistoryItem>()
         val isTestnet = address.trim().lowercase().startsWith("kaspatest:")
+        val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
         val dynamicEndpoints = if (isTestnet) {
-            listOf("https://kascov.io/v1/testnet-10/kcc20", "https://api-tn10.kaspa.org")
+            listOf("$base/v1/testnet-10/kcc20", "https://api-tn10.kaspa.org")
         } else {
-            KASCOV_ENDPOINTS
+            listOf("$base/v1/mainnet/kcc20", "https://api.kaspa.org")
         }
 
         if (address.isNotBlank()) {
             for (baseEndpoint in dynamicEndpoints) {
                 try {
-                    val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org")) {
+                    val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org") || baseEndpoint.startsWith(base)) {
                         "$baseEndpoint/history?address=$address&contract=$identifier"
                     } else {
                         "$baseEndpoint/addresses/$address/full-transactions?limit=20"
@@ -825,7 +811,7 @@ class Kcc20KasivoService(
                         connectTimeout = 5000
                         readTimeout = 5000
                         setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (kascov.io Indexer)")
+                        setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (KCC-20 Indexer)")
                     }
 
                     try {
@@ -837,15 +823,16 @@ class Kcc20KasivoService(
                                 for (i in 0 until resultArray.length()) {
                                     val item = resultArray.getJSONObject(i)
                                     val txId = item.optString("txId", item.optString("hash", ""))
-                                    val contractId = item.optString("contractId", identifier)
-                                    val tick = item.optString("ticker", item.optString("tick", identifier))
+                                    val contractId = item.optString("contractId", identifier).trim().lowercase().removePrefix("0x")
+                                    val listedMeta = Kcc20TokenListRepository.findByCovenantId(contractId, context)
+                                    val tick = listedMeta?.ticker ?: ""
                                     val op = item.optString("operation", item.optString("op", "TRANSFER")).uppercase()
                                     val rawAmt = item.optString("amountRaw", item.optString("amt", "0"))
                                     val from = item.optString("fromAddress", item.optString("from", ""))
                                     val to = item.optString("toAddress", item.optString("to", ""))
                                     val ts = item.optLong("timestamp", item.optLong("mtsAdd", System.currentTimeMillis()))
                                     val status = item.optString("status", "ACCEPTED")
-                                    val dec = item.optInt("decimals", 8)
+                                    val dec = listedMeta?.decimals ?: 0
                                     val doubleAmt = rawAmt.toBigDecimalOrNull()?.movePointLeft(dec)?.toDouble() ?: 0.0
 
                                     items.add(
@@ -1301,10 +1288,11 @@ class Kcc20KasivoService(
             }
 
             // Stage 2: Query address-scoped Kascov endpoints FIRST
+            val indexerBase = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
             if (!normalizedAddress.isNullOrBlank()) {
                 val userScopedEndpoints = listOf(
-                    "https://kascov.io/data/$network/address/$normalizedAddress/cells",
-                    "https://kascov.io/v1/$network/kcc20/address/$normalizedAddress/token/$tokenId"
+                    "$indexerBase/data/$network/address/$normalizedAddress/cells",
+                    "$indexerBase/v1/$network/kcc20/address/$normalizedAddress/token/$tokenId"
                 )
                 val userRecords = mutableListOf<JSONObject>()
                 coroutineScope {
@@ -1323,7 +1311,7 @@ class Kcc20KasivoService(
 
             // Stage 3: Fallback to token-wide Kascov cells endpoint (strictly reject ownerless rows)
             if (pieces.isEmpty() || (requiredAmountBaseUnits != null && !piecesCoverRequired(pieces, requiredAmountBaseUnits))) {
-                val tokenPayload = fetchKascovJson("https://kascov.io/data/$network/token/$tokenId/cells")
+                val tokenPayload = fetchKascovJson("$indexerBase/data/$network/token/$tokenId/cells")
                 if (tokenPayload != null) {
                     val tokenRecords = mutableListOf<JSONObject>()
                     parseEndpointPayload(tokenPayload, tokenRecords, discoveredTxIds)

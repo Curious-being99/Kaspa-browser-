@@ -15,12 +15,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CurrencyExchange
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Science
@@ -73,7 +73,7 @@ fun UniversalSmartHubCard(
         SmartOmnibarEngine.SmartCategory.SCIENCE -> Icons.Default.Science
         SmartOmnibarEngine.SmartCategory.TIME -> Icons.Default.AccessTime
         SmartOmnibarEngine.SmartCategory.UNIT -> Icons.Default.SquareFoot
-        SmartOmnibarEngine.SmartCategory.DICTIONARY -> Icons.Default.MenuBook
+        SmartOmnibarEngine.SmartCategory.DICTIONARY -> Icons.AutoMirrored.Filled.MenuBook
         SmartOmnibarEngine.SmartCategory.COLOR -> Icons.Default.Language
     }
 

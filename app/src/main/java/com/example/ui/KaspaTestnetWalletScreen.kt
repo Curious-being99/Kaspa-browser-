@@ -78,6 +78,7 @@ import androidx.compose.material.icons.filled.Token
 import com.example.ui.theme.PhotoThemeSelectorDialog
 import com.example.utils.BiometricAuthHelper
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import com.example.R
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Info
@@ -90,7 +91,6 @@ import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
@@ -111,6 +111,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -310,6 +311,7 @@ fun KaspaTestnetWalletScreen(
     val pinnedTokens by viewModel.pinnedTokens.collectAsState()
     val isLoadingKrc20 by viewModel.isLoadingKrc20.collectAsState()
     val kcc20Tokens by viewModel.kcc20Tokens.collectAsState()
+    val kcc20BalanceUnavailable by viewModel.kcc20BalanceUnavailable.collectAsState()
     val kcc20Transactions by viewModel.kcc20Transactions.collectAsState()
     val isLoadingKcc20 by viewModel.isLoadingKcc20.collectAsState()
     val kcc20TransferState by viewModel.kcc20TransferState.collectAsState()
@@ -799,7 +801,7 @@ fun KaspaTestnetWalletScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 QuickActionButton(
-                    icon = Icons.Default.Send,
+                    icon = Icons.AutoMirrored.Filled.Send,
                     label = "Send",
                     color = RedTamper.copy(alpha = 0.8f * blockedAlpha),
                     onClick = {
@@ -848,211 +850,33 @@ fun KaspaTestnetWalletScreen(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // KCC-20 Covenant Token Assets
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .background(SurfaceCard, RoundedCornerShape(18.dp))
-                    .border(1.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
-            ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(bottom = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            "KCC-20 ASSETS",
-                            color = TextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = 1.1.sp
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (isLoadingKcc20 && kcc20Tokens.isNotEmpty()) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    color = KaspaTea,
-                                    strokeWidth = 1.5.dp
+            // KCC-20 Covenant Token Assets (Kaspa Mainnet & Kaspa Testnet 10)
+            if (!viewModel.isEvmNetwork(selectedNetwork) && !selectedNetwork.contains("11")) {
+                Kcc20WalletAssetsCard(
+                    tokens = kcc20Tokens,
+                    isLoading = isLoadingKcc20,
+                    isUnavailable = kcc20BalanceUnavailable,
+                    isMainnet = isMainnet,
+                    isLegacyWalletFlagged = isLegacyWalletFlagged,
+                    onRefresh = { viewModel.refreshKcc20Tokens() },
+                    onSelectToken = { token -> selectedKcc20TokenForDetails = token },
+                    onSendToken = { token ->
+                        if (isLegacyWalletFlagged) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    activeAccountLegacyWarning ?: "Signing is disabled on legacy insecure wallets."
                                 )
                             }
-                            TextButton(
-                                onClick = { showTrackKcc20Dialog = true },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                modifier = Modifier.heightIn(min = 32.dp).testTag("wallet_track_kcc20_button")
-                            ) {
-                                Icon(Icons.Default.Add, contentDescription = "Track KCC-20 Covenant", tint = KaspaTea, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text("Track ID", color = KaspaTea, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                        }
-                    }
-                    val activeKcc20Tokens = remember(kcc20Tokens) {
-                        kcc20Tokens.filter { (it.balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO) > java.math.BigDecimal.ZERO }
-                    }
-                    if (activeKcc20Tokens.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(36.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            if (isLoadingKcc20) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(12.dp),
-                                        color = KaspaTea,
-                                        strokeWidth = 1.5.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Syncing KCC-20 tokens…", color = TextSecondary, fontSize = 12.sp)
-                                }
-                            } else {
-                                Text("No KCC-20 tokens found in wallet", color = TextSecondary, fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    activeKcc20Tokens.forEachIndexed { index, token ->
-                        key(token.contractId.ifBlank { token.ticker }) {
-                            if (index > 0) {
-                            HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 10.dp))
-                        }
-                        val raw = token.balanceRaw.toBigDecimalOrNull()
-                        val shownBalance = if (raw == null || raw.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else raw.movePointLeft(token.decimals).stripTrailingZeros().toPlainString()
-                        val priceChangeValue = token.priceChange24hPercent?.toBigDecimalOrNull()
-                        val priceChangeLabel = if (priceChangeValue == null) {
-                            "24h change unavailable"
                         } else {
-                            "${if (priceChangeValue.signum() >= 0) "+" else ""}${priceChangeValue.stripTrailingZeros().toPlainString()}% · 24h"
-                        }
-                        val priceChangeColor = when {
-                            priceChangeValue == null -> TextSecondary
-                            priceChangeValue.signum() >= 0 -> EmeraldMesh
-                            else -> RedTamper
-                        }
-                        val resolvedLogoUrl = if (!token.imageUrl.isNullOrBlank()) token.imageUrl else when {
-                            token.contractId.equals(com.example.network.kaspa.KbKcc20Protocol.TOKEN_COVENANT_ID, ignoreCase = true) ->
-                                "https://storage.googleapis.com/kaspa-rocket-prod-uploads/7c70c6f4-faa9-4d84-ba81-62553168f1a9.png"
-                            else -> null
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { selectedKcc20TokenForDetails = token }
-                                .padding(vertical = 4.dp, horizontal = 2.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(KaspaTea.copy(alpha = 0.12f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (!resolvedLogoUrl.isNullOrBlank()) {
-                                    SubcomposeAsyncImage(
-                                        model = resolvedLogoUrl,
-                                        contentDescription = "${token.name} metadata logo",
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .clip(CircleShape)
-                                            .border(1.dp, SurfaceCardBorder, CircleShape),
-                                        contentScale = ContentScale.Crop,
-                                        loading = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(KaspaTea.copy(alpha = 0.12f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = token.ticker.take(2).uppercase().ifEmpty { "KC" },
-                                                    color = KaspaTea,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        },
-                                        error = {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .background(KaspaTea.copy(alpha = 0.12f)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = token.ticker.take(2).uppercase().ifEmpty { "KC" },
-                                                    color = KaspaTea,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    )
-                                } else {
-                                    Text(
-                                        text = token.ticker.take(2).uppercase().ifEmpty { "KC" },
-                                        color = KaspaTea,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(token.name, color = TextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text("$shownBalance ${token.ticker}", color = KaspaTea, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                val kasVal = token.marketPriceKas?.toBigDecimalOrNull()
-                                val kasFormatted = if (kasVal != null) {
-                                    kasVal.setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + " KAS"
-                                } else {
-                                    "— KAS"
-                                }
-                                Text(kasFormatted, color = TextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                val usdFormatted = if (token.marketPriceUsd != null) "~$${token.marketPriceUsd}" else " "
-                                Text(usdFormatted, color = TextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(priceChangeLabel, color = priceChangeColor, fontSize = 9.5.sp, textAlign = TextAlign.End)
-                            }
-                            Spacer(modifier = Modifier.width(6.dp))
-                            IconButton(
-                                onClick = {
-                                    if (isLegacyWalletFlagged) {
-                                        scope.launch {
-                                            snackbarHostState.showSnackbar(
-                                                activeAccountLegacyWarning ?: "Signing is disabled on legacy insecure wallets."
-                                            )
-                                        }
-                                    } else {
-                                        viewModel.clearKcc20TransferState()
-                                        kcc20RecipientInput = ""
-                                        kcc20AmountInput = ""
-                                        selectedSendKcc20Token = token
-                                    }
-                                },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("wallet_kcc20_card_send_${token.contractId.take(8)}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send ${token.ticker.ifBlank { "KCC-20" }}",
-                                    tint = KaspaTea,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            viewModel.clearKcc20TransferState()
+                            kcc20RecipientInput = ""
+                            kcc20AmountInput = ""
+                            selectedSendKcc20Token = token
                         }
                     }
+                )
             }
         }
-    }
 
     if (showTransactionHistoryScreen) {
             Column(
@@ -1505,13 +1329,6 @@ fun KaspaTestnetWalletScreen(
                 )
             },
             onDismiss = { showConfirmKcc20SendDialog = false }
-        )
-    }
-
-    if (showTrackKcc20Dialog) {
-        TrackKcc20ContractDialog(
-            onTrackContract = { id -> viewModel.trackKcc20Contract(id) },
-            onDismiss = { showTrackKcc20Dialog = false }
         )
     }
 
@@ -2177,7 +1994,7 @@ private fun HistoryTabContent(
                                 colors = ButtonDefaults.buttonColors(containerColor = RedTamper.copy(alpha = 0.85f)),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
-                                Icon(imageVector = Icons.Default.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text("Send $currencySymbol", color = Color.White, fontWeight = FontWeight.Bold)
                             }
@@ -3167,7 +2984,7 @@ private fun SendTabContent(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Signing & Broadcasting...", color = SurfaceDark, fontWeight = FontWeight.Bold)
                 } else {
-                    Icon(imageVector = Icons.Default.Send, contentDescription = null, tint = SurfaceDark)
+                    Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark)
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Send $currencySymbol", color = SurfaceDark, fontWeight = FontWeight.Bold)
                 }
@@ -4934,7 +4751,7 @@ private fun ConfirmSendScreenOverlay(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Send,
+                                    imageVector = Icons.AutoMirrored.Filled.Send,
                                     contentDescription = null,
                                     tint = KaspaTea,
                                     modifier = Modifier.size(26.dp)
@@ -5206,7 +5023,7 @@ private fun ConfirmSendScreenOverlay(
                             Text("Broadcasting to DAG...", color = SurfaceDark, fontWeight = FontWeight.Bold)
                         } else {
                             Icon(
-                                imageVector = if (hasPassword || biometricsEnabled) Icons.Default.Fingerprint else Icons.Default.Send,
+                                imageVector = if (hasPassword || biometricsEnabled) Icons.Default.Fingerprint else Icons.AutoMirrored.Filled.Send,
                                 contentDescription = null,
                                 tint = SurfaceDark,
                                 modifier = Modifier.size(20.dp)
@@ -5342,6 +5159,7 @@ private fun LegacyMigrationReviewOverlay(
     val biometricsEnabled by viewModel.biometricsEnabled.collectAsState()
     val legacyKrc20Balances by viewModel.pinnedTokens.collectAsState()
     val legacyKcc20Balances by viewModel.kcc20Tokens.collectAsState()
+    val legacyKcc20Unavailable by viewModel.kcc20BalanceUnavailable.collectAsState()
     LaunchedEffect(prepared.senderAddress, prepared.networkName) {
         viewModel.refreshKrc20Tokens()
         viewModel.refreshKcc20Tokens()
@@ -5614,11 +5432,23 @@ private fun LegacyMigrationReviewOverlay(
                             val positiveKcc20 = legacyKcc20Balances.filter {
                                 (it.balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO).signum() > 0
                             }
-                            if (positiveKcc20.isEmpty()) {
+                            val legacyDuplicates = remember(positiveKcc20) {
+                                com.example.network.kaspa.findDuplicateKcc20Tickers(positiveKcc20)
+                            }
+                            if (legacyKcc20Unavailable) {
+                                Text(stringResource(R.string.kcc20_token_balances_unavailable), fontSize = 11.5.sp, color = AmberCentral)
+                            } else if (positiveKcc20.isEmpty()) {
                                 Text("No positive KCC-20 balances are currently loaded.", fontSize = 11.5.sp, color = TextSecondary)
                             } else {
                                 positiveKcc20.forEach { token ->
-                                    Text("${token.ticker}: ${token.balanceFormatted}", fontSize = 12.sp, color = TextPrimary)
+                                    val isKnown = token.isKnownToken && token.ticker.isNotBlank()
+                                    val isDup = isKnown && token.ticker.trim().uppercase() in legacyDuplicates
+                                    val line = when {
+                                        !isKnown -> "Unknown token ${token.contractId.take(8)}: ${token.balanceRaw} base units"
+                                        isDup -> "${token.ticker} (${token.contractId}): ${token.balanceFormatted}"
+                                        else -> "${token.ticker}: ${token.balanceFormatted}"
+                                    }
+                                    Text(line, fontSize = 12.sp, color = TextPrimary)
                                 }
                             }
                             Text(
@@ -7200,7 +7030,7 @@ fun WalletSetupFlow(
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedNetworkDropdown) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .menuAnchor()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                             )
                             ExposedDropdownMenu(
                                 expanded = expandedNetworkDropdown,
@@ -7338,7 +7168,7 @@ fun WalletSetupFlow(
                                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expandedNetworkDropdown) },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .menuAnchor()
+                                    .menuAnchor(MenuAnchorType.PrimaryNotEditable)
                             )
                             ExposedDropdownMenu(
                                 expanded = expandedNetworkDropdown,
@@ -7662,6 +7492,290 @@ fun WalletSetupFlow(
     }
 }
 
+@Composable
+internal fun Kcc20WalletAssetsCard(
+    tokens: List<com.example.network.kaspa.Kcc20WalletToken>,
+    isLoading: Boolean,
+    isUnavailable: Boolean,
+    isMainnet: Boolean,
+    isLegacyWalletFlagged: Boolean = false,
+    onRefresh: () -> Unit,
+    onSelectToken: (com.example.network.kaspa.Kcc20WalletToken) -> Unit,
+    onSendToken: (com.example.network.kaspa.Kcc20WalletToken) -> Unit
+) {
+    val activeKcc20Tokens = remember(tokens) {
+        tokens.filter { (it.balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO) > java.math.BigDecimal.ZERO }
+    }
+    val duplicateTickers = remember(activeKcc20Tokens) {
+        com.example.network.kaspa.findDuplicateKcc20Tickers(activeKcc20Tokens)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .background(SurfaceCard, RoundedCornerShape(18.dp))
+            .border(1.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("wallet_kcc20_assets_card")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    stringResource(R.string.kcc20_assets_title),
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 1.1.sp
+                )
+                Surface(
+                    color = KaspaTea.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(4.dp),
+                    border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.25f))
+                ) {
+                    Text(
+                        text = if (isMainnet) "MAINNET" else "TESTNET 10",
+                        color = KaspaTea,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (isLoading && activeKcc20Tokens.isNotEmpty()) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        color = KaspaTea,
+                        strokeWidth = 1.5.dp
+                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("wallet_kcc20_refresh_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh KCC-20 token balances",
+                        tint = KaspaTea,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        if (isUnavailable) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ErrorOutline,
+                    contentDescription = stringResource(R.string.kcc20_token_balances_unavailable),
+                    tint = AmberCentral,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = stringResource(R.string.kcc20_token_balances_unavailable),
+                    color = AmberCentral,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.testTag("wallet_kcc20_unavailable_text")
+                )
+            }
+        } else if (activeKcc20Tokens.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(36.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                if (isLoading) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            color = KaspaTea,
+                            strokeWidth = 1.5.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = stringResource(R.string.kcc20_syncing_tokens),
+                            color = TextSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                } else {
+                    Text(
+                        text = stringResource(R.string.kcc20_no_tokens_found),
+                        color = TextSecondary,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        } else {
+            activeKcc20Tokens.forEachIndexed { index, token ->
+                val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
+                val isKnown = token.isKnownToken && token.ticker.isNotBlank()
+                val displayName = if (isKnown) {
+                    token.name.ifBlank { token.ticker }
+                } else {
+                    "Unknown token ${cleanCov.take(8)}"
+                }
+                val isDuplicateTicker = isKnown && token.ticker.trim().uppercase() in duplicateTickers
+                val rawIntStr = token.balanceRaw.toBigIntegerOrNull()?.toString() ?: token.balanceRaw
+                val shownAmountText = if (isKnown) {
+                    val shownBalance = formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
+                    "$shownBalance ${token.ticker}"
+                } else {
+                    "$rawIntStr base units"
+                }
+                val badgeText = if (isKnown) token.ticker.take(2).uppercase() else "?"
+                val resolvedLogoUrl = if (isKnown && !token.imageUrl.isNullOrBlank()) token.imageUrl else null
+
+                key(cleanCov.ifBlank { "$index" }) {
+                    if (index > 0) {
+                        HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectToken(token) }
+                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .testTag("wallet_kcc20_token_row_${cleanCov.take(8)}")
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(KaspaTea.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (!resolvedLogoUrl.isNullOrBlank()) {
+                                SubcomposeAsyncImage(
+                                    model = resolvedLogoUrl,
+                                    contentDescription = "$displayName logo",
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                        .border(1.dp, SurfaceCardBorder, CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                    loading = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(KaspaTea.copy(alpha = 0.12f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = badgeText,
+                                                color = KaspaTea,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    },
+                                    error = {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(KaspaTea.copy(alpha = 0.12f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = badgeText,
+                                                color = KaspaTea,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                )
+                            } else {
+                                Text(
+                                    text = badgeText,
+                                    color = KaspaTea,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                color = TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (isDuplicateTicker) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = cleanCov,
+                                    color = AmberCentral,
+                                    fontSize = 10.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("wallet_kcc20_covenant_id_${cleanCov.take(8)}")
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = shownAmountText,
+                                color = KaspaTea,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (token.outpoints.isNotEmpty()) {
+                                Text(
+                                    text = "${token.outpoints.size} UTXO${if (token.outpoints.size == 1) "" else "s"}",
+                                    color = TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        IconButton(
+                            onClick = { onSendToken(token) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("wallet_kcc20_card_send_${cleanCov.take(8)}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = if (isKnown) "Send ${token.ticker}" else "Send Unknown token ${cleanCov.take(8)}",
+                                tint = if (isLegacyWalletFlagged) KaspaTea.copy(alpha = 0.35f) else KaspaTea,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Kcc20TokenDetailSheet(
@@ -7672,6 +7786,11 @@ fun Kcc20TokenDetailSheet(
 ) {
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
+    val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
+    val isKnown = token.isKnownToken && token.ticker.isNotBlank()
+    val displayTitle = if (isKnown) token.name.ifBlank { token.ticker } else "Unknown token ${cleanCov.take(8)}"
+    val displayBadge = if (isKnown) token.ticker.take(2).uppercase() else "?"
+    val effectiveDecimals = if (isKnown) token.decimals.coerceIn(0, 18) else 0
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -7697,11 +7816,7 @@ fun Kcc20TokenDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val resolvedLogoUrl = if (!token.imageUrl.isNullOrBlank()) token.imageUrl else when {
-                    token.contractId.equals(com.example.network.kaspa.KbKcc20Protocol.TOKEN_COVENANT_ID, ignoreCase = true) ->
-                        "https://storage.googleapis.com/kaspa-rocket-prod-uploads/7c70c6f4-faa9-4d84-ba81-62553168f1a9.png"
-                    else -> null
-                }
+                val resolvedLogoUrl = if (isKnown && !token.imageUrl.isNullOrBlank()) token.imageUrl else null
                 Box(
                     modifier = Modifier
                         .size(48.dp)
@@ -7712,19 +7827,19 @@ fun Kcc20TokenDetailSheet(
                     if (!resolvedLogoUrl.isNullOrBlank()) {
                         SubcomposeAsyncImage(
                             model = resolvedLogoUrl,
-                            contentDescription = "${token.name} logo",
+                            contentDescription = "$displayTitle logo",
                             modifier = Modifier.fillMaxSize().clip(CircleShape).border(1.dp, SurfaceCardBorder, CircleShape),
                             contentScale = ContentScale.Crop,
-                            loading = { Text(token.ticker.take(2).uppercase(), color = KaspaTea, fontWeight = FontWeight.Bold) },
-                            error = { Text(token.ticker.take(2).uppercase(), color = KaspaTea, fontWeight = FontWeight.Bold) }
+                            loading = { Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold) },
+                            error = { Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold) }
                         )
                     } else {
-                        Text(token.ticker.take(2).uppercase(), color = KaspaTea, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     }
                 }
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(token.name, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Text(displayTitle, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Surface(
                             color = KaspaTea.copy(alpha = 0.15f),
@@ -7733,8 +7848,10 @@ fun Kcc20TokenDetailSheet(
                         ) {
                             Text("KCC-20 COVENANT", color = KaspaTea, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(token.ticker, color = TextSecondary, fontSize = 12.sp)
+                        if (isKnown) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(token.ticker, color = TextSecondary, fontSize = 12.sp)
+                        }
                     }
                 }
                 IconButton(onClick = onDismiss) {
@@ -7745,7 +7862,13 @@ fun Kcc20TokenDetailSheet(
             Spacer(modifier = Modifier.height(20.dp))
 
             val raw = token.balanceRaw.toBigDecimalOrNull()
-            val shownBalance = if (raw == null || raw.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else raw.movePointLeft(token.decimals).stripTrailingZeros().toPlainString()
+            val shownBalance = if (raw == null || raw.compareTo(java.math.BigDecimal.ZERO) == 0) {
+                "0"
+            } else if (isKnown) {
+                raw.movePointLeft(effectiveDecimals).stripTrailingZeros().toPlainString()
+            } else {
+                raw.toBigInteger().toString()
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7755,53 +7878,19 @@ fun Kcc20TokenDetailSheet(
             ) {
                 Text("YOUR HOLDINGS", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 Spacer(modifier = Modifier.height(4.dp))
-                Text("$shownBalance ${token.ticker}", color = KaspaTea, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
-                if (token.marketPriceUsd != null && raw != null && raw.compareTo(java.math.BigDecimal.ZERO) > 0) {
-                    val usdUnit = token.marketPriceUsd.toBigDecimalOrNull()
-                    if (usdUnit != null) {
-                        val totalVal = raw.movePointLeft(token.decimals).multiply(usdUnit).setScale(2, java.math.RoundingMode.HALF_UP).toPlainString()
-                        Text("≈ $$totalVal USD", color = TextSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(SurfaceCard, RoundedCornerShape(16.dp))
-                    .border(1.dp, SurfaceCardBorder, RoundedCornerShape(16.dp))
-                    .padding(16.dp)
-            ) {
-                Text("LIVE MARKET DATA (KASCOV ORACLE)", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Spot Price", color = TextMuted, fontSize = 11.sp)
-                        val kasVal = token.marketPriceKas?.toBigDecimalOrNull()
-                        val kasText = if (kasVal != null) kasVal.setScale(4, java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString() + " KAS" else "N/A"
-                        Text(kasText, color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("USD Value", color = TextMuted, fontSize = 11.sp)
-                        Text(if (token.marketPriceUsd != null) "$${token.marketPriceUsd}" else "N/A", color = TextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text("24h Change", color = TextMuted, fontSize = 11.sp)
-                        val pVal = token.priceChange24hPercent?.toBigDecimalOrNull()
-                        val pColor = when {
-                            pVal == null -> TextSecondary
-                            pVal.signum() >= 0 -> EmeraldMesh
-                            else -> RedTamper
-                        }
-                        val pText = if (pVal == null) "0.0%" else "${if (pVal.signum() >= 0) "+" else ""}${pVal.stripTrailingZeros().toPlainString()}%"
-                        Text(pText, color = pColor, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
+                Text(
+                    text = if (isKnown) "$shownBalance ${token.ticker}" else "$shownBalance base units",
+                    color = KaspaTea,
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                if (token.outpoints.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}",
+                        color = TextSecondary,
+                        fontSize = 11.5.sp
+                    )
                 }
             }
 
@@ -7857,10 +7946,10 @@ fun Kcc20TokenDetailSheet(
                     .height(48.dp)
                     .testTag("kcc20_detail_send_button")
             ) {
-                Icon(Icons.Default.Send, contentDescription = null, tint = SurfaceDark, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    "Send ${token.ticker.ifBlank { "KCC-20" }}",
+                    if (isKnown) "Send ${token.ticker}" else "Send Unknown token ${cleanCov.take(8)}",
                     color = SurfaceDark,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp

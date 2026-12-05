@@ -31,17 +31,18 @@ class GeneralKcc20TransferTest {
     private fun testKeyPair(fill: Byte = 0x11): ByteArray = ByteArray(32) { fill }
 
     @Test
-    fun unnamedGeneralKcc20TokenDoesNotDefaultToKb() {
+    fun unnamedGeneralKcc20TokenFallsBackToUnknownTokenAndZeroDecimals() {
         val arbitraryContract = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
         val meta = Kcc20KasivoService.resolveTokenMetadataFromJson(arbitraryContract, JSONObject())
-        assertEquals("KCC-1234", meta.ticker)
-        assertEquals("KCC-1234", meta.name)
+        assertEquals("", meta.ticker)
+        assertEquals("Unknown token 12345678", meta.name)
         assertEquals(0, meta.decimals)
         assertNull(meta.imageUrl)
+        assertEquals(false, meta.isKnownToken)
     }
 
     @Test
-    fun kasivoMetadataUsesAuthoritativeFieldsForArbitraryTokens() {
+    fun kasivoMetadataIgnoresIndexerClaimedFieldsForUnlistedTokens() {
         val arbitraryContract = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
         val tokenJson = JSONObject()
             .put("claimed_ticker", "ALPHA")
@@ -49,22 +50,29 @@ class GeneralKcc20TransferTest {
             .put("claimed_decimals", 6)
             .put("icon_url", "https://example.com/alpha.png")
         val meta = Kcc20KasivoService.resolveTokenMetadataFromJson(arbitraryContract, tokenJson)
-        assertEquals("ALPHA", meta.ticker)
-        assertEquals("Alpha Covenant", meta.name)
-        assertEquals(6, meta.decimals)
-        assertEquals("https://example.com/alpha.png", meta.imageUrl)
-    }
-
-    @Test
-    fun iceKnownTokenFallsBackToZeroDecimalsWhenIndexerOmitsDecimals() {
-        val iceContract = "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526"
-        val meta = Kcc20KasivoService.resolveTokenMetadataFromJson(iceContract, JSONObject())
-        assertEquals("ICE", meta.ticker)
+        assertEquals("", meta.ticker)
+        assertEquals("Unknown token abcdef12", meta.name)
         assertEquals(0, meta.decimals)
+        assertNull(meta.imageUrl)
+        assertEquals(false, meta.isKnownToken)
     }
 
     @Test
-    fun viewModelMergePreservesGeneralTokenDecimalsAndTickerFromKasCov() {
+    fun iceKnownTokenUsesBundledTokenListAndIgnoresSpoofedJson() {
+        val iceContract = "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526"
+        val spoofedJson = JSONObject()
+            .put("ticker", "FAKE_ICE")
+            .put("name", "Spoofed Token")
+            .put("decimals", 12)
+        val meta = Kcc20KasivoService.resolveTokenMetadataFromJson(iceContract, spoofedJson)
+        assertEquals("ICE", meta.ticker)
+        assertEquals("ICE", meta.name)
+        assertEquals(0, meta.decimals)
+        assertTrue(meta.isKnownToken)
+    }
+
+    @Test
+    fun viewModelMergeIgnoresUnlistedEnrichedMetadataAndUsesCuratedListOnly() {
         val arbitraryContract = "9999567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
         val scannedPlaceholder = Kcc20WalletToken(
             contractId = arbitraryContract,
@@ -73,13 +81,15 @@ class GeneralKcc20TransferTest {
             balanceRaw = "15000000",
             decimals = 0,
             holderCount = null,
-            validationStatus = "verified_onchain_note",
+            validationStatus = "indexed_unlisted",
             marketPriceKas = null,
             marketPriceUsd = null,
             marketPriceSource = "Kaspa Covenant",
             priceUpdatedAtMs = null,
             priceChange24hPercent = null,
-            imageUrl = null
+            imageUrl = null,
+            outpoints = listOf("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef:0"),
+            isKnownToken = false
         )
         val enrichedFromKascov = Kcc20WalletToken(
             contractId = arbitraryContract,
@@ -99,10 +109,12 @@ class GeneralKcc20TransferTest {
 
         val merged = DecentralViewModel.mergeKcc20TokenMetadata(scannedPlaceholder, enrichedFromKascov)
         assertEquals("15000000", merged.balanceRaw)
-        assertEquals("ZETA", merged.ticker)
-        assertEquals("Zeta Protocol", merged.name)
-        assertEquals(6, merged.decimals)
-        assertEquals("https://example.com/zeta.png", merged.imageUrl)
+        assertEquals("", merged.ticker)
+        assertEquals("Unknown token 99995678", merged.name)
+        assertEquals(0, merged.decimals)
+        assertEquals(false, merged.isKnownToken)
+        assertNull(merged.imageUrl)
+        assertEquals(1, merged.outpoints.size)
     }
 
     @Test

@@ -38,7 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
@@ -759,7 +759,7 @@ fun BrowserHomeScreen(
                             modifier = Modifier.weight(1f)
                         )
                         HomeBottomNavItem(
-                            icon = Icons.Default.Terminal,
+                            icon = Icons.Default.SmartToy,
                             label = "SI Agent",
                             isSelected = false,
                             onClick = { onSelectTab(AppTab.SI_AGENT) },

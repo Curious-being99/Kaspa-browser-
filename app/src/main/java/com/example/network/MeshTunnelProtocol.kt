@@ -503,6 +503,75 @@ object MeshTunnelProtocol {
     }
 
     /**
+     * Checks whether [host] resolves strictly to same-local-network addresses (e.g. RFC1918 LAN,
+     * loopback, link-local, or IPv6 ULA). Returns false if resolution fails or any address is public/CGNAT.
+     */
+    fun isHostOnSameLocalNetwork(
+        host: String,
+        hostResolver: ((String) -> List<InetAddress>)? = null
+    ): Boolean {
+        val clean = host.trim()
+        if (clean.isBlank()) return false
+        if (clean.equals("localhost", ignoreCase = true) || clean.endsWith(".local", ignoreCase = true)) {
+            return true
+        }
+        val resolved = try {
+            hostResolver?.invoke(clean) ?: InetAddress.getAllByName(clean).toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        return resolved.isNotEmpty() && resolved.all { isSameLocalNetworkAddress(it) }
+    }
+
+    /**
+     * Evaluates whether a gossiped peer host should be accepted or shared with a peer based on whether
+     * that peer is on the same local network. Private-network addresses are skipped unless the peer is
+     * on the same local network.
+     */
+    fun isAllowedGossipPeerHost(
+        candidateHost: String,
+        peerIsOnSameLocalNetwork: Boolean,
+        hostResolver: ((String) -> List<InetAddress>)? = null
+    ): Boolean {
+        val clean = candidateHost.trim()
+        if (clean.isBlank()) return false
+        if (clean.equals("localhost", ignoreCase = true) || clean.endsWith(".local", ignoreCase = true)) {
+            return peerIsOnSameLocalNetwork
+        }
+        val resolved = try {
+            hostResolver?.invoke(clean) ?: InetAddress.getAllByName(clean).toList()
+        } catch (_: Exception) {
+            emptyList()
+        }
+        if (resolved.isEmpty()) return false
+        return if (peerIsOnSameLocalNetwork) {
+            resolved.all { !it.isAnyLocalAddress && !it.isMulticastAddress && (isSameLocalNetworkAddress(it) || isPublicRoutableAddress(it)) }
+        } else {
+            resolved.none { isSameLocalNetworkAddress(it) || !isPublicRoutableAddress(it) }
+        }
+    }
+
+    /**
+     * Filters a peer list exchanged via P2P gossip so private-network addresses are omitted unless
+     * the remote peer is on the same local network.
+     */
+    fun filterGossipPeers(
+        peers: JSONArray,
+        peerIsOnSameLocalNetwork: Boolean,
+        hostResolver: ((String) -> List<InetAddress>)? = null
+    ): JSONArray {
+        val filtered = JSONArray()
+        for (i in 0 until peers.length()) {
+            val item = peers.optJSONObject(i) ?: continue
+            val host = item.optString("host", "").trim()
+            if (isAllowedGossipPeerHost(host, peerIsOnSameLocalNetwork, hostResolver)) {
+                filtered.put(item)
+            }
+        }
+        return filtered
+    }
+
+    /**
      * Verifies integrity (SHA-256) and optional Kaspa Schnorr author signature on received P2P content.
      */
     fun verifyReceivedContentIntegrity(block: MeshContentBlock): Boolean {
@@ -1080,11 +1149,13 @@ object MeshTunnelProtocol {
                     }
 
                     "P2P_PEERS" -> {
+                        val requesterIsLocal = isSameLocalNetworkAddress(remoteAddress)
+                        val filteredPeers = filterGossipPeers(onlinePeersProvider(), requesterIsLocal)
                         session.sendControlJson(
                             JSONObject().apply {
                                 put("status", "OK")
                                 put("peerId", localPeerId)
-                                put("peers", onlinePeersProvider())
+                                put("peers", filteredPeers)
                             }
                         )
                     }
@@ -1211,9 +1282,8 @@ object MeshTunnelProtocol {
                             return
                         }
 
-                        // 1. Known peer and listening port validation
-                        val isKnownPeerTarget = knownPeerTargetValidator?.invoke(targetHost, targetPort)
-                            ?: (relayTargetResolver != null) // allow test resolver if validator omitted in legacy test
+                        // 1. Known peer and listening port validation (never bypass if validator is absent)
+                        val isKnownPeerTarget = knownPeerTargetValidator?.invoke(targetHost, targetPort) ?: false
                         if (!isKnownPeerTarget) {
                             session.sendControlJson(
                                 JSONObject().apply {
@@ -1457,7 +1527,8 @@ object MeshTunnelProtocol {
     fun fetchPeersOverEncryptedSession(
         host: String,
         port: Int,
-        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> }
+        onBytesMoved: (rxBytes: Long, txBytes: Long) -> Unit = { _, _ -> },
+        hostResolver: ((String) -> List<InetAddress>)? = null
     ): List<JSONObject> {
         var socket: Socket? = null
         var session: EncryptedSession? = null
@@ -1465,6 +1536,7 @@ object MeshTunnelProtocol {
             socket = Socket()
             socket.connect(InetSocketAddress(host, port), 4500)
             socket.soTimeout = 5000
+            val peerIsLocal = isSameLocalNetworkAddress(socket.inetAddress)
             session = EncryptedSession.openAsInitiator(socket, onBytesMoved)
             session.sendControlJson(JSONObject().apply { put("cmd", "P2P_PEERS") })
             val resp = session.readControlJson() ?: return emptyList()
@@ -1472,7 +1544,10 @@ object MeshTunnelProtocol {
             val arr = resp.optJSONArray("peers") ?: return emptyList()
             val out = mutableListOf<JSONObject>()
             for (i in 0 until arr.length()) {
-                arr.optJSONObject(i)?.let { out.add(it) }
+                val obj = arr.optJSONObject(i) ?: continue
+                val peerHost = obj.optString("host", "").trim()
+                if (!isAllowedGossipPeerHost(peerHost, peerIsLocal, hostResolver)) continue
+                out.add(obj)
             }
             out
         } catch (_: Exception) {

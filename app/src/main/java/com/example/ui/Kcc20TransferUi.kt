@@ -124,12 +124,18 @@ internal fun Kcc20SendTabContent(
     onSubmitClick: () -> Unit,
     statusMessage: String = ""
 ) {
-    val isMainnet = selectedNetwork.contains("Mainnet", ignoreCase = true) || senderAddress.startsWith("kaspa:", ignoreCase = true)
+    val isMainnet = if (selectedNetwork.isNotBlank()) {
+        selectedNetwork.contains("Mainnet", ignoreCase = true)
+    } else {
+        senderAddress.startsWith("kaspa:", ignoreCase = true)
+    }
     val expectedPrefix = if (isMainnet) "kaspa" else "kaspatest"
     val gasSymbol = if (isMainnet) "KAS" else "tKAS"
-    val ticker = token.ticker.ifBlank { token.contractId.take(6).uppercase().ifBlank { "KCC-20" } }
-    val availableDisplay = remember(token.balanceRaw, token.decimals) {
-        formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
+    val isKnownToken = token.isKnownToken && token.ticker.isNotBlank()
+    val effectiveDecimals = if (isKnownToken) token.decimals.coerceIn(0, 18) else 0
+    val ticker = if (isKnownToken) token.ticker else "Unknown token ${token.contractId.take(8)}"
+    val availableDisplay = remember(token.balanceRaw, effectiveDecimals) {
+        formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
     }
 
     val cleanRecipient = recipientInput.trim().lowercase()
@@ -140,8 +146,8 @@ internal fun Kcc20SendTabContent(
     val isAddressSuccess = isRecipientEntered && isValidRecipientFormat && !isPrefixMismatch
     val isAddressError = isRecipientEntered && (!isValidRecipientFormat || isPrefixMismatch)
 
-    val (parsedAmount, amountErr) = remember(amountInput, token.balanceRaw, token.decimals) {
-        validateKcc20SendAmount(amountInput, token.balanceRaw, token.decimals)
+    val (parsedAmount, amountErr) = remember(amountInput, token.balanceRaw, effectiveDecimals) {
+        validateKcc20SendAmount(amountInput, token.balanceRaw, effectiveDecimals)
     }
     val isAmountError = amountInput.isNotBlank() && amountErr != Kcc20AmountValidationError.NONE
     val lowPlainGasWarning = gasBalanceKas < 0.21
@@ -178,11 +184,11 @@ internal fun Kcc20SendTabContent(
                             Icon(Icons.Default.Token, contentDescription = null, tint = KaspaTea, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Column {
-                                Text(token.name.ifBlank { ticker }, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                                Text("L1 KCC-20 Covenant • ${token.decimals} decimals", color = TextSecondary, fontSize = 11.sp)
+                                Text(if (isKnownToken) token.name.ifBlank { ticker } else ticker, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text("L1 KCC-20 Covenant • $effectiveDecimals decimals", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
-                        Text("$availableDisplay $ticker", color = KaspaTea, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(if (isKnownToken) "$availableDisplay $ticker" else "$availableDisplay base units", color = KaspaTea, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Text(
                         text = "Covenant: ${token.contractId}",
@@ -228,7 +234,7 @@ internal fun Kcc20SendTabContent(
                 value = amountInput,
                 onValueChange = onAmountChange,
                 label = { Text("Amount ($ticker)") },
-                placeholder = { Text(if (token.decimals == 0) "0" else "0.0") },
+                placeholder = { Text(if (effectiveDecimals == 0) "0" else "0.0") },
                 isError = isAmountError,
                 trailingIcon = {
                     Surface(
@@ -254,8 +260,8 @@ internal fun Kcc20SendTabContent(
                             Text("Insufficient balance: available $availableDisplay $ticker", color = RedTamper)
                         Kcc20AmountValidationError.TOO_MANY_DECIMALS ->
                             Text(
-                                if (token.decimals == 0) "$ticker uses whole units (0 decimal places)"
-                                else "$ticker supports at most ${token.decimals} decimal places",
+                                if (effectiveDecimals == 0) "$ticker uses whole units (0 decimal places)"
+                                else "$ticker supports at most $effectiveDecimals decimal places",
                                 color = RedTamper
                             )
                         Kcc20AmountValidationError.INVALID_NUMBER ->
@@ -275,7 +281,7 @@ internal fun Kcc20SendTabContent(
                     errorBorderColor = RedTamper
                 ),
                 keyboardOptions = KeyboardOptions(
-                    keyboardType = if (token.decimals == 0) KeyboardType.Number else KeyboardType.Decimal,
+                    keyboardType = if (effectiveDecimals == 0) KeyboardType.Number else KeyboardType.Decimal,
                     imeAction = ImeAction.Done
                 ),
                 singleLine = true,
@@ -358,7 +364,7 @@ internal fun ConfirmKcc20SendDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val ticker = token.ticker.ifBlank { token.contractId.take(6).uppercase().ifBlank { "KCC-20" } }
+    val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) token.ticker else "Unknown token ${token.contractId.take(8)}"
     AlertDialog(
         onDismissRequest = { if (!isSending) onDismiss() },
         containerColor = SurfaceDark,
@@ -499,7 +505,7 @@ internal fun SendKcc20ModalDialog(
     var amount by remember(token.contractId) {
         mutableStateOf(if (matchesContract) transferState.amountDisplay else "")
     }
-    val ticker = token.ticker.ifBlank { token.contractId.take(6).uppercase().ifBlank { "KCC-20" } }
+    val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) token.ticker else "Unknown token ${token.contractId.take(8)}"
 
     Dialog(
         onDismissRequest = { if (!transferState.isSending) onDismiss() },

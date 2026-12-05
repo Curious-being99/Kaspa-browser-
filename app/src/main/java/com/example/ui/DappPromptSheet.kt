@@ -197,6 +197,9 @@ fun DappPromptBottomSheet(
                                 }
 
                                 if (prompt.kcc20Tokens.isNotEmpty()) {
+                                    val duplicateTickers = remember(prompt.kcc20Tokens) {
+                                        com.example.network.kaspa.findDuplicateKcc20Tickers(prompt.kcc20Tokens)
+                                    }
                                     Spacer(modifier = Modifier.height(8.dp))
                                     androidx.compose.foundation.lazy.LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -204,13 +207,20 @@ fun DappPromptBottomSheet(
                                     ) {
                                         items(prompt.kcc20Tokens.size) { idx ->
                                             val token = prompt.kcc20Tokens[idx]
+                                            val isKnown = token.isKnownToken && token.ticker.isNotBlank()
+                                            val isDuplicate = isKnown && token.ticker.trim().uppercase() in duplicateTickers
+                                            val label = when {
+                                                !isKnown -> "Unknown token ${token.contractId.take(8)}: ${token.balanceRaw}"
+                                                isDuplicate -> "${token.balanceFormatted} ${token.ticker} (${token.contractId.take(12)}…)"
+                                                else -> "${token.balanceFormatted} ${token.ticker}"
+                                            }
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = KaspaTea.copy(alpha = 0.12f),
                                                 border = BorderStroke(0.5.dp, KaspaTea.copy(alpha = 0.35f))
                                             ) {
                                                 Text(
-                                                    text = "${token.balanceFormatted} ${token.ticker}",
+                                                    text = label,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = KaspaTea,

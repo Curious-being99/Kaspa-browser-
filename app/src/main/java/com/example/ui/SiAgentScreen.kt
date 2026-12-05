@@ -80,7 +80,7 @@ import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sensors
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.SwapHoriz
-import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -961,10 +961,10 @@ fun SiAgentScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Terminal,
+                            imageVector = Icons.Default.SmartToy,
                             contentDescription = "Si Agent",
                             tint = KaspaTea,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
 
@@ -1734,10 +1734,10 @@ fun ChatBubble(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Default.Terminal,
+                    imageVector = Icons.Default.SmartToy,
                     contentDescription = null,
                     tint = KaspaTea,
-                    modifier = Modifier.size(12.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))

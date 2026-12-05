@@ -109,22 +109,18 @@ object KaspaDappBridge {
         val walletMatch = cleanCovId?.let { id -> walletTokens.firstOrNull { it.contractId.equals(id, ignoreCase = true) } }
         val knownMatch = cleanCovId?.let { id -> knownTokens[id] }
 
-        val resolvedTick = explicitTick.ifBlank {
-            walletMatch?.ticker?.takeIf { it.isNotBlank() }
-                ?: knownMatch?.ticker?.takeIf { it.isNotBlank() }
-                ?: "KCC-20"
+        val resolvedTick = when {
+            knownMatch != null && knownMatch.ticker.isNotBlank() -> knownMatch.ticker
+            walletMatch != null && walletMatch.isKnownToken && walletMatch.ticker.isNotBlank() -> walletMatch.ticker
+            cleanCovId != null -> "Unknown token ${cleanCovId.take(8)}"
+            else -> explicitTick.ifBlank { "Unknown token" }
         }
 
-        val explicitDecimals: Int? = when {
-            paramsObj.has("decimals") && !paramsObj.isNull("decimals") -> paramsObj.optInt("decimals", 0).coerceIn(0, 18)
-            options != null && options.has("decimals") && !options.isNull("decimals") -> options.optInt("decimals", 0).coerceIn(0, 18)
-            else -> null
-        }
-
-        val resolvedDecimals = explicitDecimals
-            ?: walletMatch?.decimals
-            ?: knownMatch?.decimals
-            ?: 0
+        val resolvedDecimals = when {
+            knownMatch != null -> knownMatch.decimals
+            walletMatch != null && walletMatch.isKnownToken -> walletMatch.decimals
+            else -> 0
+        }.coerceIn(0, 18)
 
         return ResolvedKcc20TransferSpec(
             covenantId = cleanCovId,
@@ -1235,6 +1231,7 @@ object KaspaDappBridge {
                                                 res.fold(
                                                     onSuccess = { txId ->
                                                         viewModel.addTrackedKcc20Contract(cleanCovId)
+                                                        viewModel.triggerPostSwapRefresh()
                                                         respond(
                                                             JSONObject()
                                                                 .put("transactionId", txId)
@@ -1310,7 +1307,7 @@ object KaspaDappBridge {
                                                 txId = txItem.txId,
                                                 rawJson = paramsObj.toString(2)
                                             )
-                                            viewModel.refreshTestnetWallet()
+                                            viewModel.triggerPostSwapRefresh()
                                             respond(
                                                 JSONObject()
                                                     .put("commitTxId", txItem.txId)
@@ -1446,7 +1443,7 @@ object KaspaDappBridge {
                                             mainHandler.post {
                                                 if (sendResult.isSuccess) {
                                                     val txItem = sendResult.getOrThrow()
-                                                    viewModel.refreshTestnetWallet()
+                                                    viewModel.triggerPostSwapRefresh()
                                                     respond(txItem.txId)
                                                 } else {
                                                     respond(errorCode = -32000, errorMessage = sendResult.exceptionOrNull()?.message ?: "Broadcast failed")
@@ -1640,6 +1637,7 @@ object KaspaDappBridge {
                                                     respond(errorCode = -32603, errorMessage = "Policy signing failed")
                                                 } else {
                                                     val reviewHash = CryptoUtils.sha256(prepared.originalJson.toString())
+                                                    viewModel.triggerPostSwapRefresh()
                                                     val result = JSONObject()
                                                         .put("signedTxJson", signedJson)
                                                         .put("profile", if (txJson.contains("heartbeat", true)) "DMS_HEARTBEAT" else "VAULT_CREATE")

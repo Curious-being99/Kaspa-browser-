@@ -899,11 +899,17 @@ class LocalNodeManager(
      * Queries a connected peer for other live peers in its swarm (P2P gossip) and
      * verifies each candidate with a real encrypted handshake.
      */
-    suspend fun syncPeersFromRemote(host: String, port: Int): Int = withContext(Dispatchers.IO) {
+    suspend fun syncPeersFromRemote(
+        host: String,
+        port: Int,
+        hostResolver: ((String) -> List<java.net.InetAddress>)? = null
+    ): Int = withContext(Dispatchers.IO) {
+        val remoteIsSameLocalNetwork = MeshTunnelProtocol.isHostOnSameLocalNetwork(host, hostResolver)
         val gossiped = MeshTunnelProtocol.fetchPeersOverEncryptedSession(
             host = host,
             port = port,
-            onBytesMoved = ::recordP2pBytes
+            onBytesMoved = ::recordP2pBytes,
+            hostResolver = hostResolver
         )
         var added = 0
         for (item in gossiped) {
@@ -912,6 +918,7 @@ class LocalNodeManager(
             val peerId = item.optString("peerId", "")
             val peerName = item.optString("name", "")
             if (peerHost.isBlank() || peerId == localNodeId) continue
+            if (!MeshTunnelProtocol.isAllowedGossipPeerHost(peerHost, remoteIsSameLocalNetwork, hostResolver)) continue
             if (peerHost == _metrics.value.localIp && peerPort == listeningPort) continue
             val res = discoveryManager.establishP2PConnection(
                 host = peerHost,

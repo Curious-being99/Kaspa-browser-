@@ -685,54 +685,37 @@ class DecentralViewModel(
         )
 
         /**
-         * Merges local on-chain scanner output with KasCov indexer token metadata so arbitrary
-         * KCC-20 tokens keep authoritative ticker/name/decimals from the indexer while preserving
-         * the locally verified on-chain `balanceRaw` (avoiding placeholder hex tickers or 0/8 decimal overwrites).
+         * Resolves KCC-20 display metadata strictly from the bundled covenant-ID token list,
+         * ignoring any name, ticker, or decimals claimed by indexers or token contracts, while
+         * preserving base-unit balance and outpoints/coins.
          */
         internal fun mergeKcc20TokenMetadata(
             scanned: Kcc20WalletToken,
-            enriched: Kcc20WalletToken?
+            enriched: Kcc20WalletToken?,
+            tokenListOverride: Map<String, com.example.network.kaspa.Kcc20TokenListEntry>? = null
         ): Kcc20WalletToken {
-            if (enriched == null) return scanned
             val cleanId = scanned.contractId.trim().lowercase().removePrefix("0x")
-            val knownMeta = Kcc20NoteScanner.KNOWN_TOKENS[cleanId]
+                .ifBlank { enriched?.contractId?.trim()?.lowercase()?.removePrefix("0x").orEmpty() }
+            val listEntry = com.example.network.kaspa.Kcc20TokenListRepository.findByCovenantId(
+                covenantId = cleanId,
+                tokenListOverride = tokenListOverride
+            )
+            val isKnown = listEntry != null
+            val resolvedName = listEntry?.name ?: "Unknown token ${cleanId.take(8)}"
+            val resolvedTicker = listEntry?.ticker ?: ""
+            val resolvedDecimals = (listEntry?.decimals ?: 0).coerceIn(0, 18)
 
-            val scannedIsFallback =
-                scanned.ticker.isBlank() ||
-                    scanned.ticker.equals(cleanId.take(6), ignoreCase = true) ||
-                    scanned.ticker.startsWith("KCC-", ignoreCase = true) ||
-                    scanned.name.startsWith("KCC-20 ", ignoreCase = true) ||
-                    scanned.marketPriceSource == "Kaspa Covenant"
-            val enrichedIsFallback =
-                enriched.ticker.isBlank() ||
-                    enriched.ticker.startsWith("KCC-", ignoreCase = true)
-            val scannedFromLaunchpad =
-                scanned.marketPriceSource == "KasSeal" || scanned.marketPriceSource == "KaspaRocket"
-
-            val resolvedTicker = when {
-                knownMeta != null -> knownMeta.ticker
-                !enrichedIsFallback -> enriched.ticker
-                else -> scanned.ticker.ifBlank { enriched.ticker }
-            }
-            val resolvedName = when {
-                knownMeta != null -> knownMeta.name
-                !enrichedIsFallback && enriched.name.isNotBlank() -> enriched.name
-                else -> scanned.name.ifBlank { enriched.name.ifBlank { resolvedTicker } }
-            }
-            val resolvedDecimals = when {
-                knownMeta != null -> knownMeta.decimals
-                !enrichedIsFallback -> enriched.decimals
-                scannedFromLaunchpad || !scannedIsFallback -> scanned.decimals
-                else -> enriched.decimals
-            }.coerceIn(0, 18)
-
-            return enriched.copy(
-                contractId = cleanId.ifBlank { enriched.contractId },
+            return (enriched ?: scanned).copy(
+                contractId = cleanId,
                 balanceRaw = scanned.balanceRaw,
                 ticker = resolvedTicker,
                 name = resolvedName,
                 decimals = resolvedDecimals,
-                imageUrl = enriched.imageUrl ?: scanned.imageUrl
+                imageUrl = listEntry?.imageUrl,
+                marketPriceSource = listEntry?.launchpad ?: (enriched ?: scanned).marketPriceSource,
+                outpoints = scanned.outpoints.ifEmpty { enriched?.outpoints.orEmpty() },
+                coins = scanned.coins.ifEmpty { enriched?.coins.orEmpty() },
+                isKnownToken = isKnown
             )
         }
 
@@ -1101,7 +1084,7 @@ class DecentralViewModel(
     fun trimMemoryUnderPressure(level: Int) {
         val appContext = getApplication<android.app.Application>()
         com.example.engine.BrowserEngineManager.trimMemory(level, appContext)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             val activeId = _activeTabId.value
             viewModelScope.launch {
                 try {
@@ -1518,6 +1501,8 @@ class DecentralViewModel(
     private val kcc20Service by lazy { Kcc20KasivoService(getApplication()) }
     private val _kcc20Tokens = MutableStateFlow<List<Kcc20WalletToken>>(emptyList())
     val kcc20Tokens: StateFlow<List<Kcc20WalletToken>> = _kcc20Tokens.asStateFlow()
+    private val _kcc20BalanceUnavailable = MutableStateFlow(false)
+    val kcc20BalanceUnavailable: StateFlow<Boolean> = _kcc20BalanceUnavailable.asStateFlow()
     private val _kcc20Transactions = MutableStateFlow<List<Kcc20TransactionHistoryItem>>(emptyList())
     val kcc20Transactions: StateFlow<List<Kcc20TransactionHistoryItem>> = _kcc20Transactions.asStateFlow()
     private val _liveKasUsdPrice = MutableStateFlow<Double>(0.0)
@@ -1552,42 +1537,25 @@ class DecentralViewModel(
     fun onSwapTransactionSigned(txJsonString: String) {
         if (txJsonString.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val account = activeAccount.value ?: return@launch
+            val account = activeAccount.value
             val network = _selectedNetwork.value
-            val walletAddress = if (network.contains("Mainnet", ignoreCase = true)) {
-                getMainnetAddressForAccount(account)
-            } else {
-                getTestnetAddressForAccount(account)
-            }
-            if (walletAddress.isBlank()) return@launch
-            val walletPublicKeyHex = account.publicKeyHex
-
-            try {
-                val pendingResult = Kcc20NoteScanner.registerPendingSwapTransaction(
-                    txJsonString = txJsonString,
-                    walletAddress = walletAddress,
-                    walletPublicKeyHex = walletPublicKeyHex,
-                    network = network
-                )
-                if (pendingResult.walletTokens.isNotEmpty()) {
-                    withContext(Dispatchers.Main) {
-                        val currentMap = _kcc20Tokens.value.associateBy { it.contractId.lowercase() }
-                        val merged = pendingResult.walletTokens.map { token ->
-                            val existing = currentMap[token.contractId.lowercase()]
-                            if (existing != null) {
-                                existing.copy(
-                                    balanceRaw = token.balanceRaw,
-                                    validationStatus = "verified_onchain_note"
-                                )
-                            } else {
-                                token
-                            }
-                        }
-                        _kcc20Tokens.value = merged
-                    }
+            if (account != null) {
+                val walletAddress = if (network.contains("Mainnet", ignoreCase = true)) {
+                    getMainnetAddressForAccount(account)
+                } else {
+                    getTestnetAddressForAccount(account)
                 }
-            } catch (_: Exception) {}
-
+                if (walletAddress.isNotBlank()) {
+                    try {
+                        Kcc20NoteScanner.registerPendingSwapTransaction(
+                            txJsonString = txJsonString,
+                            walletAddress = walletAddress,
+                            walletPublicKeyHex = account.publicKeyHex,
+                            network = network
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
             triggerPostSwapRefresh()
         }
     }
@@ -1644,7 +1612,12 @@ class DecentralViewModel(
         amountInput: String
     ) {
         if (_kcc20TransferState.value.isSending) return
-        val ticker = token.ticker.ifBlank { token.contractId.take(6).uppercase().ifBlank { "KCC-20" } }
+        val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) {
+            token.ticker
+        } else {
+            "Unknown token ${token.contractId.take(8)}"
+        }
+        val effectiveDecimals = if (token.isKnownToken) token.decimals.coerceIn(0, 18) else 0
         val cleanRecipient = recipientAddress.trim()
         val parsedAmount = try {
             BigDecimal(amountInput.trim())
@@ -1675,7 +1648,7 @@ class DecentralViewModel(
         viewModelScope.launch {
             val result = executeKcc20Transfer(
                 contractId = token.contractId,
-                decimals = token.decimals,
+                decimals = effectiveDecimals,
                 ticker = ticker,
                 recipientAddress = cleanRecipient,
                 amountDisplay = parsedAmount,
@@ -1688,7 +1661,7 @@ class DecentralViewModel(
             )
             result.fold(
                 onSuccess = { txId ->
-                    val safeDecimals = token.decimals.coerceIn(0, 18)
+                    val safeDecimals = effectiveDecimals
                     val rawStr = runCatching {
                         parsedAmount.movePointRight(safeDecimals).toBigIntegerExact().toString()
                     }.getOrDefault("0")
@@ -1811,6 +1784,7 @@ class DecentralViewModel(
         _selectedNetwork.value = networkName
         appPrefs.edit().putString("selected_kaspa_network", networkName).apply()
         _kcc20Tokens.value = emptyList()
+        _kcc20BalanceUnavailable.value = false
         _kcc20Transactions.value = emptyList()
 
         val isEvm = isEvmNetwork(networkName)
@@ -2831,6 +2805,7 @@ class DecentralViewModel(
                 val testnetAddr = getTestnetAddressForAccount(account)
                 if (testnetAddr.isNotBlank()) {
                     refreshKaspaWallet(testnetAddr)
+                    refreshKcc20Tokens()
                 }
             }
         }
@@ -3116,7 +3091,8 @@ class DecentralViewModel(
         viewModelScope.launch {
             _isFetchingFeeCondition.value = true
             try {
-                val isTestnet = testnetAddress.value.startsWith("kaspatest:") || (activeAccount.value?.kaspaAddress?.startsWith("kaspatest:") == true)
+                val net = _selectedNetwork.value
+                val isTestnet = !net.contains("Mainnet", ignoreCase = true)
                 val cond = kaspaWalletService.fetchNetworkFeeEstimate(isTestnet = isTestnet)
                 _networkFeeCondition.value = cond
             } catch (_: Exception) {}
@@ -3132,106 +3108,55 @@ class DecentralViewModel(
             if (_kcc20TransferState.value.isSending) return@launch
             kcc20RefreshMutex.withLock {
                 if (_kcc20TransferState.value.isSending) return@withLock
-                val account = activeAccount.value ?: return@withLock
+                val account = activeAccount.value ?: run {
+                    _kcc20Tokens.value = emptyList()
+                    _kcc20BalanceUnavailable.value = false
+                    return@withLock
+                }
                 val network = _selectedNetwork.value
-                // Guide §1 / §6.6: KCC-20 is only active on Kaspa Mainnet and Kaspa Testnet 10.
+                // KCC-20 is only active on Kaspa Mainnet and Kaspa Testnet 10.
                 if (isEvmNetwork(network) || network.contains("11")) {
                     _kcc20Tokens.value = emptyList()
                     _kcc20Transactions.value = emptyList()
+                    _kcc20BalanceUnavailable.value = false
                     return@withLock
                 }
                 val isMainnet = network.contains("Mainnet", ignoreCase = true)
                 val kascovNetwork = if (isMainnet) "mainnet" else "testnet-10"
+                val expectedPrefix = if (isMainnet) "kaspa:" else "kaspatest:"
+
+                val walletAddress = if (isMainnet) {
+                    getMainnetAddressForAccount(account)
+                } else {
+                    getTestnetAddressForAccount(account)
+                }
+                if (walletAddress.isBlank() || !walletAddress.startsWith(expectedPrefix, ignoreCase = true)) {
+                    _kcc20Tokens.value = emptyList()
+                    _kcc20BalanceUnavailable.value = true
+                    return@withLock
+                }
 
                 _isLoadingKcc20.value = true
                 try {
-                    // 1. Fetch authentic KAS live oracle price stream from https://kascov.io/data/price.json
-                    val liveKasUsd = kcc20Service.fetchKasUsdPriceFromOracle().getOrNull()
-                    if (liveKasUsd != null && liveKasUsd > 0.0) {
-                        _liveKasUsdPrice.value = liveKasUsd
-                    }
-                    val kasMarketPriceInfo = KaspaPriceService.priceState.value
-                    if (kasMarketPriceInfo.change24hPercent != 0.0) {
-                        _liveKas24hChange.value = kasMarketPriceInfo.change24hPercent
-                    }
-
-                    // 2. Scan authentic L1 KCC-20 covenant notes using Kcc20NoteScanner
-                    val walletAddress = if (isMainnet) {
-                        getMainnetAddressForAccount(account)
-                    } else {
-                        getTestnetAddressForAccount(account)
-                    }
-                    if (walletAddress.isBlank()) {
-                        throw IllegalStateException("Unable to derive the selected network KCC-20 address.")
-                    }
-                    val walletPublicKeyHex = account.publicKeyHex
-                    try {
-                        val currentUsdRate = (_liveKasUsdPrice.value.takeIf { it > 0.0 } ?: liveKasUsd)?.toString()
-                        val scanResult = Kcc20NoteScanner.scanWalletNotes(
-                            walletAddress = walletAddress,
-                            walletPublicKeyHex = walletPublicKeyHex,
-                            network = kascovNetwork,
-                            knownContractIds = _kcc20ContractIds.value
-                        )
-
-                        val mergedTokens = mutableListOf<Kcc20WalletToken>()
-                        val scannedIds = scanResult.walletTokens.map { it.contractId.lowercase() }.toSet()
-
-                        for (token in scanResult.walletTokens) {
-                            val enriched = kcc20Service.fetchWalletToken(
-                                publicKeyHex = walletPublicKeyHex,
-                                contractId = token.contractId,
-                                network = kascovNetwork,
-                                kasUsd = currentUsdRate,
-                                walletAddress = walletAddress
-                            ).getOrNull()
-
-                            mergedTokens.add(mergeKcc20TokenMetadata(token, enriched))
-                        }
-
-                        for (id in _kcc20ContractIds.value) {
-                            if (!scannedIds.contains(id.lowercase())) {
-                                val t = kcc20Service.fetchWalletToken(
-                                    publicKeyHex = walletPublicKeyHex,
-                                    contractId = id,
-                                    network = kascovNetwork,
-                                    kasUsd = currentUsdRate,
-                                    walletAddress = walletAddress
-                                ).getOrNull()
-                                if (t != null) mergedTokens.add(t)
-                            }
-                        }
-
-                        if (mergedTokens.isNotEmpty()) {
-                            _kcc20Tokens.value = mergedTokens
-                            val scannedContractIds = mergedTokens.map { it.contractId.lowercase() }.filter { it.isNotBlank() }
-                            val currentContractIds = _kcc20ContractIds.value.map { it.lowercase() }.toSet()
-                            val newContractIds = scannedContractIds.filter { !currentContractIds.contains(it) }
-                            if (newContractIds.isNotEmpty()) {
-                                val updatedList = (_kcc20ContractIds.value + newContractIds).distinct()
-                                _kcc20ContractIds.value = updatedList
-                                persistTrackedContractIds(updatedList)
-                            }
-                        } else {
+                    // Query KCC-20 indexer strictly by the wallet's own address only; send nothing else.
+                    val holdingsResult = com.example.network.kaspa.Kcc20IndexerClient.fetchWalletTokenHoldings(
+                        walletAddress = walletAddress,
+                        network = kascovNetwork,
+                        context = getApplication()
+                    )
+                    holdingsResult.fold(
+                        onSuccess = { indexedTokens ->
+                            _kcc20BalanceUnavailable.value = false
+                            _kcc20Tokens.value = indexedTokens
+                        },
+                        onFailure = {
+                            _kcc20BalanceUnavailable.value = true
                             _kcc20Tokens.value = emptyList()
                         }
-
-                        // 3. Update KCC-20 transaction history with discovered note actions and KasCov history
-                        val txHistoryList = mutableListOf<Kcc20TransactionHistoryItem>()
-                        txHistoryList.addAll(scanResult.historyItems)
-
-                        for (id in _kcc20ContractIds.value) {
-                            val history = kcc20Service.fetchKcc20History(walletAddress, id).getOrNull()
-                            if (!history.isNullOrEmpty()) {
-                                txHistoryList.addAll(history)
-                            }
-                        }
-                        _kcc20Transactions.value = txHistoryList.distinctBy { it.txId }.sortedByDescending { it.timestamp }
-                    } catch (scanError: Exception) {
-                        throw scanError
-                    }
-                } catch (_: Exception) {
-                    // Preserve the last successful live indexer result on transient failures.
+                    )
+                } catch (_: Throwable) {
+                    _kcc20BalanceUnavailable.value = true
+                    _kcc20Tokens.value = emptyList()
                 } finally {
                     _isLoadingKcc20.value = false
                 }
@@ -4351,6 +4276,7 @@ class DecentralViewModel(
                                 // leave the newly selected wallet state untouched.
                                 if (_selectedNetwork.value == networkAtBroadcast) {
                                     refreshKaspaWallet(senderAddress)
+                                    refreshKcc20Tokens()
                                 }
                             }
                         } catch (_: Exception) {}
@@ -4420,6 +4346,9 @@ class DecentralViewModel(
                     networkStatus = networkStatusName,
                     statusNotice = null
                 )
+                _kcc20Tokens.value = emptyList()
+                _kcc20BalanceUnavailable.value = false
+                refreshKcc20Tokens()
                 _statusMessage.value = "Wallet active: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to create wallet: ${e.message}"
@@ -4474,6 +4403,9 @@ class DecentralViewModel(
                     networkStatus = networkStatusName,
                     statusNotice = null
                 )
+                _kcc20Tokens.value = emptyList()
+                _kcc20BalanceUnavailable.value = false
+                refreshKcc20Tokens()
                 _statusMessage.value = "Wallet imported: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to import wallet: ${e.message}"
@@ -4554,6 +4486,7 @@ class DecentralViewModel(
                 database.accountDao().setActive(did)
                 val acc = database.accountDao().getAccountByDid(did)
                 _kcc20Tokens.value = emptyList()
+                _kcc20BalanceUnavailable.value = false
                 _kcc20Transactions.value = emptyList()
                 com.example.dapp.KaspaDappBridge.notifyProviderStateChanged(
                     context = getApplication(),
@@ -4768,6 +4701,8 @@ class DecentralViewModel(
         _activeTab.value = tab
         if (previousTab == AppTab.KASPA_WALLET && tab != AppTab.KASPA_WALLET) {
             lockWallet()
+        } else if (tab == AppTab.KASPA_WALLET && previousTab != AppTab.KASPA_WALLET) {
+            refreshKcc20Tokens()
         }
         if (_isAutoRotatePhotoTheme.value) {
             cyclePhotoTheme()

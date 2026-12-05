@@ -790,4 +790,149 @@ class MeshBrowserToBrowserResilienceTest {
             db.close()
         }
     }
+
+    @Test
+    fun relayForwardWithoutKnownPeerValidatorIsAlwaysDeniedEvenWithResolver() {
+        val relayId = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 91).toByte() })
+        val targetId = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 92).toByte() })
+        val targetNode = TestMeshNode("12D3KooWTargetNoVal", "TargetNoVal", targetId)
+
+        // relayTargetResolver is provided, but knownPeerTargetValidator is omitted (null).
+        // P2P_RELAY_FORWARD MUST fail closed with DENIED rather than falling back to (relayTargetResolver != null).
+        val relayNode = TestMeshNode(
+            peerId = "12D3KooWRelayNoVal",
+            nodeName = "RelayNoVal",
+            identityKey = relayId,
+            allowRelayForwarding = true,
+            relayTargetResolver = { host ->
+                if (host == "target-c.mesh.local") listOf(InetAddress.getByName("127.0.0.1"))
+                else emptyList()
+            },
+            knownPeerTargetValidator = null
+        )
+
+        try {
+            Socket("127.0.0.1", relayNode.port).use { raw ->
+                val sess = MeshTunnelProtocol.EncryptedSession.openAsInitiator(raw)
+                sess.sendControlJson(
+                    JSONObject().apply {
+                        put("cmd", "P2P_RELAY_FORWARD")
+                        put("targetHost", "target-c.mesh.local")
+                        put("targetPort", targetNode.port)
+                        put("hopsRemaining", 1)
+                    }
+                )
+                val resp = sess.readControlJson()
+                assertNotNull(resp)
+                assertEquals("DENIED", resp?.optString("status"))
+                assertTrue(
+                    resp?.optString("error")?.contains("Target is not a known Kazium mesh peer", ignoreCase = true) == true
+                )
+                sess.close()
+            }
+        } finally {
+            targetNode.close()
+            relayNode.close()
+        }
+    }
+
+    @Test
+    fun gossipSkipsPrivateNetworkAddressesUnlessSharingPeerIsOnSameLocalNetwork() {
+        val samplePeers = JSONArray().apply {
+            put(JSONObject().apply { put("peerId", "lan1"); put("host", "192.168.1.50"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "lan2"); put("host", "10.0.0.5"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "lan3"); put("host", "172.16.0.9"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "loopback"); put("host", "127.0.0.1"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "meta"); put("host", "169.254.169.254"); put("port", 80) })
+            put(JSONObject().apply { put("peerId", "ula"); put("host", "fd12:3456:789a::1"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "mdns"); put("host", "printer.local"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "localhostName"); put("host", "localhost"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "dnsPriv"); put("host", "internal.corp.example"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "wan1"); put("host", "203.0.113.10"); put("port", 8080) })
+            put(JSONObject().apply { put("peerId", "wan2"); put("host", "198.51.100.20"); put("port", 8080) })
+        }
+
+        val testResolver: (String) -> List<InetAddress> = { host ->
+            when (host) {
+                "internal.corp.example" -> listOf(InetAddress.getByName("192.168.10.25"))
+                else -> InetAddress.getAllByName(host).toList()
+            }
+        }
+
+        // 1. Remote WAN sharing peer (not on same local network) -> only public WAN peers kept
+        val wanPeerIsLocal = MeshTunnelProtocol.isHostOnSameLocalNetwork("203.0.113.50", testResolver)
+        assertFalse(wanPeerIsLocal)
+        val filteredForWan = MeshTunnelProtocol.filterGossipPeers(samplePeers, wanPeerIsLocal, testResolver)
+        assertEquals(2, filteredForWan.length())
+        assertEquals("wan1", filteredForWan.getJSONObject(0).getString("peerId"))
+        assertEquals("wan2", filteredForWan.getJSONObject(1).getString("peerId"))
+
+        // 2. Local LAN sharing peer (on same local network) -> private-network peers are kept
+        val lanPeerIsLocal = MeshTunnelProtocol.isHostOnSameLocalNetwork("192.168.1.20", testResolver)
+        assertTrue(lanPeerIsLocal)
+        val filteredForLan = MeshTunnelProtocol.filterGossipPeers(samplePeers, lanPeerIsLocal, testResolver)
+        assertEquals(samplePeers.length(), filteredForLan.length())
+
+        // 3. Live KZM2 P2P_PEERS session from a non-local remoteAddress strips private addresses
+        val serverId = MeshTunnelProtocol.createIdentityKeyPairFromSecret(ByteArray(32) { (it + 93).toByte() })
+        val c2sIn = PipedInputStream(64 * 1024)
+        val c2sOut = PipedOutputStream(c2sIn)
+        val s2cIn = PipedInputStream(64 * 1024)
+        val s2cOut = PipedOutputStream(s2cIn)
+        val responderErr = AtomicReference<Throwable?>()
+        val responder = Thread {
+            try {
+                MeshTunnelProtocol.handleIncomingEncryptedStreamSession(
+                    rawIn = c2sIn,
+                    rawOut = s2cOut,
+                    closeable = null,
+                    alreadyReadMagic = false,
+                    remoteAddress = InetAddress.getByName("203.0.113.50"),
+                    localPeerId = "12D3KooWGossipServer",
+                    localNodeName = "GossipServer",
+                    listeningPort = 8080,
+                    localPubKeyHex = "11223344",
+                    pinnedBlocksProvider = { 0 },
+                    onlinePeersProvider = {
+                        JSONArray().apply {
+                            put(JSONObject().apply { put("peerId", "priv1"); put("host", "192.168.1.50"); put("port", 8080) })
+                            put(JSONObject().apply { put("peerId", "priv2"); put("host", "10.0.0.5"); put("port", 8080) })
+                            put(JSONObject().apply { put("peerId", "pub1"); put("host", "203.0.113.10"); put("port", 8080) })
+                        }
+                    },
+                    allowExitRelay = { false },
+                    exitTunnelSemaphore = Semaphore(1),
+                    activeTunnelsCounter = AtomicInteger(0),
+                    onBytesMoved = { _, _ -> },
+                    onTunnelStateChanged = {},
+                    localIdentityKeyPair = serverId
+                )
+            } catch (t: Throwable) {
+                responderErr.set(t)
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            val session = MeshTunnelProtocol.EncryptedSession.openStreamAsInitiator(s2cIn, c2sOut)
+            session.sendControlJson(JSONObject().apply { put("cmd", "P2P_PEERS") })
+            val resp = session.readControlJson()
+            assertNotNull(resp)
+            assertEquals("OK", resp!!.optString("status"))
+            val peers = resp.getJSONArray("peers")
+            assertEquals(1, peers.length())
+            assertEquals("pub1", peers.getJSONObject(0).getString("peerId"))
+            assertEquals("203.0.113.10", peers.getJSONObject(0).getString("host"))
+            session.close()
+        } finally {
+            try { c2sOut.close() } catch (_: Exception) {}
+            try { s2cOut.close() } catch (_: Exception) {}
+            try { c2sIn.close() } catch (_: Exception) {}
+            try { s2cIn.close() } catch (_: Exception) {}
+            responder.join(2000)
+        }
+        responderErr.get()?.let { throw AssertionError("P2P_PEERS stream session threw error", it) }
+    }
 }

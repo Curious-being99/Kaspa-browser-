@@ -129,134 +129,19 @@ object Kcc20NoteScanner {
         )
     )
 
-    // Built-in verified tokens registry with launchpad details and decimals
-    val KNOWN_TOKENS = mapOf(
-        // Testnet-10
-        "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526" to TokenMetadata(
-            covenantId = "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526",
-            ticker = "ICE",
-            name = "ICE",
-            decimals = 0,
-            imageUrl = "https://kasseal.com/tokens/ice.png",
-            launchpad = "KasSeal"
-        ),
-        "a83d58c3a497efe86176939a0ed9d2df13441cb1897c48f89c5851edfad7f61e" to TokenMetadata(
-            covenantId = "a83d58c3a497efe86176939a0ed9d2df13441cb1897c48f89c5851edfad7f61e",
-            ticker = "FIRE",
-            name = "FIRE",
-            decimals = 0,
-            imageUrl = "https://kasseal.com/tokens/fire.png",
-            launchpad = "KasSeal"
-        ),
-        "edca1f844ae0b252d0c11ab98ff850879afad1f04e19aff2754c9eb232b59734" to TokenMetadata(
-            covenantId = "edca1f844ae0b252d0c11ab98ff850879afad1f04e19aff2754c9eb232b59734",
-            ticker = "ROCKET",
-            name = "Rocket",
-            decimals = 3,
-            imageUrl = "https://storage.googleapis.com/kaspa-rocket-prod-uploads/rocket.png",
-            launchpad = "KaspaRocket"
-        ),
-        "86e3e4d1d1d2f41848d82fb732cb0bf3058cf7ee12bb78ba957ce5cc53941bb6" to TokenMetadata(
-            covenantId = "86e3e4d1d1d2f41848d82fb732cb0bf3058cf7ee12bb78ba957ce5cc53941bb6",
-            ticker = "MKRON",
-            name = "MKRON",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "7ca64292dbdd9672303788da5219f51277a3653c60dfddc1fc7696f842088e8c" to TokenMetadata(
-            covenantId = "7ca64292dbdd9672303788da5219f51277a3653c60dfddc1fc7696f842088e8c",
-            ticker = "MKPEPE",
-            name = "MKPEPE",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "3b2e0bfc199797e8ed9c8fbb85c9971c56420c264c8fc9276d9dfc5d774b4fb2" to TokenMetadata(
-            covenantId = "3b2e0bfc199797e8ed9c8fbb85c9971c56420c264c8fc9276d9dfc5d774b4fb2",
-            ticker = "MKCRV",
-            name = "MKCRV",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "0282cf6d53023ec08e241919c150d742f54b6f61bac2f1b8f81b7e6343845b9f" to TokenMetadata(
-            covenantId = "0282cf6d53023ec08e241919c150d742f54b6f61bac2f1b8f81b7e6343845b9f",
-            ticker = "KAHA20",
-            name = "KAHA20",
-            decimals = 3,
-            launchpad = "KaspaRocket"
-        ),
-        "7a1568354b2c70e5919e400856e72f45e3621b674465739c33f0f7ed53fbd9d6" to TokenMetadata(
-            covenantId = "7a1568354b2c70e5919e400856e72f45e3621b674465739c33f0f7ed53fbd9d6",
-            ticker = "KRKT20",
-            name = "KRKT20",
-            decimals = 3,
-            launchpad = "KaspaRocket"
-        ),
-        "4a4eff44e065b60ccc9ea8175d818c4e17b2f12d15db50cd570c61f57f1dfb7d" to TokenMetadata(
-            covenantId = "4a4eff44e065b60ccc9ea8175d818c4e17b2f12d15db50cd570c61f57f1dfb7d",
-            ticker = "KZEN20",
-            name = "KZEN20",
-            decimals = 3,
-            launchpad = "KaspaRocket"
-        ),
-        // Mainnet
-        "b75a6e90f569965bdeec23c460ebd59e0f0445d8aa8f5d4330fe15c66a47b4d8" to TokenMetadata(
-            covenantId = "b75a6e90f569965bdeec23c460ebd59e0f0445d8aa8f5d4330fe15c66a47b4d8",
-            ticker = "KB",
-            name = "KaspaBrowser",
-            decimals = 3,
-            imageUrl = "https://storage.googleapis.com/kaspa-rocket-prod-uploads/7c70c6f4-faa9-4d84-ba81-62553168f1a9.png",
-            launchpad = "KaspaRocket"
-        ),
-        "d8c4356d20712463bbf2da82a5411c3aea18fec024a2b9c014bba1b4524cc8c2" to TokenMetadata(
-            covenantId = "d8c4356d20712463bbf2da82a5411c3aea18fec024a2b9c014bba1b4524cc8c2",
-            ticker = "THEN",
-            name = "THEN",
-            decimals = 3,
-            launchpad = "KaspaRocket"
-        ),
-        "3cb7bd371ea2014af95f3471d2995ede8ffbde454d3a37e3b566880daf011c5a" to TokenMetadata(
-            covenantId = "3cb7bd371ea2014af95f3471d2995ede8ffbde454d3a37e3b566880daf011c5a",
-            ticker = "GUZA",
-            name = "GUZA",
-            decimals = 3,
-            launchpad = "KaspaRocket"
-        ),
-        "7a98370c0d6b037c28089d7b77cd8229120804cb416ef592ddb99e23820544e4" to TokenMetadata(
-            covenantId = "7a98370c0d6b037c28089d7b77cd8229120804cb416ef592ddb99e23820544e4",
-            ticker = "KRON",
-            name = "KRON",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "a73cdef004099b191759d320de970451be0e10423a7eb15b07d5e51d050b47cd" to TokenMetadata(
-            covenantId = "a73cdef004099b191759d320de970451be0e10423a7eb15b07d5e51d050b47cd",
-            ticker = "PEPE",
-            name = "PEPE",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "b4301f4177a3c33b85855c0415dcbe3ccfc4f36a4cd5afc105f1177cda97a8af" to TokenMetadata(
-            covenantId = "b4301f4177a3c33b85855c0415dcbe3ccfc4f36a4cd5afc105f1177cda97a8af",
-            ticker = "IFWEN",
-            name = "IFWEN",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "3cb4d9625e8ce0c54c928cce7f380cecb9ae7bb957a559be017b78218696f79d" to TokenMetadata(
-            covenantId = "3cb4d9625e8ce0c54c928cce7f380cecb9ae7bb957a559be017b78218696f79d",
-            ticker = "ANSEM",
-            name = "ANSEM",
-            decimals = 8,
-            launchpad = "KRON"
-        ),
-        "c58c826d0aa9cee62f93208718c674883f5c89a8aca4933dc41fb0391539abe2" to TokenMetadata(
-            covenantId = "c58c826d0aa9cee62f93208718c674883f5c89a8aca4933dc41fb0391539abe2",
-            ticker = "KASCOV",
-            name = "KASCOV",
-            decimals = 8,
-            launchpad = "KRON"
-        )
-    )
+    // Verified tokens registry loaded strictly from the bundled kcc20_tokens.json list keyed by covenant ID
+    val KNOWN_TOKENS: Map<String, TokenMetadata> by lazy {
+        Kcc20TokenListRepository.loadTokenList().mapValues { (cid, entry) ->
+            TokenMetadata(
+                covenantId = cid,
+                ticker = entry.ticker,
+                name = entry.name,
+                decimals = entry.decimals,
+                imageUrl = entry.imageUrl,
+                launchpad = entry.launchpad
+            )
+        }
+    }
 
     // Memory cache for dynamic and embedded contract codes (suffix bytes keyed by template lineage)
     private val codeCache = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -374,8 +259,8 @@ object Kcc20NoteScanner {
                 } else {
                     KNOWN_TOKENS[clean] ?: TokenMetadata(
                         covenantId = clean,
-                        ticker = clean.take(6).uppercase(),
-                        name = "KCC-20 ${clean.take(6).uppercase()}",
+                        ticker = "",
+                        name = "Unknown token ${clean.take(8)}",
                         decimals = 0,
                         launchpad = "Kaspa Covenant"
                     )
@@ -387,6 +272,17 @@ object Kcc20NoteScanner {
             val liveNotesForToken = verifiedNotes.filter { it.covenantId.equals(covenantId, ignoreCase = true) && it.isUnspent }
             val totalRawAmount = liveNotesForToken.sumOf { it.rawTokenAmount }
             val meta = getMeta(covenantId)
+            val isKnown = KNOWN_TOKENS.containsKey(covenantId.lowercase())
+            val coins = liveNotesForToken.map { note ->
+                val op = "${note.txId.lowercase()}:${note.outputIndex}"
+                Kcc20TokenCoin(
+                    outpoint = op,
+                    txId = note.txId.lowercase(),
+                    index = note.outputIndex,
+                    amountBaseUnits = note.rawTokenAmount.toString(),
+                    sompiAmount = note.sompiAmount
+                )
+            }
 
             walletTokens.add(
                 Kcc20WalletToken(
@@ -394,7 +290,7 @@ object Kcc20NoteScanner {
                     ticker = meta.ticker,
                     name = meta.name,
                     balanceRaw = totalRawAmount.toString(),
-                    decimals = meta.decimals,
+                    decimals = if (isKnown) meta.decimals else 0,
                     holderCount = null,
                     validationStatus = if (totalRawAmount > 0) "verified_onchain_note" else "verified",
                     marketPriceKas = null,
@@ -404,7 +300,10 @@ object Kcc20NoteScanner {
                     priceChange24hPercent = null,
                     imageUrl = meta.imageUrl,
                     bondingCurveProgressKas = null,
-                    isGraduated = true
+                    isGraduated = true,
+                    outpoints = coins.map { it.outpoint }.distinct(),
+                    coins = coins,
+                    isKnownToken = isKnown
                 )
             )
         }
@@ -1279,120 +1178,29 @@ object Kcc20NoteScanner {
         return emptyList()
     }
 
-    fun resolveMetadata(covenantId: String, isTestnet: Boolean): TokenMetadata {
-        val cleanId = covenantId.trim().lowercase()
+    fun resolveMetadata(covenantId: String, @Suppress("UNUSED_PARAMETER") isTestnet: Boolean): TokenMetadata {
+        val cleanId = covenantId.trim().lowercase().removePrefix("0x")
         val known = KNOWN_TOKENS[cleanId]
         if (known != null) return known
-        val cacheKey = "$cleanId:${if (isTestnet) "tn" else "mn"}"
-        metadataCache[cacheKey]?.let { return it }
-
-        // 1. Query KasCov oracle / indexer for real on-chain token metadata
-        try {
-            val net = if (isTestnet) "testnet-10" else "mainnet"
-            val conn = (URL("https://kascov.io/data/$net/token/$cleanId").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2500
-                readTimeout = 2500
-                setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0")
-            }
-            try {
-                if (conn.responseCode == 200) {
-                    val root = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    val t = root.optJSONObject("token")
-                    if (t != null) {
-                        val ticker = t.optString("claimed_ticker", t.optString("ticker", t.optString("symbol", "")))
-                        val name = t.optString("claimed_name", t.optString("name", ticker))
-                        val decimals = if (t.has("claimed_decimals") && !t.isNull("claimed_decimals")) {
-                            t.optInt("claimed_decimals")
-                        } else if (t.has("display_decimals") && !t.isNull("display_decimals")) {
-                            t.optInt("display_decimals")
-                        } else if (t.has("decimals") && !t.isNull("decimals")) {
-                            t.optInt("decimals")
-                        } else {
-                            if (ticker.equals("KB", true)) 3 else 0
-                        }
-                        val icon = t.optString("icon_url", t.optString("image_url", t.optString("imageUrl", t.optString("icon", "")))).ifBlank { null }
-                        if (ticker.isNotBlank()) {
-                            return TokenMetadata(
-                                covenantId = cleanId,
-                                ticker = ticker.uppercase(),
-                                name = name.ifBlank { ticker.uppercase() },
-                                decimals = decimals,
-                                imageUrl = icon,
-                                launchpad = t.optString("launchpad", "KasCov")
-                            ).also { metadataCache[cacheKey] = it }
-                        }
-                    }
-                }
-            } finally {
-                conn.disconnect()
-            }
-        } catch (_: Exception) {}
-
-        // 2. Query KasSeal launchpad API
-        try {
-            val kassealBase = if (isTestnet) "https://testnet.kasseal.com" else "https://app.kasseal.com"
-            val conn = (URL("$kassealBase/v1/tokens/$cleanId").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2500
-                readTimeout = 2500
-            }
-            try {
-                if (conn.responseCode == 200) {
-                    val obj = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    val meta = obj.optJSONObject("meta") ?: obj
-                    val ticker = meta.optString("ticker", meta.optString("symbol", ""))
-                    if (ticker.isNotBlank()) {
-                        return TokenMetadata(
-                            covenantId = cleanId,
-                            ticker = ticker.uppercase(),
-                            name = meta.optString("name", ticker.uppercase()),
-                            decimals = meta.optInt("decimals", 0),
-                            imageUrl = meta.optString("imageUrl", "").ifBlank { meta.optString("icon", "") }.takeIf { it.isNotBlank() },
-                            launchpad = "KasSeal"
-                        ).also { metadataCache[cacheKey] = it }
-                    }
-                }
-            } finally {
-                conn.disconnect()
-            }
-        } catch (_: Exception) {}
-
-        // 3. Query KaspaRocket launchpad API
-        try {
-            val rocketBase = "https://kasparocket.fun"
-            val conn = (URL("$rocketBase/api/tokens/$cleanId").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 2500
-                readTimeout = 2500
-            }
-            try {
-                if (conn.responseCode == 200) {
-                    val meta = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-                    val ticker = meta.optString("ticker", meta.optString("symbol", ""))
-                    if (ticker.isNotBlank()) {
-                        return TokenMetadata(
-                            covenantId = cleanId,
-                            ticker = ticker.uppercase(),
-                            name = meta.optString("name", ticker.uppercase()),
-                            decimals = meta.optInt("decimals", 3),
-                            imageUrl = meta.optString("image", "").ifBlank { meta.optString("imageUrl", "") }.takeIf { it.isNotBlank() },
-                            launchpad = "KaspaRocket"
-                        ).also { metadataCache[cacheKey] = it }
-                    }
-                }
-            } finally {
-                conn.disconnect()
-            }
-        } catch (_: Exception) {}
-
+        val fromList = Kcc20TokenListRepository.findByCovenantId(cleanId)
+        if (fromList != null) {
+            return TokenMetadata(
+                covenantId = cleanId,
+                ticker = fromList.ticker,
+                name = fromList.name,
+                decimals = fromList.decimals,
+                imageUrl = fromList.imageUrl,
+                launchpad = fromList.launchpad
+            )
+        }
         return TokenMetadata(
             covenantId = cleanId,
-            ticker = cleanId.take(6).uppercase(),
-            name = "KCC-20 ${cleanId.take(6).uppercase()}",
+            ticker = "",
+            name = "Unknown token ${cleanId.take(8)}",
             decimals = 0,
+            imageUrl = null,
             launchpad = "Kaspa Covenant"
-        ).also { metadataCache[cacheKey] = it }
+        )
     }
 
     /**
@@ -1679,9 +1487,10 @@ object Kcc20NoteScanner {
         // 3. Query KasCov live token cells for this wallet
         try {
             val net = if (isTestnet) "testnet-10" else "mainnet"
+            val indexerBase = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
             val cellEndpoints = listOf(
-                "https://kascov.io/data/$net/address/$cleanAddr/cells",
-                "https://kascov.io/data/$net/token/cells"
+                "$indexerBase/data/$net/address/$cleanAddr/cells",
+                "$indexerBase/data/$net/token/cells"
             )
             for (ep in cellEndpoints) {
                 try {

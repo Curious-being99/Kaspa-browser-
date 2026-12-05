@@ -39,7 +39,7 @@ enum class PhotoTheme(
     val id: String,
     val displayName: String,
     val description: String,
-    @DrawableRes val drawableRes: Int?,
+    @param:DrawableRes val drawableRes: Int?,
     val primaryAccent: Color
 ) {
     EMERALD_KASPA(

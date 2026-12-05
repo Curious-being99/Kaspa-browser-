@@ -1,0 +1,128 @@
+{
+  "version": 1,
+  "tokens": {
+    "b20f807bed621ca3ea3aaf1f605c6d16d3e3efc766aedefd089db019ceb30526": {
+      "ticker": "ICE",
+      "name": "ICE",
+      "decimals": 0,
+      "network": "testnet-10",
+      "launchpad": "KasSeal",
+      "imageUrl": "https://kasseal.com/tokens/ice.png"
+    },
+    "a83d58c3a497efe86176939a0ed9d2df13441cb1897c48f89c5851edfad7f61e": {
+      "ticker": "FIRE",
+      "name": "FIRE",
+      "decimals": 0,
+      "network": "testnet-10",
+      "launchpad": "KasSeal",
+      "imageUrl": "https://kasseal.com/tokens/fire.png"
+    },
+    "edca1f844ae0b252d0c11ab98ff850879afad1f04e19aff2754c9eb232b59734": {
+      "ticker": "ROCKET",
+      "name": "Rocket",
+      "decimals": 3,
+      "network": "testnet-10",
+      "launchpad": "KaspaRocket",
+      "imageUrl": "https://storage.googleapis.com/kaspa-rocket-prod-uploads/rocket.png"
+    },
+    "86e3e4d1d1d2f41848d82fb732cb0bf3058cf7ee12bb78ba957ce5cc53941bb6": {
+      "ticker": "MKRON",
+      "name": "MKRON",
+      "decimals": 8,
+      "network": "testnet-10",
+      "launchpad": "KRON"
+    },
+    "7ca64292dbdd9672303788da5219f51277a3653c60dfddc1fc7696f842088e8c": {
+      "ticker": "MKPEPE",
+      "name": "MKPEPE",
+      "decimals": 8,
+      "network": "testnet-10",
+      "launchpad": "KRON"
+    },
+    "3b2e0bfc199797e8ed9c8fbb85c9971c56420c264c8fc9276d9dfc5d774b4fb2": {
+      "ticker": "MKCRV",
+      "name": "MKCRV",
+      "decimals": 8,
+      "network": "testnet-10",
+      "launchpad": "KRON"
+    },
+    "0282cf6d53023ec08e241919c150d742f54b6f61bac2f1b8f81b7e6343845b9f": {
+      "ticker": "KAHA20",
+      "name": "KAHA20",
+      "decimals": 3,
+      "network": "testnet-10",
+      "launchpad": "KaspaRocket"
+    },
+    "7a1568354b2c70e5919e400856e72f45e3621b674465739c33f0f7ed53fbd9d6": {
+      "ticker": "KRKT20",
+      "name": "KRKT20",
+      "decimals": 3,
+      "network": "testnet-10",
+      "launchpad": "KaspaRocket"
+    },
+    "4a4eff44e065b60ccc9ea8175d818c4e17b2f12d15db50cd570c61f57f1dfb7d": {
+      "ticker": "KZEN20",
+      "name": "KZEN20",
+      "decimals": 3,
+      "network": "testnet-10",
+      "launchpad": "KaspaRocket"
+    },
+    "b75a6e90f569965bdeec23c460ebd59e0f0445d8aa8f5d4330fe15c66a47b4d8": {
+      "ticker": "KB",
+      "name": "KaspaBrowser",
+      "decimals": 3,
+      "network": "mainnet",
+      "launchpad": "KaspaRocket",
+      "imageUrl": "https://storage.googleapis.com/kaspa-rocket-prod-uploads/7c70c6f4-faa9-4d84-ba81-62553168f1a9.png"
+    },
+    "d8c4356d20712463bbf2da82a5411c3aea18fec024a2b9c014bba1b4524cc8c2": {
+      "ticker": "THEN",
+      "name": "THEN",
+      "decimals": 3,
+      "network": "mainnet",
+      "launchpad": "KaspaRocket"
+    },
+    "3cb7bd371ea2014af95f3471d2995ede8ffbde454d3a37e3b566880daf011c5a": {
+      "ticker": "GUZA",
+      "name": "GUZA",
+      "decimals": 3,
+      "network": "mainnet",
+      "launchpad": "KaspaRocket"
+    },
+    "7a98370c0d6b037c28089d7b77cd8229120804cb416ef592ddb99e23820544e4": {
+      "ticker": "KRON",
+      "name": "KRON",
+      "decimals": 8,
+      "network": "mainnet",
+      "launchpad": "KRON"
+    },
+    "a73cdef004099b191759d320de970451be0e10423a7eb15b07d5e51d050b47cd": {
+      "ticker": "PEPE",
+      "name": "PEPE",
+      "decimals": 8,
+      "network": "mainnet",
+      "launchpad": "KRON"
+    },
+    "b4301f4177a3c33b85855c0415dcbe3ccfc4f36a4cd5afc105f1177cda97a8af": {
+      "ticker": "IFWEN",
+      "name": "IFWEN",
+      "decimals": 8,
+      "network": "mainnet",
+      "launchpad": "KRON"
+    },
+    "3cb4d9625e8ce0c54c928cce7f380cecb9ae7bb957a559be017b78218696f79d": {
+      "ticker": "ANSEM",
+      "name": "ANSEM",
+      "decimals": 8,
+      "network": "mainnet",
+      "launchpad": "KRON"
+    },
+    "c58c826d0aa9cee62f93208718c674883f5c89a8aca4933dc41fb0391539abe2": {
+      "ticker": "KASCOV",
+      "name": "KASCOV",
+      "decimals": 8,
+      "network": "mainnet",
+      "launchpad": "KRON"
+    }
+  }
+}

@@ -132,6 +132,7 @@ object KaspaWebViewConfigurator {
             Log.d(TAG, "Attribution privacy setup notice: ${t.message}")
         }
         try {
+            @Suppress("DEPRECATION")
             if (WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST)) {
                 @Suppress("DEPRECATION")
                 WebSettingsCompat.setRequestedWithHeaderOriginAllowList(settings, emptySet())

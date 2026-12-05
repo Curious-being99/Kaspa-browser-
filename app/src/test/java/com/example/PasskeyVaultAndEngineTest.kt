@@ -512,7 +512,7 @@ class PasskeyVaultAndEngineTest {
         BrowserEngineManager.prepareStandbyWebView(context, isIncognito = false)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         val evictionsBefore = BrowserEngineManager.engineStatus.value.memoryEvictionsCount
-        BrowserEngineManager.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, context)
+        BrowserEngineManager.trimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, context)
         assertTrue(
             "Memory pressure trim should increment eviction count and clear standby renderer",
             BrowserEngineManager.engineStatus.value.memoryEvictionsCount > evictionsBefore

@@ -27,6 +27,7 @@ import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import androidx.webkit.PrefetchException
+import androidx.webkit.PrefetchResult
 import androidx.webkit.PrerenderException
 import androidx.webkit.PrerenderOperationCallback
 import androidx.webkit.Profile
@@ -666,18 +667,20 @@ object BrowserEngineManager {
                         }
                     }
 
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.PROFILE_URL_PREFETCH)) {
+                    if (WebViewFeature.isFeatureSupported(WebViewFeature.PROFILE_URL_PREFETCH) ||
+                        WebViewFeature.isFeatureSupported(WebViewFeature.PREFETCH_CACHE_V1)
+                    ) {
                         val prefetchSignal = CancellationSignal()
                         synchronized(speculativeLock) {
                             activePrefetchSignal = prefetchSignal
                         }
                         totalPrefetchAttempts.incrementAndGet()
-                        profile.prefetchUrlAsync(
+                        profile.prefetchCache.prefetchUrlAsync(
                             trimmed,
                             prefetchSignal,
                             startupExecutor,
-                            object : WebViewOutcomeReceiver<Void?, PrefetchException> {
-                                override fun onResult(result: Void?) {
+                            object : WebViewOutcomeReceiver<PrefetchResult, PrefetchException> {
+                                override fun onResult(result: PrefetchResult) {
                                     synchronized(speculativeLock) {
                                         if (activePrefetchSignal === prefetchSignal) {
                                             activePrefetchSignal = null
@@ -818,14 +821,12 @@ object BrowserEngineManager {
         val evictedStandby = evictStandbyWebView()
         KazviewNativeCore.resetWarmupCache()
 
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-        ) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
             runCatching { WebViewAssetLruCache.clearCache() }
             runCatching { OriginAssetManifestStore.clear() }
         }
 
-        if (cancelled || evictedStandby || level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+        if (cancelled || evictedStandby || level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             val evictions = totalMemoryEvictions.incrementAndGet()
             _engineStatus.value = _engineStatus.value.copy(
                 memoryEvictionsCount = evictions,
