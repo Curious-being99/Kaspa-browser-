@@ -173,7 +173,7 @@ object Kcc20IndexerClient {
             "Invalid KCC-20 indexer base URL: $baseUrl"
         }
         val encodedAddr = URLEncoder.encode(cleanAddress, Charsets.UTF_8.name())
-        return "$cleanBase/data/$kascovNet/address/$encodedAddr/cells"
+        return "$cleanBase/data/$kascovNet/addr/$encodedAddr.json"
     }
 
     suspend fun fetchWalletTokenHoldings(
@@ -190,6 +190,7 @@ object Kcc20IndexerClient {
                 connectTimeout = 8000
                 readTimeout = 12000
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "Kazium/1.0 (Android)")
             }
             val body = try {
                 val code = conn.responseCode
@@ -237,7 +238,8 @@ object Kcc20IndexerClient {
             val coins: LinkedHashMap<String, Kcc20TokenCoin> = linkedMapOf(),
             var coinAmountSum: BigInteger = BigInteger.ZERO,
             var explicitTotalBaseUnits: BigInteger? = null,
-            val extraOutpoints: LinkedHashSet<String> = linkedSetOf()
+            val extraOutpoints: LinkedHashSet<String> = linkedSetOf(),
+            var cellCount: Int = 0
         )
 
         val buckets = LinkedHashMap<String, Bucket>()
@@ -284,7 +286,7 @@ object Kcc20IndexerClient {
                 "raw_amount", "rawAmount",
                 "balance_raw", "balanceRaw",
                 "token_amount", "tokenAmount",
-                "amount", "balance_str", "balanceStr", "balance"
+                "balance_str", "balanceStr", "balance", "amount"
             )
             for (k in keys) {
                 if (!obj.has(k) || obj.isNull(k)) continue
@@ -311,14 +313,16 @@ object Kcc20IndexerClient {
         }
 
         fun extractCovenantId(obj: JSONObject, fallbackId: String? = null): String? {
-            val direct = sequenceOf("covenant_id", "covenantId", "contract_id", "contractId", "token_id", "tokenId")
+            val direct = sequenceOf("token_id", "tokenId", "covenant_id", "covenantId", "contract_id", "contractId", "class")
                 .mapNotNull { key ->
-                    obj.optString(key, "").trim().lowercase().removePrefix("0x").takeIf { it.matches(HEX_64) }
+                    obj.optString(key, "").trim().lowercase().removePrefix("0x").takeIf {
+                        it.matches(HEX_64) && it != "0000000000000000000000000000000000000000000000000000000000000000"
+                    }
                 }
                 .firstOrNull()
             if (direct != null) return direct
             val nestedCov = obj.optJSONObject("covenant")?.let { cov ->
-                sequenceOf("covenant_id", "covenantId")
+                sequenceOf("token_id", "tokenId", "covenant_id", "covenantId")
                     .mapNotNull { cov.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
                     .firstOrNull()
             }
@@ -356,9 +360,19 @@ object Kcc20IndexerClient {
             val bucket = buckets.getOrPut(covId) { Bucket() }
             val explicitTotal = extractBaseUnits(holding)
             if (explicitTotal != null) {
-                bucket.explicitTotalBaseUnits = explicitTotal
+                bucket.explicitTotalBaseUnits = (bucket.explicitTotalBaseUnits ?: BigInteger.ZERO) + explicitTotal
             }
-            val nestedCoinArrays = listOf("coins", "cells", "utxos")
+            if (holding.has("cells") && !holding.isNull("cells")) {
+                val cellsVal = holding.opt("cells")
+                if (cellsVal is Number) {
+                    bucket.cellCount += cellsVal.toInt()
+                } else if (cellsVal is JSONArray) {
+                    for (i in 0 until cellsVal.length()) {
+                        cellsVal.optJSONObject(i)?.let { ingestCellObject(it, covId) }
+                    }
+                }
+            }
+            val nestedCoinArrays = listOf("coins", "utxos")
             for (arrKey in nestedCoinArrays) {
                 val arr = holding.optJSONArray(arrKey) ?: continue
                 for (i in 0 until arr.length()) {
@@ -402,7 +416,7 @@ object Kcc20IndexerClient {
             val arr = JSONArray(trimmed)
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                if (obj.has("coins") || obj.has("outpoints") || obj.has("utxos")) {
+                if (obj.has("coins") || obj.has("outpoints") || obj.has("utxos") || obj.has("token_id") || obj.has("balance_str")) {
                     ingestHoldingObject(obj)
                 } else {
                     ingestCellObject(obj)
@@ -420,12 +434,16 @@ object Kcc20IndexerClient {
                 ?: root.optJSONArray("utxos")
                 ?: root.optJSONArray("coins")
                 ?: root.optJSONArray("data")
-            val holdingsArray = root.optJSONArray("tokens")
+            val holdingsArray = root.optJSONArray("token_holdings")
+                ?: root.optJSONArray("tokens")
                 ?: root.optJSONArray("holdings")
                 ?: root.optJSONArray("balances")
 
             if (cellArray == null && holdingsArray == null) {
-                throw IOException("Unexpected KCC-20 indexer JSON schema")
+                val isAddressPayload = root.has("address") || root.has("network") || root.has("owner") || root.has("pubkey")
+                if (!isAddressPayload) {
+                    throw IOException("Unexpected KCC-20 indexer JSON schema")
+                }
             }
 
             if (cellArray != null) {
@@ -466,7 +484,7 @@ object Kcc20IndexerClient {
                 name = displayName,
                 balanceRaw = totalBaseUnits.toString(),
                 decimals = displayDecimals,
-                holderCount = null,
+                holderCount = if (bucket.cellCount > 0) bucket.cellCount.toLong() else null,
                 validationStatus = if (isKnown) "indexed_listed" else "indexed_unlisted",
                 marketPriceKas = null,
                 marketPriceUsd = null,

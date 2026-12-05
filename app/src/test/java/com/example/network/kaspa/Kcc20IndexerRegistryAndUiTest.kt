@@ -47,14 +47,14 @@ class Kcc20IndexerRegistryAndUiTest {
     fun indexerUrlQueriesByWalletAddressOnlyForMainnetAndTestnet() {
         val mainnetUrl = Kcc20IndexerClient.buildAddressHoldingsUrl(mainnetAddr, "mainnet")
         assertTrue(mainnetUrl.startsWith(Kcc20IndexerConfig.INDEXER_BASE_URL))
-        assertTrue(mainnetUrl.contains("/data/mainnet/address/"))
-        assertTrue(mainnetUrl.endsWith("/cells"))
+        assertTrue(mainnetUrl.contains("/data/mainnet/addr/"))
+        assertTrue(mainnetUrl.endsWith(".json"))
         assertFalse(mainnetUrl.contains("?"))
 
         val testnetUrl = Kcc20IndexerClient.buildAddressHoldingsUrl(testnetAddr, "testnet-10")
         assertTrue(testnetUrl.startsWith(Kcc20IndexerConfig.INDEXER_BASE_URL))
-        assertTrue(testnetUrl.contains("/data/testnet-10/address/"))
-        assertTrue(testnetUrl.endsWith("/cells"))
+        assertTrue(testnetUrl.contains("/data/testnet-10/addr/"))
+        assertTrue(testnetUrl.endsWith(".json"))
         assertFalse(testnetUrl.contains("?"))
     }
 
@@ -126,8 +126,8 @@ class Kcc20IndexerRegistryAndUiTest {
             )
             serverThread.join(3000L)
 
-            assertTrue(capturedRequestLine.startsWith("GET /data/mainnet/address/"))
-            assertTrue(capturedRequestLine.contains("/cells HTTP/1.1"))
+            assertTrue(capturedRequestLine.startsWith("GET /data/mainnet/addr/"))
+            assertTrue(capturedRequestLine.contains(".json HTTP/1.1"))
             assertFalse(capturedRequestLine.contains("?"))
 
             assertTrue(res.isSuccess)
@@ -152,6 +152,89 @@ class Kcc20IndexerRegistryAndUiTest {
             assertEquals("987654321", unknownToken.balanceRaw)
             assertEquals("987654321", unknownToken.balanceFormatted)
             assertEquals(listOf("$tx3:0"), unknownToken.outpoints)
+        }
+    }
+
+    @Test
+    fun canonicalKascovTokenHoldingsFormatParsedWithCuratedMetadataAndUnlistedFallbacks() {
+        val curatedList = mapOf(
+            kbCov to Kcc20TokenListEntry(
+                covenantId = kbCov,
+                name = "KaspaBrowser",
+                ticker = "KB",
+                decimals = 3,
+                network = "mainnet",
+                launchpad = "KaspaRocket"
+            )
+        )
+        val kascovAddrPayload = """
+            {
+              "address": "$mainnetAddr",
+              "network": "mainnet",
+              "token_holdings": [
+                {
+                  "token_id": "$kbCov",
+                  "balance": 4582256,
+                  "balance_str": "4582256",
+                  "cells": 2,
+                  "claimed_name": "Spoofed Name",
+                  "claimed_ticker": "SPOOF",
+                  "display_decimals": 18
+                },
+                {
+                  "token_id": "$unlistedCov",
+                  "balance": 1052266,
+                  "balance_str": "1052266",
+                  "cells": 1,
+                  "claimed_name": "Malicious Token",
+                  "claimed_ticker": "MALICIOUS",
+                  "display_decimals": 6
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val tokens = Kcc20IndexerClient.parseAddressHoldingsResponse(kascovAddrPayload, curatedList)
+        assertEquals(2, tokens.size)
+
+        val kb = tokens.first { it.contractId == kbCov }
+        assertEquals("KaspaBrowser", kb.name)
+        assertEquals("KB", kb.ticker)
+        assertEquals(3, kb.decimals)
+        assertEquals("4582256", kb.balanceRaw)
+        assertEquals("4582.256", kb.balanceFormatted)
+        assertEquals(2L, kb.holderCount)
+        assertTrue(kb.isKnownToken)
+
+        val unlisted = tokens.first { it.contractId == unlistedCov }
+        assertEquals("Unknown token abcdef12", unlisted.name)
+        assertEquals("", unlisted.ticker)
+        assertEquals(0, unlisted.decimals)
+        assertEquals("1052266", unlisted.balanceRaw)
+        assertEquals("1052266", unlisted.balanceFormatted)
+        assertEquals(1L, unlisted.holderCount)
+        assertFalse(unlisted.isKnownToken)
+    }
+
+    @Test
+    fun livePublicKascovIndexerFetchesRealAddressWithoutMocks() {
+        runBlocking {
+            // Live top-holder on mainnet
+            val realMainnetHolder = "kaspa:qqya2p947hvssscce5kflu5fw77m3cvzj0aswman8lgltwl79pltx2dswnxuc"
+            val result = Kcc20IndexerClient.fetchWalletTokenHoldings(
+                walletAddress = realMainnetHolder,
+                network = "mainnet"
+            )
+            assertTrue("Expected live kascov indexer to succeed for real address: $result", result.isSuccess)
+            val tokens = result.getOrThrow()
+            assertTrue("Expected at least one token holding on real holder", tokens.isNotEmpty())
+            val kbToken = tokens.firstOrNull { it.contractId == kbCov }
+            if (kbToken != null) {
+                assertEquals("KaspaBrowser", kbToken.name)
+                assertEquals("KB", kbToken.ticker)
+                assertEquals(3, kbToken.decimals)
+                assertTrue(kbToken.isKnownToken)
+            }
         }
     }
 

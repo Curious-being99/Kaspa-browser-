@@ -7526,31 +7526,13 @@ internal fun Kcc20WalletAssetsCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    stringResource(R.string.kcc20_assets_title),
-                    color = TextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 1.1.sp
-                )
-                Surface(
-                    color = KaspaTea.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(4.dp),
-                    border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.25f))
-                ) {
-                    Text(
-                        text = if (isMainnet) "MAINNET" else "TESTNET 10",
-                        color = KaspaTea,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
-            }
+            Text(
+                stringResource(R.string.kcc20_assets_title),
+                color = TextSecondary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.1.sp
+            )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -7750,6 +7732,12 @@ internal fun Kcc20WalletAssetsCard(
                             if (token.outpoints.isNotEmpty()) {
                                 Text(
                                     text = "${token.outpoints.size} UTXO${if (token.outpoints.size == 1) "" else "s"}",
+                                    color = TextMuted,
+                                    fontSize = 10.sp
+                                )
+                            } else if ((token.holderCount ?: 0L) > 0L) {
+                                Text(
+                                    text = "${token.holderCount} UTXO${if (token.holderCount == 1L) "" else "s"}",
                                     color = TextMuted,
                                     fontSize = 10.sp
                                 )
