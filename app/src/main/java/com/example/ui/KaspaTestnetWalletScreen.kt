@@ -7719,20 +7719,26 @@ internal fun Kcc20WalletAssetsCard(
             activeKcc20Tokens.forEachIndexed { index, token ->
                 val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
                 val isKnown = token.isKnownToken && token.ticker.isNotBlank()
-                val displayName = if (isKnown) {
-                    token.name.ifBlank { token.ticker }
-                } else {
-                    "Unknown token ${cleanCov.take(8)}"
+                val displayName = when {
+                    token.name.isNotBlank() && !token.name.startsWith("Unknown token", ignoreCase = true) -> token.name
+                    isKnown && token.ticker.isNotBlank() -> token.ticker
+                    else -> token.name.ifBlank { token.ticker.ifBlank { "Token ${cleanCov.take(8)}" } }
                 }
                 val isDuplicateTicker = isKnown && token.ticker.trim().uppercase() in duplicateTickers
                 val rawIntStr = token.balanceRaw.toBigIntegerOrNull()?.toString() ?: token.balanceRaw
-                val shownAmountText = if (isKnown) {
+                val shownAmountText = if (isKnown || token.ticker.isNotBlank()) {
                     val shownBalance = formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
                     "$shownBalance ${token.ticker}"
                 } else {
-                    "$rawIntStr base units"
+                    val shownBalance = formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
+                    if (shownBalance != "0" && shownBalance != token.balanceRaw) shownBalance else rawIntStr
                 }
-                val badgeText = if (isKnown) token.ticker.take(2).uppercase() else "?"
+                val priceText = when {
+                    !token.marketPriceUsd.isNullOrBlank() -> "≈ $${token.marketPriceUsd} USD"
+                    !token.marketPriceKas.isNullOrBlank() -> "≈ ${token.marketPriceKas} KAS"
+                    else -> null
+                }
+                val badgeText = if (isKnown && token.ticker.isNotBlank()) token.ticker.take(2).uppercase() else displayName.take(2).uppercase()
 
                 key(cleanCov.ifBlank { "$index" }) {
                     if (index > 0) {
@@ -7757,7 +7763,11 @@ internal fun Kcc20WalletAssetsCard(
                             fontSize = 11.sp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .widthIn(max = 220.dp)
+                        ) {
                             Text(
                                 text = displayName,
                                 color = TextPrimary,
@@ -7773,18 +7783,36 @@ internal fun Kcc20WalletAssetsCard(
                                     color = AmberCentral,
                                     fontSize = 9.5.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    maxLines = 2,
+                                    maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("wallet_kcc20_covenant_id_${cleanCov.take(8)}")
                                 )
                             }
                             Spacer(modifier = Modifier.height(1.dp))
-                            Text(
-                                text = shownAmountText,
-                                color = KaspaTea,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = shownAmountText,
+                                    color = KaspaTea,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (priceText != null) {
+                                    Text(
+                                        text = priceText,
+                                        color = TextSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                             if (token.outpoints.isNotEmpty()) {
                                 Text(
                                     text = "${token.outpoints.size} UTXO${if (token.outpoints.size == 1) "" else "s"}",

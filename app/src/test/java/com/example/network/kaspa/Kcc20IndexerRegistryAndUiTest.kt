@@ -643,10 +643,10 @@ class Kcc20IndexerRegistryAndUiTest {
         composeRule.onNodeWithText(kbCov, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText(fakeKbCov, useUnmergedTree = true).assertIsDisplayed()
 
-        // Unknown token displays as "Unknown token <first 8>" + raw base units with no decimals applied
+        // Unlisted token displays amount with no base units suffix
         composeRule.onNodeWithTag("wallet_kcc20_token_row_${unlistedCov.take(8)}").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("4200050 base units", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("4200050", useUnmergedTree = true).assertIsDisplayed()
 
         // Refresh button invokes callback
         composeRule.onNodeWithTag("wallet_kcc20_refresh_button").performScrollTo().performClick()
