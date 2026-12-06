@@ -701,17 +701,33 @@ class DecentralViewModel(
                 tokenListOverride = tokenListOverride
             )
             val isKnown = listEntry != null
-            val resolvedName = listEntry?.name ?: "Unknown token ${cleanId.take(8)}"
-            val resolvedTicker = listEntry?.ticker ?: ""
-            val resolvedDecimals = (listEntry?.decimals ?: 0).coerceIn(0, 18)
+            val scanName = scanned.name.trim().takeIf { it.isNotBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
+            val enrichName = enriched?.name?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
+            val scanTicker = scanned.ticker.trim().takeIf { it.isNotBlank() }
+            val enrichTicker = enriched?.ticker?.trim()?.takeIf { it.isNotBlank() }
+
+            val resolvedName = listEntry?.name
+                ?: scanName
+                ?: enrichName
+                ?: scanTicker
+                ?: enrichTicker
+                ?: "Token ${cleanId.take(8)}"
+            val resolvedTicker = listEntry?.ticker
+                ?: scanTicker
+                ?: enrichTicker
+                ?: ""
+            val resolvedDecimals = listEntry?.decimals
+                ?: scanned.decimals.takeIf { it >= 0 }
+                ?: enriched?.decimals?.takeIf { it >= 0 }
+                ?: 0
 
             return (enriched ?: scanned).copy(
                 contractId = cleanId,
                 balanceRaw = scanned.balanceRaw,
                 ticker = resolvedTicker,
                 name = resolvedName,
-                decimals = resolvedDecimals,
-                imageUrl = listEntry?.imageUrl,
+                decimals = resolvedDecimals.coerceIn(0, 18),
+                imageUrl = listEntry?.imageUrl ?: scanned.imageUrl ?: enriched?.imageUrl,
                 marketPriceSource = listEntry?.launchpad ?: (enriched ?: scanned).marketPriceSource,
                 outpoints = scanned.outpoints.ifEmpty { enriched?.outpoints.orEmpty() },
                 coins = scanned.coins.ifEmpty { enriched?.coins.orEmpty() },
@@ -3400,17 +3416,22 @@ class DecentralViewModel(
             return@withContext Result.failure(IllegalArgumentException("Recipient must be a valid $currentNet address ($expectedPrefix:q...)"))
         }
 
-        // 1. Decode recipient 32-byte Schnorr public key (scheme 0x00)
+        // 1. Decode recipient 32-byte public key / script hash from Kaspa address
         val recipientPubkey32 = try {
-            val scriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
-            val scriptHex = scriptPubKey.script
-            if (!scriptHex.startsWith("20") || !scriptHex.endsWith("ac") || scriptHex.length != 68) {
-                return@withContext Result.failure(IllegalArgumentException("Recipient address must be a standard P2PK Schnorr address ($expectedPrefix:q...)"))
+            CryptoUtils.extractPublicKeyFromAddress(cleanRecipient) ?: run {
+                val scriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
+                val scriptHex = scriptPubKey.script
+                val hexPayload = when {
+                    scriptHex.startsWith("20") && scriptHex.length >= 66 -> scriptHex.substring(2, 66)
+                    scriptHex.startsWith("aa20") && scriptHex.length >= 68 -> scriptHex.substring(4, 68)
+                    else -> scriptHex.takeLast(64)
+                }
+                KbKcc20ScriptCodec.hexToBytes(hexPayload)
             }
-            KbKcc20ScriptCodec.hexToBytes(scriptHex.substring(2, 66))
         } catch (e: Exception) {
             return@withContext Result.failure(IllegalArgumentException("Invalid Kaspa recipient address: ${e.message}"))
         }
+        require(recipientPubkey32.size == 32) { "Decoded recipient key must be 32 bytes" }
 
         // 2. Derive wallet key pair via single signing gate and confirm network prefix (§6.6)
         val decryptedSeed = try {

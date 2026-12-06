@@ -459,7 +459,10 @@ object Kcc20IndexerClient {
             var explicitTotalBaseUnits: BigInteger? = null,
             val extraOutpoints: LinkedHashSet<String> = linkedSetOf(),
             var cellCount: Int = 0,
-            var imageUrl: String? = null
+            var imageUrl: String? = null,
+            var name: String? = null,
+            var ticker: String? = null,
+            var decimals: Int = -1
         )
 
         val buckets = LinkedHashMap<String, Bucket>()
@@ -638,6 +641,22 @@ object Kcc20IndexerClient {
             if (claimedImg != null && bucket.imageUrl == null) {
                 bucket.imageUrl = claimedImg
             }
+
+            val hName = sequenceOf("name", "token_name", "tokenName", "title", "label")
+                .mapNotNull { holding.optString(it, "").trim().takeIf { v -> v.isNotBlank() && v != "null" } }
+                .firstOrNull()
+            if (hName != null && bucket.name == null) bucket.name = hName
+
+            val hTicker = sequenceOf("ticker", "symbol", "token_ticker", "tokenTicker", "tick")
+                .mapNotNull { holding.optString(it, "").trim().takeIf { v -> v.isNotBlank() && v != "null" } }
+                .firstOrNull()
+            if (hTicker != null && bucket.ticker == null) bucket.ticker = hTicker
+
+            val hDecimals = sequenceOf("decimals", "precision", "decimal")
+                .firstOrNull { holding.has(it) && !holding.isNull(it) }
+                ?.let { holding.optInt(it, -1) }
+                ?.takeIf { it >= 0 }
+            if (hDecimals != null && hDecimals >= 0 && bucket.decimals < 0) bucket.decimals = hDecimals
         }
 
         if (trimmed.startsWith("[")) {
@@ -699,9 +718,19 @@ object Kcc20IndexerClient {
 
             val listEntry = tokenList[covId]
             val isKnown = listEntry != null
-            val displayName = listEntry?.name ?: "Unknown token ${covId.take(8)}"
-            val displayTicker = listEntry?.ticker ?: ""
-            val displayDecimals = listEntry?.decimals ?: 0
+            val indexerName = bucket.name?.trim().takeIf { !it.isNullOrBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
+            val indexerTicker = bucket.ticker?.trim().takeIf { !it.isNullOrBlank() }
+            val indexerDecimals = bucket.decimals.takeIf { it >= 0 } ?: 0
+
+            val displayName = listEntry?.name
+                ?: indexerName
+                ?: indexerTicker
+                ?: "Token ${covId.take(8)}"
+            val displayTicker = listEntry?.ticker
+                ?: indexerTicker
+                ?: ""
+            val displayDecimals = listEntry?.decimals
+                ?: if (indexerDecimals >= 0) indexerDecimals else 0
 
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()

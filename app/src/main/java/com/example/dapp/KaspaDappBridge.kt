@@ -407,10 +407,10 @@ object KaspaDappBridge {
                         cryptoExecutor.execute {
                             val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
                             val balState = DappBalanceEvaluator.evaluateConnectBalance(sompiRes, network)
+                            viewModel.refreshKcc20Tokens()
                             val activeKcc20 = viewModel.kcc20Tokens.value.filter {
                                 (it.balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO) > java.math.BigDecimal.ZERO
                             }
-                            viewModel.refreshKcc20Tokens()
                             mainHandler.post {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
                                     origin = origin,
