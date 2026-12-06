@@ -102,9 +102,7 @@ object Kcc20TokenListRepository {
             val decimals = entryObj.optInt("decimals", 0).coerceIn(0, 18)
             val network = entryObj.optString("network", "").trim().takeIf { it.isNotBlank() && it != "null" }
             val launchpad = entryObj.optString("launchpad", "Kaspa Covenant").trim().ifBlank { "Kaspa Covenant" }
-            val imageUrl = entryObj.optString("imageUrl", "").trim().takeIf {
-                it.startsWith("http://") || it.startsWith("https://")
-            }
+            val imageUrl = Kcc20IndexerClient.normalizeKcc20ImageUrl(entryObj.optString("imageUrl", ""))
             out[cleanId] = Kcc20TokenListEntry(
                 covenantId = cleanId,
                 name = name.ifBlank { ticker },
@@ -155,6 +153,58 @@ object Kcc20TokenListRepository {
  */
 object Kcc20IndexerClient {
     private val HEX_64 = Regex("[0-9a-f]{64}")
+    private val catalogImages = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val catalogLoadedAtMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val CATALOG_TTL_MS = 10 * 60 * 1000L
+
+    fun normalizeKcc20ImageUrl(
+        rawUrl: String?,
+        baseUrl: String = Kcc20IndexerConfig.INDEXER_BASE_URL
+    ): String? {
+        val trimmed = rawUrl?.trim()?.takeIf { it.isNotBlank() && it != "null" } ?: return null
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        return when {
+            trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "$cleanBase$trimmed"
+            trimmed.startsWith("ipfs://", ignoreCase = true) -> {
+                val cidPath = trimmed.substring(7).trimStart('/').removePrefix("ipfs/")
+                if (cidPath.isNotBlank()) "https://ipfs.io/ipfs/$cidPath" else null
+            }
+            else -> null
+        }
+    }
+
+    fun resolveCachedTokenImageUrl(covenantId: String, network: String): String? {
+        val net = normalizeKascovNetwork(network) ?: return null
+        val cleanId = covenantId.trim().lowercase().removePrefix("0x")
+        if (!cleanId.matches(HEX_64)) return null
+        return catalogImages["$net:$cleanId"]
+    }
+
+    fun resolvePreferredTokenLogoUrl(
+        covenantId: String,
+        isMainnet: Boolean,
+        explicitUrl: String? = null,
+        listEntry: Kcc20TokenListEntry? = null
+    ): Pair<String?, String?> {
+        val cleanCov = covenantId.trim().lowercase().removePrefix("0x")
+        val kascovNet = if (isMainnet) "mainnet" else "testnet-10"
+        val validCov = cleanCov.matches(HEX_64)
+        val kascovImg = if (validCov) "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cleanCov" else null
+        val cachedImg = if (validCov) catalogImages["$kascovNet:$cleanCov"] else null
+        val primary = normalizeKcc20ImageUrl(explicitUrl)
+            ?: normalizeKcc20ImageUrl(listEntry?.imageUrl)
+            ?: cachedImg
+            ?: kascovImg
+        val fallback = if (kascovImg != null && !kascovImg.equals(primary, ignoreCase = true)) {
+            kascovImg
+        } else {
+            cachedImg?.takeIf { !it.equals(primary, ignoreCase = true) }
+        }
+        return primary to fallback
+    }
 
     fun buildAddressHoldingsUrl(
         walletAddress: String,
@@ -176,6 +226,47 @@ object Kcc20IndexerClient {
         return "$cleanBase/data/$kascovNet/addr/$encodedAddr.json"
     }
 
+    fun buildOwnerTransfersUrl(
+        ownerKey: String,
+        network: String,
+        limit: Int = 100,
+        baseUrl: String = Kcc20IndexerConfig.INDEXER_BASE_URL
+    ): String {
+        val kascovNet = normalizeKascovNetwork(network)
+            ?: throw IllegalArgumentException("Unsupported KCC-20 network: $network")
+        val cleanOwner = ownerKey.trim().lowercase().removePrefix("0x")
+        require(cleanOwner.matches(HEX_64) || cleanOwner.startsWith("p2pkh:") || cleanOwner.startsWith("p2pkh-ecdsa:")) {
+            "Invalid owner key for KCC-20 transfers query"
+        }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        require(cleanBase.startsWith("http://") || cleanBase.startsWith("https://")) {
+            "Invalid KCC-20 indexer base URL: $baseUrl"
+        }
+        val encodedOwner = URLEncoder.encode(cleanOwner, Charsets.UTF_8.name())
+        return "$cleanBase/data/$kascovNet/transfers?owner=$encodedOwner&limit=${limit.coerceIn(1, 200)}"
+    }
+
+    private fun httpGetString(urlStr: String, connectMs: Int = 8000, readMs: Int = 12000): Pair<Int, String?> {
+        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = connectMs
+            readTimeout = readMs
+            setRequestProperty("Accept", "application/json")
+            setRequestProperty("User-Agent", "Kazium/1.0 (Android)")
+        }
+        return try {
+            val code = conn.responseCode
+            val body = if (code == HttpURLConnection.HTTP_OK) {
+                conn.inputStream.bufferedReader().use { it.readText() }
+            } else {
+                null
+            }
+            code to body
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun fetchWalletTokenHoldings(
         walletAddress: String,
         network: String,
@@ -184,35 +275,161 @@ object Kcc20IndexerClient {
         tokenListOverride: Map<String, Kcc20TokenListEntry>? = null
     ): Result<List<Kcc20WalletToken>> = withContext(Dispatchers.IO) {
         try {
+            val kascovNet = normalizeKascovNetwork(network) ?: "mainnet"
             val urlStr = buildAddressHoldingsUrl(walletAddress, network, baseUrl)
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 8000
-                readTimeout = 12000
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("User-Agent", "Kazium/1.0 (Android)")
+            val (code, body) = httpGetString(urlStr)
+            if (code != HttpURLConnection.HTTP_OK || body == null) {
+                return@withContext Result.failure(
+                    IOException("KCC-20 indexer returned HTTP $code")
+                )
             }
-            val body = try {
-                val code = conn.responseCode
-                if (code != HttpURLConnection.HTTP_OK) {
-                    return@withContext Result.failure(
-                        IOException("KCC-20 indexer returned HTTP $code")
-                    )
-                }
-                conn.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                conn.disconnect()
-            }
-
             if (body.isBlank()) {
                 return@withContext Result.failure(IOException("KCC-20 indexer returned an empty response"))
             }
             val tokenList = tokenListOverride ?: Kcc20TokenListRepository.loadTokenList(context)
-            val tokens = parseAddressHoldingsResponse(
+            val cleanBase = baseUrl.trim().trimEnd('/')
+            val isLocalLoopback = cleanBase.contains("127.0.0.1") || cleanBase.contains("localhost")
+            val parsed = parseAddressHoldingsResponse(
                 responseBody = body,
+                tokenList = tokenList,
+                network = kascovNet
+            )
+            if (!isLocalLoopback && parsed.any { t ->
+                    val cov = t.contractId.lowercase()
+                    val listEntry = tokenList[cov]
+                    val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
+                    listEntry?.imageUrl == null && t.imageUrl == fallbackUrl
+                }
+            ) {
+                refreshCatalogImageCache(kascovNet, cleanBase)
+            }
+            val enriched = parsed.map { token ->
+                val cov = token.contractId.lowercase()
+                val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
+                val catalogImg = catalogImages["$kascovNet:$cov"]
+                if (token.imageUrl == fallbackUrl && !catalogImg.isNullOrBlank()) {
+                    token.copy(imageUrl = catalogImg)
+                } else {
+                    token
+                }
+            }
+            Result.success(enriched)
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    suspend fun refreshCatalogImageCache(
+        network: String,
+        baseUrl: String = Kcc20IndexerConfig.INDEXER_BASE_URL
+    ) = withContext(Dispatchers.IO) {
+        val kascovNet = normalizeKascovNetwork(network) ?: return@withContext
+        val now = System.currentTimeMillis()
+        val lastLoaded = catalogLoadedAtMs[kascovNet] ?: 0L
+        if (now - lastLoaded < CATALOG_TTL_MS) return@withContext
+
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        val url = "$cleanBase/data/$kascovNet/tokens.json"
+        val (code, body) = runCatching { httpGetString(url, connectMs = 5000, readMs = 8000) }
+            .getOrDefault(0 to null)
+        if (code != HttpURLConnection.HTTP_OK || body.isNullOrBlank()) return@withContext
+
+        runCatching {
+            val root = JSONObject(body)
+            val arr = root.optJSONArray("tokens") ?: return@runCatching
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val covId = sequenceOf("covenant_id", "covenantId", "token_id", "tokenId")
+                    .mapNotNull { obj.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
+                    .firstOrNull() ?: continue
+                val img = sequenceOf(
+                    "claimed_image", "listed_image", "image", "image_url", "imageUrl",
+                    "listedImage", "claimedImage", "icon", "icon_url", "logo", "logo_url"
+                ).mapNotNull { normalizeKcc20ImageUrl(obj.optString(it, ""), cleanBase) }
+                    .firstOrNull()
+                    ?: obj.optString("claimed_image_hash", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                        ?.let { "$cleanBase/img/$kascovNet/$covId" }
+                if (!img.isNullOrBlank()) {
+                    catalogImages["$kascovNet:$covId"] = img
+                }
+            }
+            catalogLoadedAtMs[kascovNet] = now
+        }
+    }
+
+    /**
+     * Fetches real KCC-20 transaction history for a wallet address from the KCC-20 indexer:
+     * 1. Queries `{base}/data/{network}/addr/{address}.json` (trades, pubkey, chain tip DAA/time).
+     * 2. Queries `{base}/data/{network}/transfers?owner={pubkey}&limit=100` (on-chain transfers, splits, merges).
+     * Resolves names, tickers, and decimals strictly from [tokenListOverride] / bundled token list.
+     */
+    suspend fun fetchWalletHistory(
+        walletAddress: String,
+        network: String,
+        context: Context? = null,
+        baseUrl: String = Kcc20IndexerConfig.INDEXER_BASE_URL,
+        tokenListOverride: Map<String, Kcc20TokenListEntry>? = null
+    ): Result<List<Kcc20TransactionHistoryItem>> = withContext(Dispatchers.IO) {
+        try {
+            val kascovNet = normalizeKascovNetwork(network)
+                ?: return@withContext Result.failure(IllegalArgumentException("Unsupported KCC-20 network: $network"))
+            val cleanAddress = walletAddress.trim().lowercase()
+            val addrUrl = buildAddressHoldingsUrl(cleanAddress, kascovNet, baseUrl)
+            val (addrCode, addrBody) = try {
+                httpGetString(addrUrl)
+            } catch (e: Throwable) {
+                0 to null
+            }
+
+            if (addrCode !in listOf(HttpURLConnection.HTTP_OK, HttpURLConnection.HTTP_NOT_FOUND) && addrBody == null) {
+                // Still check if we can resolve pubkey locally and try transfers; if both fail, propagate failure
+            }
+
+            val addrRoot = addrBody?.takeIf { it.isNotBlank() }?.let {
+                runCatching { JSONObject(it) }.getOrNull()
+            }
+            val ownerFromAddr = addrRoot?.let { root ->
+                root.optString("pubkey", "").trim().lowercase().removePrefix("0x").takeIf { it.matches(HEX_64) }
+                    ?: root.optString("owner", "").trim().lowercase().removePrefix("0x").let { raw ->
+                        if (raw.length == 66 && (raw.startsWith("00") || raw.startsWith("01"))) raw.substring(2) else raw
+                    }.takeIf { it.matches(HEX_64) }
+            }
+            val decodedPubKey = ownerFromAddr ?: runCatching {
+                val spk = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanAddress)
+                if (spk.version == 0 && spk.script.length == 68 && spk.script.startsWith("20") && spk.script.endsWith("ac")) {
+                    spk.script.substring(2, 66).lowercase()
+                } else null
+            }.getOrNull()
+
+            var transfersCode = 0
+            var transfersBody: String? = null
+            if (!decodedPubKey.isNullOrBlank()) {
+                val transfersUrl = buildOwnerTransfersUrl(decodedPubKey, kascovNet, limit = 100, baseUrl = baseUrl)
+                val trResp = runCatching { httpGetString(transfersUrl) }.getOrNull()
+                if (trResp != null) {
+                    transfersCode = trResp.first
+                    transfersBody = trResp.second
+                }
+            }
+
+            val addrFailed = addrCode != HttpURLConnection.HTTP_OK && addrCode != HttpURLConnection.HTTP_NOT_FOUND
+            val transfersFailed = decodedPubKey.isNullOrBlank() ||
+                (transfersCode != HttpURLConnection.HTTP_OK && transfersCode != HttpURLConnection.HTTP_NOT_FOUND)
+            if (addrFailed && transfersFailed) {
+                return@withContext Result.failure(
+                    IOException("KCC-20 history indexer unavailable (addr HTTP $addrCode, transfers HTTP $transfersCode)")
+                )
+            }
+
+            val tokenList = tokenListOverride ?: Kcc20TokenListRepository.loadTokenList(context)
+            val history = parseAddressHistoryResponses(
+                walletAddress = cleanAddress,
+                ownerPubKeyHex = decodedPubKey,
+                addrResponseBody = addrBody,
+                transfersResponseBody = transfersBody,
                 tokenList = tokenList
             )
-            Result.success(tokens)
+            Result.success(history)
         } catch (t: Throwable) {
             Result.failure(t)
         }
@@ -227,8 +444,10 @@ object Kcc20IndexerClient {
      */
     fun parseAddressHoldingsResponse(
         responseBody: String,
-        tokenList: Map<String, Kcc20TokenListEntry>
+        tokenList: Map<String, Kcc20TokenListEntry>,
+        network: String = "mainnet"
     ): List<Kcc20WalletToken> {
+        val kascovNet = normalizeKascovNetwork(network) ?: "mainnet"
         val trimmed = responseBody.trim()
         if (trimmed.isBlank()) {
             throw IOException("Empty KCC-20 indexer payload")
@@ -239,7 +458,8 @@ object Kcc20IndexerClient {
             var coinAmountSum: BigInteger = BigInteger.ZERO,
             var explicitTotalBaseUnits: BigInteger? = null,
             val extraOutpoints: LinkedHashSet<String> = linkedSetOf(),
-            var cellCount: Int = 0
+            var cellCount: Int = 0,
+            var imageUrl: String? = null
         )
 
         val buckets = LinkedHashMap<String, Bucket>()
@@ -410,6 +630,14 @@ object Kcc20IndexerClient {
             if (explicitTotal == null && bucket.coins.isEmpty() && holding.has("amount")) {
                 ingestCellObject(holding, covId)
             }
+            val claimedImg = sequenceOf(
+                "claimed_image", "listed_image", "image", "image_url", "imageUrl",
+                "listedImage", "claimedImage", "icon", "icon_url", "logo", "logo_url"
+            ).mapNotNull { normalizeKcc20ImageUrl(holding.optString(it, "")) }
+                .firstOrNull()
+            if (claimedImg != null && bucket.imageUrl == null) {
+                bucket.imageUrl = claimedImg
+            }
         }
 
         if (trimmed.startsWith("[")) {
@@ -478,6 +706,11 @@ object Kcc20IndexerClient {
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
 
+            val resolvedImage = listEntry?.imageUrl
+                ?: bucket.imageUrl
+                ?: catalogImages["$kascovNet:$covId"]
+                ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
+
             Kcc20WalletToken(
                 contractId = covId,
                 ticker = displayTicker,
@@ -491,13 +724,302 @@ object Kcc20IndexerClient {
                 marketPriceSource = listEntry?.launchpad,
                 priceUpdatedAtMs = now,
                 priceChange24hPercent = null,
-                imageUrl = listEntry?.imageUrl,
+                imageUrl = resolvedImage,
                 outpoints = allOutpoints,
                 coins = coinsList,
                 isKnownToken = isKnown
             )
         }
     }
+
+    /**
+     * Parses Kascov address response (`trades[]`, optional `transfers[]`/`events[]`) and owner-filtered
+     * `/transfers?owner=...` feed into deduplicated [Kcc20TransactionHistoryItem] records sorted newest-first.
+     * Token tickers & decimals are resolved strictly from [tokenList] keyed by covenant ID.
+     */
+    fun parseAddressHistoryResponses(
+        walletAddress: String,
+        ownerPubKeyHex: String?,
+        addrResponseBody: String?,
+        transfersResponseBody: String?,
+        tokenList: Map<String, Kcc20TokenListEntry>
+    ): List<Kcc20TransactionHistoryItem> {
+        val cleanAddress = walletAddress.trim().lowercase()
+        val itemsByKey = LinkedHashMap<String, Kcc20TransactionHistoryItem>()
+        val tradeTimeByTxId = HashMap<String, Long>()
+
+        val addrRoot = addrResponseBody?.trim()?.takeIf { it.isNotBlank() && it.startsWith("{") }?.let {
+            runCatching { JSONObject(it) }.getOrNull()
+        }
+        val tipAtMs = addrRoot?.let {
+            it.optLong("tip_at_ms", 0L).takeIf { v -> v > 0L }
+                ?: it.optLong("generated_at_ms", 0L).takeIf { v -> v > 0L }
+        }
+        val tipDaa = addrRoot?.optLong("tip_daa", 0L)?.takeIf { it > 0L }
+        val resolvedPubKey = addrRoot?.let { root ->
+            root.optString("pubkey", "").trim().lowercase().removePrefix("0x").takeIf { it.matches(HEX_64) }
+                ?: root.optString("owner", "").trim().lowercase().removePrefix("0x").let { raw ->
+                    if (raw.length == 66 && (raw.startsWith("00") || raw.startsWith("01"))) raw.substring(2) else raw
+                }.takeIf { it.matches(HEX_64) }
+        } ?: ownerPubKeyHex?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { it.matches(HEX_64) }
+
+        fun estimateTimestampFromDaa(acceptingDaa: Long): Long {
+            if (acceptingDaa > 0L && tipAtMs != null && tipDaa != null && tipDaa >= acceptingDaa) {
+                val deltaMs = (tipDaa - acceptingDaa) * 100L // 10 BPS = 100ms per DAA score
+                val est = tipAtMs - deltaMs
+                if (est > 0L) return est
+            }
+            return tipAtMs ?: System.currentTimeMillis()
+        }
+
+        fun matchesOwner(candidate: String?): Boolean {
+            val clean = candidate?.trim()?.lowercase()?.removePrefix("0x") ?: return false
+            if (clean.isBlank() || clean == "null") return false
+            if (clean == cleanAddress) return true
+            val pub = resolvedPubKey ?: return false
+            return clean == pub ||
+                (clean.length == 66 && (clean.startsWith("00") || clean.startsWith("01")) && clean.substring(2) == pub) ||
+                clean == "p2pk:$pub" ||
+                clean == "p2pk-schnorr:$pub"
+        }
+
+        fun resolveExactAmountAndDouble(rawStr: String, decimals: Int): Pair<String, Double> {
+            val bi = rawStr.trim().toBigIntegerOrNull() ?: BigInteger.ZERO
+            val dbl = runCatching {
+                bi.toBigDecimal().movePointLeft(decimals.coerceIn(0, 18)).toDouble()
+            }.getOrDefault(0.0)
+            return bi.toString() to dbl
+        }
+
+        fun ingestTradeObject(trade: JSONObject) {
+            val txId = sequenceOf("txid", "txId", "transaction_id", "hash")
+                .mapNotNull { trade.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
+                .firstOrNull() ?: return
+            val tokenId = sequenceOf("token_id", "tokenId", "covenant_id", "covenantId", "contractId")
+                .mapNotNull { trade.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
+                .firstOrNull() ?: return
+            val side = trade.optString("side", trade.optString("operation", "")).trim().lowercase()
+            val op = when (side) {
+                "buy", "bid" -> "BUY"
+                "sell", "ask" -> "SELL"
+                else -> "SWAP"
+            }
+            val rawAmtStr = sequenceOf("base_amount_str", "baseAmountStr", "base_amount", "amountRaw", "amount")
+                .firstOrNull { trade.has(it) && !trade.isNull(it) }
+                ?.let { trade.opt(it)?.toString()?.trim()?.takeIf { v -> v.isNotBlank() && v != "null" } }
+                ?: "0"
+            val listEntry = tokenList[tokenId]
+            val ticker = listEntry?.ticker ?: ""
+            val decimals = listEntry?.decimals ?: 0
+            val (exactRaw, amountDouble) = resolveExactAmountAndDouble(rawAmtStr, decimals)
+            val acceptingDaa = trade.optLong("accepting_daa", 0L)
+            val ts = trade.optLong("accepting_time_ms", trade.optLong("timestamp", 0L))
+                .takeIf { it > 0L }
+                ?: estimateTimestampFromDaa(acceptingDaa)
+            tradeTimeByTxId[txId] = ts
+
+            val marketCov = trade.optString("market_covenant_id", "").trim().lowercase()
+            val cpAddr = trade.optString("counterparty_address", cleanAddress).trim().ifBlank { cleanAddress }
+            val fromAddr = if (op == "BUY") marketCov.ifBlank { "LP Market" } else cpAddr
+            val toAddr = if (op == "BUY") cpAddr else marketCov.ifBlank { "LP Market" }
+            val status = if (acceptingDaa > 0L) "ACCEPTED" else "PENDING"
+
+            itemsByKey["$txId:$tokenId"] = Kcc20TransactionHistoryItem(
+                txId = txId,
+                tokenContractId = tokenId,
+                ticker = ticker,
+                operation = op,
+                amount = amountDouble,
+                amountRaw = exactRaw,
+                fromAddress = fromAddr,
+                toAddress = toAddr,
+                timestamp = ts,
+                status = status,
+                feeKas = 0.0001,
+                protocolType = KaspaProtocolType.KCC20_COVENANT,
+                rawJson = trade.toString()
+            )
+        }
+
+        fun ingestTransferEventObject(ev: JSONObject) {
+            val txId = sequenceOf("txid", "txId", "transaction_id", "hash")
+                .mapNotNull { ev.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
+                .firstOrNull() ?: return
+            val tokenId = sequenceOf("token_id", "tokenId", "covenant_id", "covenantId", "contractId")
+                .mapNotNull { ev.optString(it, "").trim().lowercase().removePrefix("0x").takeIf { v -> v.matches(HEX_64) } }
+                .firstOrNull() ?: return
+
+            val key = "$txId:$tokenId"
+            if (itemsByKey.containsKey(key)) {
+                // Already recorded as an authoritative trade row with exact quote & accepting_time_ms
+                return
+            }
+
+            val mktAct = ev.optJSONObject("market_activity")
+            val mktSide = mktAct?.optString("side", "")?.trim()?.lowercase()
+            val mktId = mktAct?.optString("market_id", "")?.trim()?.lowercase().orEmpty()
+
+            var outgoingSum = BigInteger.ZERO
+            var incomingSum = BigInteger.ZERO
+            var selfSum = BigInteger.ZERO
+            val fromSources = LinkedHashSet<String>()
+            val toTargets = LinkedHashSet<String>()
+
+            fun processMovementList(arr: JSONArray?) {
+                if (arr == null) return
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val from = m.optString("owner_from", m.optString("from", "")).trim()
+                    val to = m.optString("owner_to", m.optString("to", "")).trim()
+                    val amt = m.opt("amount")?.toString()?.trim()?.toBigIntegerOrNull() ?: continue
+                    if (amt.signum() <= 0) continue
+                    val fromMe = matchesOwner(from)
+                    val toMe = matchesOwner(to)
+                    when {
+                        fromMe && !toMe -> {
+                            outgoingSum += amt
+                            if (to.isNotBlank()) toTargets.add(to)
+                        }
+                        toMe && !fromMe -> {
+                            incomingSum += amt
+                            if (from.isNotBlank()) fromSources.add(from)
+                        }
+                        fromMe && toMe -> {
+                            selfSum += amt
+                        }
+                    }
+                }
+            }
+
+            val movements = ev.optJSONObject("attribution")?.optJSONArray("movements")
+            processMovementList(movements)
+            if (outgoingSum == BigInteger.ZERO && incomingSum == BigInteger.ZERO) {
+                val deltas = ev.optJSONArray("deltas")
+                processMovementList(deltas)
+            }
+
+            val kind = ev.optString("kind", ev.optString("op", "transfer")).trim().uppercase().ifBlank { "TRANSFER" }
+            val (op, netAmountBi, fromAddr, toAddr) = when {
+                mktSide == "buy" -> Quad(
+                    "BUY",
+                    if (incomingSum > BigInteger.ZERO) incomingSum else outgoingSum.takeIf { it > BigInteger.ZERO } ?: selfSum,
+                    mktId.ifBlank { fromSources.firstOrNull().orEmpty() },
+                    cleanAddress
+                )
+                mktSide == "sell" -> Quad(
+                    "SELL",
+                    if (outgoingSum > BigInteger.ZERO) outgoingSum else incomingSum.takeIf { it > BigInteger.ZERO } ?: selfSum,
+                    cleanAddress,
+                    mktId.ifBlank { toTargets.firstOrNull().orEmpty() }
+                )
+                outgoingSum > BigInteger.ZERO && incomingSum == BigInteger.ZERO -> Quad(
+                    "SEND",
+                    outgoingSum,
+                    cleanAddress,
+                    toTargets.firstOrNull().orEmpty()
+                )
+                incomingSum > BigInteger.ZERO && outgoingSum == BigInteger.ZERO -> Quad(
+                    "RECEIVE",
+                    incomingSum,
+                    fromSources.firstOrNull().orEmpty(),
+                    cleanAddress
+                )
+                outgoingSum > BigInteger.ZERO && incomingSum > BigInteger.ZERO -> {
+                    if (incomingSum >= outgoingSum) {
+                        Quad("RECEIVE", incomingSum - outgoingSum, fromSources.firstOrNull().orEmpty(), cleanAddress)
+                    } else {
+                        Quad("SEND", outgoingSum - incomingSum, cleanAddress, toTargets.firstOrNull().orEmpty())
+                    }
+                }
+                selfSum > BigInteger.ZERO -> Quad(kind, selfSum, cleanAddress, cleanAddress)
+                else -> {
+                    // Fallback for custom single-record history objects (e.g. from /history)
+                    val rawFallback = sequenceOf("amountRaw", "amt", "amount")
+                        .firstOrNull { ev.has(it) && !ev.isNull(it) }
+                        ?.let { ev.opt(it)?.toString()?.trim()?.toBigIntegerOrNull() }
+                        ?: BigInteger.ZERO
+                    if (rawFallback <= BigInteger.ZERO) return
+                    val fFrom = ev.optString("fromAddress", ev.optString("from", "")).trim()
+                    val fTo = ev.optString("toAddress", ev.optString("to", "")).trim()
+                    val fOp = when {
+                        matchesOwner(fFrom) && !matchesOwner(fTo) -> "SEND"
+                        matchesOwner(fTo) && !matchesOwner(fFrom) -> "RECEIVE"
+                        else -> kind
+                    }
+                    Quad(fOp, rawFallback, fFrom, fTo)
+                }
+            }
+            if (netAmountBi <= BigInteger.ZERO) return
+
+            val listEntry = tokenList[tokenId]
+            val ticker = listEntry?.ticker ?: ""
+            val decimals = listEntry?.decimals ?: 0
+            val (exactRaw, amountDouble) = resolveExactAmountAndDouble(netAmountBi.toString(), decimals)
+            val acceptingDaa = ev.optLong("accepting_daa", 0L)
+            val ts = tradeTimeByTxId[txId]
+                ?: ev.optLong("accepting_time_ms", ev.optLong("timestamp", ev.optLong("mtsAdd", 0L))).takeIf { it > 0L }
+                ?: estimateTimestampFromDaa(acceptingDaa)
+            val status = ev.optString("status", "").takeIf { it.isNotBlank() && it != "null" }
+                ?: if (acceptingDaa > 0L) "ACCEPTED" else "PENDING"
+
+            itemsByKey[key] = Kcc20TransactionHistoryItem(
+                txId = txId,
+                tokenContractId = tokenId,
+                ticker = ticker,
+                operation = op,
+                amount = amountDouble,
+                amountRaw = exactRaw,
+                fromAddress = fromAddr,
+                toAddress = toAddr,
+                timestamp = ts,
+                status = status,
+                feeKas = 0.0001,
+                protocolType = KaspaProtocolType.KCC20_COVENANT,
+                rawJson = ev.toString()
+            )
+        }
+
+        if (addrRoot != null) {
+            val trades = addrRoot.optJSONArray("trades")
+            if (trades != null) {
+                for (i in 0 until trades.length()) {
+                    trades.optJSONObject(i)?.let { ingestTradeObject(it) }
+                }
+            }
+            for (k in listOf("transfers", "history", "items", "events")) {
+                val arr = addrRoot.optJSONArray(k) ?: continue
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { ingestTransferEventObject(it) }
+                }
+            }
+        }
+
+        val trTrim = transfersResponseBody?.trim()
+        if (!trTrim.isNullOrBlank()) {
+            val trArray: JSONArray? = when {
+                trTrim.startsWith("[") -> runCatching { JSONArray(trTrim) }.getOrNull()
+                trTrim.startsWith("{") -> runCatching {
+                    val obj = JSONObject(trTrim)
+                    obj.optJSONArray("transfers") ?: obj.optJSONArray("items") ?: obj.optJSONArray("events") ?: obj.optJSONArray("result")
+                }.getOrNull()
+                else -> null
+            }
+            if (trArray != null) {
+                for (i in 0 until trArray.length()) {
+                    trArray.optJSONObject(i)?.let { ingestTransferEventObject(it) }
+                }
+            }
+        }
+
+        return itemsByKey.values.sortedByDescending { it.timestamp }
+    }
+
+    private data class Quad(
+        val op: String,
+        val amount: BigInteger,
+        val from: String,
+        val to: String
+    )
 }
 
 /**

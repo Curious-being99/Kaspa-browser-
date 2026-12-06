@@ -211,6 +211,7 @@ dependencies {
   implementation(libs.androidx.browser)
   implementation(libs.androidx.biometric)
   implementation(libs.coil.compose)
+  implementation(libs.coil.svg)
   implementation(libs.converter.moshi)
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)

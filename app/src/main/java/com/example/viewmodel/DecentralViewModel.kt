@@ -1514,6 +1514,7 @@ class DecentralViewModel(
     private val _kcc20TransferState = MutableStateFlow(Kcc20TransferUiState())
     val kcc20TransferState: StateFlow<Kcc20TransferUiState> = _kcc20TransferState.asStateFlow()
     private val kcc20RefreshMutex = Mutex()
+    private val kcc20HistoryMutex = Mutex()
     private val kcc20Prefs by lazy {
         getApplication<Application>().getSharedPreferences("kcc20_tracked_contracts_prefs", Context.MODE_PRIVATE)
     }
@@ -1672,8 +1673,8 @@ class DecentralViewModel(
                     } else ""
                     val newHistory = Kcc20TransactionHistoryItem(
                         txId = txId,
-                        tokenContractId = token.contractId,
-                        ticker = ticker,
+                        tokenContractId = token.contractId.trim().lowercase().removePrefix("0x"),
+                        ticker = if (token.isKnownToken) token.ticker else "",
                         operation = "SEND",
                         amount = parsedAmount.toDouble(),
                         amountRaw = rawStr,
@@ -1704,6 +1705,7 @@ class DecentralViewModel(
                         recipientAddress = cleanRecipient,
                         statusMessage = "Accepted on Kaspa BlockDAG"
                     )
+                    triggerPostSwapRefresh()
                 },
                 onFailure = { err ->
                     _kcc20TransferState.value = toKcc20TransferErrorUiState(
@@ -3160,45 +3162,78 @@ class DecentralViewModel(
                 } finally {
                     _isLoadingKcc20.value = false
                 }
+                viewModelScope.launch {
+                    refreshKcc20TransactionsSuspend()
+                }
             }
         }
     }
 
     fun refreshKcc20Transactions() {
         viewModelScope.launch {
-            val account = activeAccount.value ?: return@launch
+            refreshKcc20TransactionsSuspend()
+        }
+    }
+
+    suspend fun refreshKcc20TransactionsSuspend() {
+        kcc20HistoryMutex.withLock {
+            val account = activeAccount.value ?: run {
+                _kcc20Transactions.value = emptyList()
+                return@withLock
+            }
             val network = _selectedNetwork.value
             // Guide §1 / §6.6: KCC-20 is only active on Kaspa Mainnet and Kaspa Testnet 10.
             if (isEvmNetwork(network) || network.contains("11")) {
                 _kcc20Transactions.value = emptyList()
-                return@launch
+                return@withLock
             }
             val isMainnet = network.contains("Mainnet", ignoreCase = true)
             val kascovNetwork = if (isMainnet) "mainnet" else "testnet-10"
+            val expectedPrefix = if (isMainnet) "kaspa:" else "kaspatest:"
             val walletAddress = if (isMainnet) {
                 getMainnetAddressForAccount(account)
             } else {
                 getTestnetAddressForAccount(account)
             }
-            if (walletAddress.isBlank()) return@launch
-            val walletPublicKeyHex = account.publicKeyHex
-            try {
-                val scanResult = Kcc20NoteScanner.scanWalletNotes(
-                    walletAddress = walletAddress,
-                    walletPublicKeyHex = walletPublicKeyHex,
-                    network = kascovNetwork,
-                    knownContractIds = _kcc20ContractIds.value
-                )
-                val txHistoryList = mutableListOf<Kcc20TransactionHistoryItem>()
-                txHistoryList.addAll(scanResult.historyItems)
+            if (walletAddress.isBlank() || !walletAddress.startsWith(expectedPrefix, ignoreCase = true)) {
+                _kcc20Transactions.value = emptyList()
+                return@withLock
+            }
 
-                for (id in _kcc20ContractIds.value) {
-                    val history = kcc20Service.fetchKcc20History(walletAddress, id).getOrNull()
-                    if (!history.isNullOrEmpty()) {
-                        txHistoryList.addAll(history)
+            try {
+                // Fetch KCC-20 history directly from Kascov indexer by wallet address (trades + owner transfers)
+                val historyResult = com.example.network.kaspa.Kcc20IndexerClient.fetchWalletHistory(
+                    walletAddress = walletAddress,
+                    network = kascovNetwork,
+                    context = getApplication()
+                )
+                historyResult.getOrNull()?.let { items ->
+                    if (items.isNotEmpty()) {
+                        com.example.network.kaspa.Kcc20IndexerClient.refreshCatalogImageCache(kascovNetwork)
                     }
                 }
-                _kcc20Transactions.value = txHistoryList.distinctBy { it.txId }.sortedByDescending { it.timestamp }
+                val existingForAddress = _kcc20Transactions.value.filter { item ->
+                    item.fromAddress.equals(walletAddress, ignoreCase = true) ||
+                        item.toAddress.equals(walletAddress, ignoreCase = true)
+                }
+                historyResult.onSuccess { indexedItems ->
+                    val merged = LinkedHashMap<String, Kcc20TransactionHistoryItem>()
+                    for (item in indexedItems) {
+                        val key = "${item.txId.lowercase()}:${item.tokenContractId.lowercase()}"
+                        merged[key] = item
+                    }
+                    // Preserve any freshly-broadcast local tx for this address if the indexer hasn't indexed it yet
+                    for (localItem in existingForAddress) {
+                        val key = "${localItem.txId.lowercase()}:${localItem.tokenContractId.lowercase()}"
+                        if (!merged.containsKey(key)) {
+                            merged[key] = localItem
+                        }
+                    }
+                    _kcc20Transactions.value = merged.values.sortedByDescending { it.timestamp }
+                }.onFailure {
+                    // Retain only items belonging to the active address
+                    _kcc20Transactions.value = existingForAddress.sortedByDescending { it.timestamp }
+                }
             } catch (_: Exception) {
             }
         }
@@ -3208,6 +3243,7 @@ class DecentralViewModel(
         refreshKaspaWallet(testnetAddress.value)
         refreshKrc20Tokens()
         refreshKcc20Tokens()
+        refreshKcc20Transactions()
     }
 
     fun refreshKrc20Tokens() {

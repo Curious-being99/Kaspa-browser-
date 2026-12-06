@@ -30,7 +30,8 @@ class KaspaWalletService(
                     .build()
                 chain.proceed(req)
             }
-    )
+    ),
+    private val candidateEndpointsProvider: ((String, String) -> List<String>)? = null
 ) {
     companion object {
         private const val API_MAINNET = "https://api.kaspa.org"
@@ -91,6 +92,7 @@ class KaspaWalletService(
     }
 
     fun getCandidateEndpoints(address: String, networkName: String = "Kaspa Mainnet"): List<String> {
+        candidateEndpointsProvider?.invoke(address, networkName)?.takeIf { it.isNotEmpty() }?.let { return it }
         val isMainnet = networkName.contains("Mainnet", ignoreCase = true)
         val isTestnet11 = !isMainnet && networkName.contains("Testnet 11", ignoreCase = true)
         val isTestnet = !isMainnet && (
@@ -106,18 +108,7 @@ class KaspaWalletService(
     }
 
     private fun getApiBase(address: String, networkName: String = "Kaspa Mainnet"): String {
-        val isMainnet = networkName.contains("Mainnet", ignoreCase = true)
-        val isTestnet11 = !isMainnet && networkName.contains("Testnet 11", ignoreCase = true)
-        val isTestnet = !isMainnet && (
-            networkName.contains("Testnet", ignoreCase = true) ||
-            networkName.contains("tn", ignoreCase = true) ||
-            address.startsWith("kaspatest:", ignoreCase = true)
-        )
-        return when {
-            isTestnet11 -> API_TESTNET_11
-            isTestnet -> API_TESTNET
-            else -> API_MAINNET
-        }
+        return getCandidateEndpoints(address, networkName).first()
     }
 
     private fun getNetworkName(address: String, networkName: String = "Kaspa Mainnet"): String {
@@ -564,7 +555,10 @@ class KaspaWalletService(
      * feerate buckets (Priority, Normal, Economy) and DAG finality conditions.
      */
     suspend fun fetchNetworkFeeEstimate(isTestnet: Boolean = true): KaspaTransactionEngine.KaspaNetworkFeeCondition = withContext(Dispatchers.IO) {
-        val apiBase = if (isTestnet) API_TESTNET else API_MAINNET
+        val apiBase = getApiBase(
+            address = if (isTestnet) "kaspatest:" else "kaspa:",
+            networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+        )
         var lowRate = 1L
         var normalRate = 10L
         var priorityRate = 20L

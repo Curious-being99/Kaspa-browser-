@@ -239,6 +239,292 @@ class Kcc20IndexerRegistryAndUiTest {
     }
 
     @Test
+    fun parseAddressHistoryResponsesCombinesTradesAndTransfersWithCuratedMetadata() {
+        val ownerPub = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+        val txTrade = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        val txSend = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        val txRecvUnlisted = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        val otherPub = "fedcba0987654321fedcba0987654321fedcba0987654321fedcba0987654321"
+        val marketCov = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+        val curatedList = mapOf(
+            kbCov to Kcc20TokenListEntry(
+                covenantId = kbCov,
+                name = "KaspaBrowser",
+                ticker = "KB",
+                decimals = 3,
+                network = "mainnet",
+                launchpad = "KaspaRocket"
+            )
+        )
+
+        val addrJson = """
+            {
+              "address": "$mainnetAddr",
+              "pubkey": "$ownerPub",
+              "owner": "00$ownerPub",
+              "tip_at_ms": 1765000010000,
+              "tip_daa": 100100,
+              "trades": [
+                {
+                  "txid": "$txTrade",
+                  "token_id": "$kbCov",
+                  "side": "buy",
+                  "base_amount": "12500",
+                  "quote_sompi": 50000000,
+                  "accepting_daa": 100090,
+                  "accepting_time_ms": 1765000005000,
+                  "counterparty_address": "$mainnetAddr",
+                  "market_covenant_id": "$marketCov"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // Include duplicate entry for txTrade (should be skipped in favor of authoritative trade),
+        // an outgoing send of KB with self-change back to owner (net outgoing = 4000 base units = 4 KB),
+        // and an incoming transfer of an unlisted covenant token.
+        val transfersJson = """
+            {
+              "transfers": [
+                {
+                  "txid": "$txTrade",
+                  "token_id": "$kbCov",
+                  "kind": "transfer",
+                  "accepting_daa": 100090,
+                  "market_activity": { "kind": "trade", "side": "buy", "market_id": "$marketCov" },
+                  "attribution": {
+                    "movements": [
+                      { "amount": 12500, "owner_from": "$marketCov", "owner_to": "00$ownerPub" }
+                    ]
+                  }
+                },
+                {
+                  "txid": "$txSend",
+                  "token_id": "$kbCov",
+                  "kind": "transfer",
+                  "accepting_daa": 100080,
+                  "attribution": {
+                    "movements": [
+                      { "amount": 4000, "owner_from": "00$ownerPub", "owner_to": "$otherPub" },
+                      { "amount": 6000, "owner_from": "00$ownerPub", "owner_to": "00$ownerPub" }
+                    ]
+                  }
+                },
+                {
+                  "txid": "$txRecvUnlisted",
+                  "token_id": "$unlistedCov",
+                  "kind": "transfer",
+                  "accepting_daa": 100050,
+                  "attribution": {
+                    "movements": [
+                      { "amount": 98765, "owner_from": "$otherPub", "owner_to": "p2pk:$ownerPub" }
+                    ]
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val history = Kcc20IndexerClient.parseAddressHistoryResponses(
+            walletAddress = mainnetAddr,
+            ownerPubKeyHex = ownerPub,
+            addrResponseBody = addrJson,
+            transfersResponseBody = transfersJson,
+            tokenList = curatedList
+        )
+
+        assertEquals(3, history.size)
+        // Sorted newest-first: txTrade (1765000005000), txSend (tip - 20*100 = 1765000008000 -> wait 100100-100080=20 -> 2000ms), txRecvUnlisted
+        val tradeItem = history.first { it.txId == txTrade }
+        assertEquals("BUY", tradeItem.operation)
+        assertEquals("KB", tradeItem.ticker)
+        assertEquals("12500", tradeItem.amountRaw)
+        assertEquals(12.5, tradeItem.amount, 0.0001)
+        assertEquals(1765000005000L, tradeItem.timestamp)
+
+        val sendItem = history.first { it.txId == txSend }
+        assertEquals("SEND", sendItem.operation)
+        assertEquals("KB", sendItem.ticker)
+        assertEquals("4000", sendItem.amountRaw) // change movement to self excluded
+        assertEquals(4.0, sendItem.amount, 0.0001)
+        assertEquals(1765000008000L, sendItem.timestamp)
+        assertEquals(mainnetAddr, sendItem.fromAddress)
+        assertEquals(otherPub, sendItem.toAddress)
+
+        val unlistedItem = history.first { it.txId == txRecvUnlisted }
+        assertEquals("RECEIVE", unlistedItem.operation)
+        assertEquals("", unlistedItem.ticker) // curated list does not have unlistedCov
+        assertEquals("98765", unlistedItem.amountRaw)
+        assertEquals(1765000005000L, unlistedItem.timestamp)
+    }
+
+    @Test
+    fun localHttpIndexerFetchesHistoryFromAddrAndTransfersByAddress() {
+        runBlocking {
+            val spk = KaspaTransactionEngine.decodeAddressToScriptPublicKey(mainnetAddr)
+            val ownerPub = spk.script.substring(2, 66).lowercase()
+            val tx1 = "1111111111111111111111111111111111111111111111111111111111111111"
+            val tx2 = "2222222222222222222222222222222222222222222222222222222222222222"
+            val otherPub = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+            val addrPayload = """
+                {
+                  "address": "$mainnetAddr",
+                  "pubkey": "$ownerPub",
+                  "owner": "00$ownerPub",
+                  "tip_at_ms": 1765000050000,
+                  "tip_daa": 200500,
+                  "trades": [
+                    {
+                      "txid": "$tx1",
+                      "token_id": "$kbCov",
+                      "side": "sell",
+                      "base_amount": "2500",
+                      "accepting_daa": 200490,
+                      "accepting_time_ms": 1765000049000,
+                      "counterparty_address": "$mainnetAddr",
+                      "market_covenant_id": "$otherPub"
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val transfersPayload = """
+                {
+                  "transfers": [
+                    {
+                      "txid": "$tx2",
+                      "token_id": "$kbCov",
+                      "kind": "transfer",
+                      "accepting_daa": 200400,
+                      "attribution": {
+                        "movements": [
+                          { "amount": 7500, "owner_from": "$otherPub", "owner_to": "00$ownerPub" }
+                        ]
+                      }
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            val capturedPaths = mutableListOf<String>()
+            val server = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+            val serverThread = thread(start = true) {
+                server.use { srv ->
+                    repeat(2) {
+                        val socket = srv.accept()
+                        socket.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                            val reqLine = reader.readLine().orEmpty()
+                            capturedPaths.add(reqLine)
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isBlank()) break
+                            }
+                            val body = if (reqLine.contains("/transfers")) transfersPayload else addrPayload
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            val headers = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                            s.getOutputStream().write(headers.toByteArray(Charsets.UTF_8))
+                            s.getOutputStream().write(bytes)
+                            s.getOutputStream().flush()
+                        }
+                    }
+                }
+            }
+
+            val res = Kcc20IndexerClient.fetchWalletHistory(
+                walletAddress = mainnetAddr,
+                network = "mainnet",
+                baseUrl = "http://127.0.0.1:${server.localPort}"
+            )
+            serverThread.join(4000L)
+
+            assertEquals(2, capturedPaths.size)
+            assertTrue(capturedPaths[0].contains("/data/mainnet/addr/"))
+            assertTrue(capturedPaths[1].contains("/data/mainnet/transfers?owner=$ownerPub"))
+
+            assertTrue(res.isSuccess)
+            val items = res.getOrThrow()
+            assertEquals(2, items.size)
+            assertEquals("SELL", items[0].operation)
+            assertEquals("KB", items[0].ticker)
+            assertEquals(2.5, items[0].amount, 0.0001)
+            assertEquals("RECEIVE", items[1].operation)
+            assertEquals("KB", items[1].ticker)
+            assertEquals(7.5, items[1].amount, 0.0001)
+        }
+    }
+
+    @Test
+    fun livePublicKascovIndexerFetchesRealAddressHistoryWithoutMocks() {
+        runBlocking {
+            val realMainnetHolder = "kaspa:qqya2p947hvssscce5kflu5fw77m3cvzj0aswman8lgltwl79pltx2dswnxuc"
+            val result = Kcc20IndexerClient.fetchWalletHistory(
+                walletAddress = realMainnetHolder,
+                network = "mainnet"
+            )
+            assertTrue("Expected live Kascov history fetch to succeed: $result", result.isSuccess)
+            val items = result.getOrThrow()
+            assertTrue("Expected live address to have recorded KCC-20 trades or transfers", items.isNotEmpty())
+            val first = items.first()
+            assertTrue(first.txId.matches(Regex("[0-9a-f]{64}")))
+            assertTrue(first.tokenContractId.matches(Regex("[0-9a-f]{64}")))
+            assertTrue(first.amountRaw.toBigIntegerOrNull()?.signum() ?: 0 > 0)
+        }
+    }
+
+    @Test
+    fun historyCardUiRendersOutgoingSignUnlistedBaseUnitsAndCuratedAmounts() {
+        val tx1 = "1111111111111111111111111111111111111111111111111111111111111111"
+        val tx2 = "2222222222222222222222222222222222222222222222222222222222222222"
+        val sendKb = Kcc20TransactionHistoryItem(
+            txId = tx1,
+            tokenContractId = kbCov,
+            ticker = "KB",
+            operation = "SEND",
+            amount = 4.5,
+            amountRaw = "4500",
+            fromAddress = mainnetAddr,
+            toAddress = "kaspa:qother",
+            timestamp = 1765000049000L,
+            status = "ACCEPTED",
+            feeKas = 0.0001
+        )
+        val recvUnknown = Kcc20TransactionHistoryItem(
+            txId = tx2,
+            tokenContractId = unlistedCov,
+            ticker = "",
+            operation = "RECEIVE",
+            amount = 98765.0,
+            amountRaw = "98765",
+            fromAddress = "kaspa:qother",
+            toAddress = mainnetAddr,
+            timestamp = 1765000010000L,
+            status = "ACCEPTED",
+            feeKas = 0.0001
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                Column {
+                    com.example.ui.Kcc20TransactionCard(tx = sendKb, isMainnet = true, onClick = {})
+                    com.example.ui.Kcc20TransactionCard(tx = recvUnknown, isMainnet = true, onClick = {})
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("kcc20_tx_item_${tx1.take(8)}").assertIsDisplayed()
+        composeRule.onNodeWithText("SEND KB", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("-4.5 KB", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("kcc20_tx_item_${tx2.take(8)}").assertIsDisplayed()
+        composeRule.onNodeWithText("RECEIVE Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("+98765 base units", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
     fun indexerErrorReturnsFailureAndUiShowsUnavailableNeverZero() {
         runBlocking {
             val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
@@ -380,4 +666,167 @@ class Kcc20IndexerRegistryAndUiTest {
         assertEquals("ICE", ice!!.ticker)
         assertEquals("testnet-10", ice.network)
     }
+
+    @Test
+    fun resolveOwnerPubKeyHexMatches66HexKascovSchemePrefixAndP2pk() {
+        val rawPub = "09d504283893da00305abec937cb62547fb040d28d0ff4802c611fa6770e7e17"
+        val kascovOwnerWithScheme = "00$rawPub"
+        val p2pkOwner = "p2pk:$rawPub"
+
+        val resolvedFromKascov = Kcc20KasivoService.resolveOwnerPubKeyHex(kascovOwnerWithScheme, rawPub)
+        assertEquals(rawPub, resolvedFromKascov)
+
+        val resolvedFromP2pk = Kcc20KasivoService.resolveOwnerPubKeyHex(p2pkOwner, rawPub)
+        assertEquals(rawPub, resolvedFromP2pk)
+
+        val resolvedDirect = Kcc20KasivoService.resolveOwnerPubKeyHex(rawPub, rawPub)
+        assertEquals(rawPub, resolvedDirect)
+    }
+
+    @Test
+    fun tokenImageUrlResolvedFromClaimedImageOrKascovFallback() {
+        val payloadWithImage = """
+            {
+              "address": "$mainnetAddr",
+              "network": "mainnet",
+              "token_holdings": [
+                {
+                  "token_id": "$unlistedCov",
+                  "balance": 1000,
+                  "claimed_name": "Test Image Token",
+                  "claimed_ticker": "TIT",
+                  "claimed_image": "https://example.com/token.png"
+                }
+              ]
+            }
+        """.trimIndent()
+        val tokens = Kcc20IndexerClient.parseAddressHoldingsResponse(payloadWithImage, emptyMap())
+        assertEquals(1, tokens.size)
+        val token = tokens.first()
+        assertEquals("https://example.com/token.png", token.imageUrl)
+
+        // Fallback when claimed_image is absent:
+        val payloadWithoutImage = """
+            {
+              "address": "$mainnetAddr",
+              "network": "mainnet",
+              "token_holdings": [
+                {
+                  "token_id": "$unlistedCov",
+                  "balance": 1000
+                }
+              ]
+            }
+        """.trimIndent()
+        val tokensFallback = Kcc20IndexerClient.parseAddressHoldingsResponse(payloadWithoutImage, emptyMap())
+        assertEquals(1, tokensFallback.size)
+        val tokenFallback = tokensFallback.first()
+        assertEquals("${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$unlistedCov", tokenFallback.imageUrl)
+    }
+
+    @Test
+    fun normalizeImageUrlSupportsListedImageRelativeAndIpfsAndCoilSvgDecoderIsRegistered() {
+        assertEquals(
+            "https://kascov.io/img/mainnet/$kbCov",
+            Kcc20IndexerClient.normalizeKcc20ImageUrl("/img/mainnet/$kbCov")
+        )
+        assertEquals(
+            "https://cdn.example.com/logo.svg",
+            Kcc20IndexerClient.normalizeKcc20ImageUrl("//cdn.example.com/logo.svg")
+        )
+        assertEquals(
+            "https://ipfs.io/ipfs/QmTestHash123/logo.png",
+            Kcc20IndexerClient.normalizeKcc20ImageUrl("ipfs://QmTestHash123/logo.png")
+        )
+
+        val listedPayload = """
+            {
+              "address": "$mainnetAddr",
+              "network": "mainnet",
+              "token_holdings": [
+                {
+                  "token_id": "$unlistedCov",
+                  "balance": 5000,
+                  "listed_image": "/img/mainnet/$unlistedCov.svg"
+                }
+              ]
+            }
+        """.trimIndent()
+        val parsed = Kcc20IndexerClient.parseAddressHoldingsResponse(listedPayload, emptyMap())
+        assertEquals(1, parsed.size)
+        assertEquals("${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$unlistedCov.svg", parsed[0].imageUrl)
+
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val loader = com.example.ui.Kcc20CoilImageLoader.get(context)
+        val hasSvgDecoder = loader.components.decoderFactories.any { it is coil.decode.SvgDecoder.Factory }
+        assertTrue("Expected Kcc20CoilImageLoader to register SvgDecoder.Factory", hasSvgDecoder)
+    }
+
+    @Test
+    fun everyCuratedAndLiveKascovTokenImageReturnsHttp200Image() {
+        Kcc20TokenListRepository.resetCacheForTests()
+        val curated = Kcc20TokenListRepository.loadTokenList()
+        assertTrue(curated.isNotEmpty())
+
+        fun fetchImageContentType(urlStr: String): Pair<Int, String> {
+            val conn = (java.net.URL(urlStr).openConnection() as java.net.HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 10000
+                setRequestProperty("User-Agent", "Kazium/1.0 (Android)")
+                setRequestProperty("Accept", "image/*,*/*;q=0.8")
+            }
+            return try {
+                val code = conn.responseCode
+                val contentType = conn.contentType?.lowercase().orEmpty()
+                conn.inputStream?.use { it.readBytes() }
+                code to contentType
+            } finally {
+                conn.disconnect()
+            }
+        }
+
+        for ((covId, entry) in curated) {
+            val url = entry.imageUrl
+            if (url != null) {
+                val (code, contentType) = fetchImageContentType(url)
+                assertEquals("Curated logo HTTP failed for ${entry.ticker} ($url)", 200, code)
+                assertTrue(
+                    "Curated logo Content-Type must be image/* for ${entry.ticker} ($url), got '$contentType'",
+                    contentType.startsWith("image/")
+                )
+            } else if (entry.network == "mainnet") {
+                throw AssertionError("Missing curated mainnet imageUrl for ${entry.ticker} ($covId)")
+            }
+        }
+
+        val liveTokens = runBlocking {
+            Kcc20IndexerClient.refreshCatalogImageCache("mainnet")
+            Kcc20IndexerClient.fetchWalletTokenHoldings(
+                walletAddress = "kaspa:qqya2p947hvssscce5kflu5fw77m3cvzj0aswman8lgltwl79pltx2dswnxuc",
+                network = "mainnet"
+            ).getOrThrow()
+        }
+        assertTrue("Expected live wallet tokens from Kascov", liveTokens.isNotEmpty())
+        for (tok in liveTokens) {
+            val (primary, fallback) = Kcc20IndexerClient.resolvePreferredTokenLogoUrl(
+                covenantId = tok.contractId,
+                isMainnet = true,
+                explicitUrl = tok.imageUrl,
+                listEntry = curated[tok.contractId]
+            )
+            val candidates = listOfNotNull(primary, fallback).distinct()
+            assertTrue("Expected at least one image candidate for ${tok.contractId}", candidates.isNotEmpty())
+            val resolvedOk = candidates.any { candidateUrl ->
+                val (code, ct) = fetchImageContentType(candidateUrl)
+                code == 200 && ct.startsWith("image/")
+            }
+            assertTrue(
+                "Expected at least one HTTP 200 image/* URL for ${tok.ticker.ifBlank { tok.contractId }}, checked $candidates",
+                resolvedOk
+            )
+        }
+    }
 }
+

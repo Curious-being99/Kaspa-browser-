@@ -15,6 +15,7 @@ import java.io.BufferedReader
 import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlin.math.pow
 
 /**
@@ -239,6 +240,18 @@ class Kcc20KasivoService(
                 ?: return cleanWalletPub.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
             if (raw.matches(Regex("[0-9a-f]{64}"))) {
                 return raw
+            }
+            if (raw.length == 66 && (raw.startsWith("00") || raw.startsWith("01"))) {
+                val candidatePub = raw.substring(2)
+                if (candidatePub.matches(Regex("[0-9a-f]{64}"))) {
+                    return candidatePub
+                }
+            }
+            if (raw.startsWith("p2pk:") || raw.startsWith("p2pk-schnorr:") || raw.startsWith("p2pk-ecdsa:")) {
+                val candidatePub = raw.substringAfter(":")
+                if (candidatePub.matches(Regex("[0-9a-f]{64}"))) {
+                    return candidatePub
+                }
             }
             if (raw.startsWith("kaspa:") || raw.startsWith("kaspatest:")) {
                 val spk = runCatching { KaspaTransactionEngine.decodeAddressToScriptPublicKey(raw) }.getOrNull()
@@ -784,88 +797,28 @@ class Kcc20KasivoService(
      */
     suspend fun fetchKcc20History(
         address: String,
-        tokenContractIdOrTicker: String
+        tokenContractIdOrTicker: String = ""
     ): Result<List<Kcc20TransactionHistoryItem>> = withContext(Dispatchers.IO) {
-        val identifier = tokenContractIdOrTicker.uppercase().trim()
-        val items = mutableListOf<Kcc20TransactionHistoryItem>()
-        val isTestnet = address.trim().lowercase().startsWith("kaspatest:")
-        val base = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
-        val dynamicEndpoints = if (isTestnet) {
-            listOf("$base/v1/testnet-10/kcc20", "https://api-tn10.kaspa.org")
-        } else {
-            listOf("$base/v1/mainnet/kcc20", "https://api.kaspa.org")
-        }
-
-        if (address.isNotBlank()) {
-            for (baseEndpoint in dynamicEndpoints) {
-                try {
-                    val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org") || baseEndpoint.startsWith(base)) {
-                        "$baseEndpoint/history?address=$address&contract=$identifier"
-                    } else {
-                        "$baseEndpoint/addresses/$address/full-transactions?limit=20"
-                    }
-
-                    val url = URL(endpointUrl)
-                    val conn = (url.openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 5000
-                        readTimeout = 5000
-                        setRequestProperty("Accept", "application/json")
-                        setRequestProperty("User-Agent", "KaspaBrowserWallet/1.0 (KCC-20 Indexer)")
-                    }
-
-                    try {
-                        if (conn.responseCode == 200) {
-                            val responseText = conn.inputStream.bufferedReader().use(BufferedReader::readText)
-                            val root = JSONObject(responseText)
-                            val resultArray = root.optJSONArray("items") ?: root.optJSONArray("result")
-                            if (resultArray != null) {
-                                for (i in 0 until resultArray.length()) {
-                                    val item = resultArray.getJSONObject(i)
-                                    val txId = item.optString("txId", item.optString("hash", ""))
-                                    val contractId = item.optString("contractId", identifier).trim().lowercase().removePrefix("0x")
-                                    val listedMeta = Kcc20TokenListRepository.findByCovenantId(contractId, context)
-                                    val tick = listedMeta?.ticker ?: ""
-                                    val op = item.optString("operation", item.optString("op", "TRANSFER")).uppercase()
-                                    val rawAmt = item.optString("amountRaw", item.optString("amt", "0"))
-                                    val from = item.optString("fromAddress", item.optString("from", ""))
-                                    val to = item.optString("toAddress", item.optString("to", ""))
-                                    val ts = item.optLong("timestamp", item.optLong("mtsAdd", System.currentTimeMillis()))
-                                    val status = item.optString("status", "ACCEPTED")
-                                    val dec = listedMeta?.decimals ?: 0
-                                    val doubleAmt = rawAmt.toBigDecimalOrNull()?.movePointLeft(dec)?.toDouble() ?: 0.0
-
-                                    items.add(
-                                        Kcc20TransactionHistoryItem(
-                                            txId = txId,
-                                            tokenContractId = contractId,
-                                            ticker = tick,
-                                            operation = op,
-                                            amount = doubleAmt,
-                                            amountRaw = rawAmt,
-                                            fromAddress = from,
-                                            toAddress = to,
-                                            timestamp = ts,
-                                            status = status,
-                                            feeKas = 0.0001,
-                                            protocolType = KaspaProtocolType.KCC20_COVENANT,
-                                            rawJson = item.toString(2)
-                                        )
-                                    )
-                                }
-                                if (items.isNotEmpty()) break
-                            }
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                } catch (_: Exception) {
-                    // Failover
+        val cleanAddr = address.trim()
+        if (cleanAddr.isBlank()) return@withContext Result.success(emptyList())
+        val net = if (cleanAddr.lowercase().startsWith("kaspatest:")) "testnet-10" else "mainnet"
+        val res = Kcc20IndexerClient.fetchWalletHistory(
+            walletAddress = cleanAddr,
+            network = net,
+            context = context
+        )
+        val filter = tokenContractIdOrTicker.trim().lowercase().removePrefix("0x")
+        res.map { list ->
+            val filtered = if (filter.isBlank()) {
+                list
+            } else {
+                list.filter { item ->
+                    item.tokenContractId.equals(filter, ignoreCase = true) ||
+                        (item.ticker.isNotBlank() && item.ticker.equals(filter, ignoreCase = true))
                 }
             }
+            filtered.sortedByDescending { it.timestamp }
         }
-
-        Result.success(items.sortedByDescending { it.timestamp })
     }
 
     /**
@@ -913,7 +866,9 @@ class Kcc20KasivoService(
         contractId: String,
         publicKeyHex: String,
         walletAddress: String? = null,
-        requiredAmountBaseUnits: BigInteger? = null
+        requiredAmountBaseUnits: BigInteger? = null,
+        indexerBaseOverride: String? = null,
+        restNodesOverride: List<String>? = null
     ): Result<List<KbKcc20StandardAssembler.SpendPiece>> = withContext(Dispatchers.IO) {
         val owner = publicKeyHex.trim().lowercase().removePrefix("0x")
         val tokenId = contractId.trim().lowercase().removePrefix("0x")
@@ -926,7 +881,7 @@ class Kcc20KasivoService(
         val normalizedAddress = walletAddress?.trim()?.lowercase()
         val network = if (normalizedAddress?.startsWith("kaspatest:") == true) "testnet-10" else "mainnet"
         val networkPrefix = if (network == "testnet-10") "kaspatest" else "kaspa"
-        val restNodes = if (network == "testnet-10") {
+        val restNodes = restNodesOverride?.takeIf { it.isNotEmpty() } ?: if (network == "testnet-10") {
             listOf("https://api-tn10.kaspa.org")
         } else {
             listOf("https://api.kaspa.org")
@@ -1028,7 +983,7 @@ class Kcc20KasivoService(
                     JSONArray(trimmed)
                 } else {
                     val root = JSONObject(trimmed)
-                    for (histKey in listOf("history", "transfers", "items", "result", "events")) {
+                    for (histKey in listOf("history", "transfers", "items", "result", "events", "trades", "covenants", "token_holdings")) {
                         root.optJSONArray(histKey)?.let { arr ->
                             for (k in 0 until arr.length()) {
                                 val row = arr.optJSONObject(k) ?: continue
@@ -1288,11 +1243,12 @@ class Kcc20KasivoService(
             }
 
             // Stage 2: Query address-scoped Kascov endpoints FIRST
-            val indexerBase = Kcc20IndexerConfig.INDEXER_BASE_URL.trimEnd('/')
+            val indexerBase = (indexerBaseOverride ?: Kcc20IndexerConfig.INDEXER_BASE_URL).trimEnd('/')
             if (!normalizedAddress.isNullOrBlank()) {
+                val encodedAddr = URLEncoder.encode(normalizedAddress, Charsets.UTF_8.name())
                 val userScopedEndpoints = listOf(
-                    "$indexerBase/data/$network/address/$normalizedAddress/cells",
-                    "$indexerBase/v1/$network/kcc20/address/$normalizedAddress/token/$tokenId"
+                    "$indexerBase/data/$network/addr/$encodedAddr.json",
+                    "$indexerBase/data/$network/addr/$normalizedAddress.json"
                 )
                 val userRecords = mutableListOf<JSONObject>()
                 coroutineScope {
@@ -1309,8 +1265,21 @@ class Kcc20KasivoService(
                 }
             }
 
-            // Stage 3: Fallback to token-wide Kascov cells endpoint (strictly reject ownerless rows)
+            // Stage 3: Fallback to token-wide Kascov cells endpoint (owner-filtered first, then full list)
             if (pieces.isEmpty() || (requiredAmountBaseUnits != null && !piecesCoverRequired(pieces, requiredAmountBaseUnits))) {
+                val ownerFilteredUrl = "$indexerBase/data/$network/token/$tokenId/cells?owner=00$owner"
+                val ownerFilteredPayload = fetchKascovJson(ownerFilteredUrl)
+                if (ownerFilteredPayload != null) {
+                    val ownerTokenRecords = mutableListOf<JSONObject>()
+                    parseEndpointPayload(ownerFilteredPayload, ownerTokenRecords, discoveredTxIds)
+                    processCellRecords(ownerTokenRecords, allowMissingOwner = false)
+                }
+                val ownerFilteredSatisfied = pieces.isNotEmpty() &&
+                    (requiredAmountBaseUnits == null || piecesCoverRequired(pieces, requiredAmountBaseUnits))
+                if (ownerFilteredSatisfied) {
+                    return@withContext Result.success(pieces)
+                }
+
                 val tokenPayload = fetchKascovJson("$indexerBase/data/$network/token/$tokenId/cells")
                 if (tokenPayload != null) {
                     val tokenRecords = mutableListOf<JSONObject>()

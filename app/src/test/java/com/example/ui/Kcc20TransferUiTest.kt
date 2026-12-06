@@ -210,4 +210,162 @@ class Kcc20TransferUiTest {
 
         assertTrue(confirmed)
     }
+
+    @Test
+    fun confirmKcc20SendDialogRequiresPasswordWhenBiometricInactiveAndRejectsWrongPassword() {
+        var confirmedCount = 0
+        val token = sampleToken()
+        val recipient = "kaspa:qzrsq2mfj9sf7uye3u5q7juejzlr0axk5jz9fpg4vqe76erdyvxxze84k9nk7"
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConfirmKcc20SendDialog(
+                    token = token,
+                    recipientAddress = recipient,
+                    amountDisplay = "5",
+                    selectedNetwork = "Kaspa Mainnet",
+                    isSending = false,
+                    hasPassword = true,
+                    biometricsEnabled = false,
+                    onVerifyPassword = { pwd, cb -> cb(pwd == "CorrectPass!2026") },
+                    onConfirm = { confirmedCount++ },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("kcc20_confirm_security_card").assertIsDisplayed()
+        composeRule.onNodeWithText("Password Authorization Required").assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_confirm_password_input").performScrollTo().assertIsDisplayed()
+
+        // Blank password rejected
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("kcc20_confirm_auth_error").performScrollTo().assertIsDisplayed()
+        assertEquals(0, confirmedCount)
+
+        // Wrong password rejected
+        composeRule.onNodeWithTag("kcc20_confirm_password_input").performScrollTo().performTextInput("wrong-pwd")
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Incorrect wallet password", substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(0, confirmedCount)
+
+        // Valid password authorizes confirm
+        composeRule.onNodeWithTag("kcc20_confirm_password_input").performScrollTo().performTextReplacement("CorrectPass!2026")
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, confirmedCount)
+    }
+
+    @Test
+    fun confirmKcc20SendDialogUsesBiometricWhenActiveAndFallsBackToPasswordOnError() {
+        var confirmedCount = 0
+        var biometricTriggerCount = 0
+        var shouldSucceedBiometric = false
+        val token = sampleToken()
+        val recipient = "kaspa:qzrsq2mfj9sf7uye3u5q7juejzlr0axk5jz9fpg4vqe76erdyvxxze84k9nk7"
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConfirmKcc20SendDialog(
+                    token = token,
+                    recipientAddress = recipient,
+                    amountDisplay = "10",
+                    selectedNetwork = "Kaspa Mainnet",
+                    isSending = false,
+                    hasPassword = true,
+                    biometricsEnabled = true,
+                    onVerifyPassword = { pwd, cb -> cb(pwd == "FallbackSecret99") },
+                    isDeviceLockAvailableOverride = { true },
+                    authenticateBiometricOverride = { _, _, _, onSuccess, onError ->
+                        biometricTriggerCount++
+                        if (shouldSucceedBiometric) onSuccess()
+                        else onError("Hardware biometric cancelled")
+                    },
+                    onConfirm = { confirmedCount++ },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Biometric Authorization Active").assertIsDisplayed()
+
+        // First click: biometric fails -> switches smoothly to wallet password fallback
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, biometricTriggerCount)
+        assertEquals(0, confirmedCount)
+        composeRule.onNodeWithText("Hardware biometric cancelled. Enter your wallet password below.").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_confirm_password_input").performScrollTo().performTextInput("FallbackSecret99")
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, confirmedCount)
+    }
+
+    @Test
+    fun confirmKcc20SendDialogAuthorizesDirectlyOnBiometricSuccess() {
+        var directBioConfirmed = false
+        val token = sampleToken()
+        val recipient = "kaspa:qzrsq2mfj9sf7uye3u5q7juejzlr0axk5jz9fpg4vqe76erdyvxxze84k9nk7"
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConfirmKcc20SendDialog(
+                    token = token,
+                    recipientAddress = recipient,
+                    amountDisplay = "10",
+                    selectedNetwork = "Kaspa Mainnet",
+                    isSending = false,
+                    hasPassword = true,
+                    biometricsEnabled = true,
+                    onVerifyPassword = { _, cb -> cb(false) },
+                    isDeviceLockAvailableOverride = { true },
+                    authenticateBiometricOverride = { _, _, _, onSuccess, _ -> onSuccess() },
+                    onConfirm = { directBioConfirmed = true },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Biometric Authorization Active").assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(directBioConfirmed)
+    }
+
+    @Test
+    fun confirmKcc20SendDialogFallsBackToPasswordWhenBiometricToggleEnabledButDeviceLockUnavailable() {
+        val token = sampleToken()
+        val recipient = "kaspa:qzrsq2mfj9sf7uye3u5q7juejzlr0axk5jz9fpg4vqe76erdyvxxze84k9nk7"
+        var confirmed = false
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                ConfirmKcc20SendDialog(
+                    token = token,
+                    recipientAddress = recipient,
+                    amountDisplay = "2",
+                    selectedNetwork = "Kaspa Mainnet",
+                    isSending = false,
+                    hasPassword = true,
+                    biometricsEnabled = true,
+                    onVerifyPassword = { pwd, cb -> cb(pwd == "DeviceFallback1") },
+                    isDeviceLockAvailableOverride = { false },
+                    onConfirm = { confirmed = true },
+                    onDismiss = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText("Password Authorization Required").assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_confirm_password_input").performScrollTo().performTextInput("DeviceFallback1")
+        composeRule.onNodeWithTag("kcc20_confirm_send_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(confirmed)
+    }
 }
+

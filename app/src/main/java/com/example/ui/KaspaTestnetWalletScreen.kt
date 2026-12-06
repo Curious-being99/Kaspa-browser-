@@ -147,7 +147,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
-import coil.compose.SubcomposeAsyncImage
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -212,6 +211,7 @@ fun KaspaTestnetWalletScreen(
 
     val walletState by viewModel.kaspaWalletState.collectAsState()
     val testnetAddress by viewModel.testnetAddress.collectAsState()
+    val mainnetAddress by viewModel.mainnetAddress.collectAsState()
     val activeAccount by viewModel.activeAccount.collectAsState()
     val allAccounts by viewModel.allAccounts.collectAsState()
     val networkFeeCondition by viewModel.networkFeeCondition.collectAsState()
@@ -255,6 +255,7 @@ fun KaspaTestnetWalletScreen(
         }
     }
     val isMainnet = selectedNetwork.contains("Mainnet", ignoreCase = true)
+    val currentWalletAddress = if (isMainnet) (mainnetAddress.ifBlank { viewModel.getMainnetAddressForAccount(activeAccount) }) else (testnetAddress.ifBlank { viewModel.getTestnetAddressForAccount(activeAccount) })
 
     val currentPhotoTheme by viewModel.currentPhotoTheme.collectAsState()
     val isAutoRotatePhotoTheme by viewModel.isAutoRotatePhotoTheme.collectAsState()
@@ -268,6 +269,7 @@ fun KaspaTestnetWalletScreen(
     }
 
     val isLocked by viewModel.isWalletLocked.collectAsState()
+    val hasWalletPassword by viewModel.hasWalletPassword.collectAsState()
     val biometricsEnabled by viewModel.biometricsEnabled.collectAsState()
     val activeAccountLegacyWarning by viewModel.activeAccountLegacyWarning.collectAsState()
     val legacyMigrationReview by viewModel.legacyMigrationReview.collectAsState()
@@ -485,6 +487,12 @@ fun KaspaTestnetWalletScreen(
             viewModel.refreshNetworkFeeCondition()
             // Dynamically sync fee rate with live RPC network conditions
             selectedSompiPerMass = maxOf(KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM, networkFeeCondition.normalFeerate)
+        }
+    }
+
+    LaunchedEffect(showTransactionHistoryScreen) {
+        if (showTransactionHistoryScreen && activeAccount != null) {
+            viewModel.refreshKcc20Transactions()
         }
     }
 
@@ -715,9 +723,9 @@ fun KaspaTestnetWalletScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                if (testnetAddress.isNotBlank()) {
+                                if (currentWalletAddress.isNotBlank()) {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Wallet Address", testnetAddress))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Wallet Address", currentWalletAddress))
                                     scope.launch {
                                         snackbarHostState.showSnackbar("Address copied to clipboard!")
                                     }
@@ -731,7 +739,7 @@ fun KaspaTestnetWalletScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = if (testnetAddress.isNotBlank()) testnetAddress else "Deriving address...",
+                                text = if (currentWalletAddress.isNotBlank()) currentWalletAddress else "Deriving address...",
                                 fontSize = 10.5.sp,
                                 color = TextSecondary,
                                 fontFamily = FontFamily.Monospace,
@@ -873,7 +881,8 @@ fun KaspaTestnetWalletScreen(
                             kcc20AmountInput = ""
                             selectedSendKcc20Token = token
                         }
-                    }
+                    },
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
             }
         }
@@ -912,12 +921,19 @@ fun KaspaTestnetWalletScreen(
                             color = TextPrimary
                         )
                         Text(
-                            text = "${walletState.recentTransactions.size} transactions",
+                            text = "${walletState.recentTransactions.size + kcc20Transactions.size} transactions",
                             fontSize = 11.sp,
                             color = TextSecondary
                         )
                     }
-                    IconButton(onClick = { viewModel.refreshTestnetWallet() }) {
+                    IconButton(onClick = {
+                        viewModel.refreshTestnetWallet()
+                        if (currentWalletAddress.isNotBlank()) {
+                            viewModel.refreshKaspaWallet(currentWalletAddress)
+                        }
+                        viewModel.refreshKcc20Tokens()
+                        viewModel.refreshKcc20Transactions()
+                    }) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh transactions",
@@ -1167,6 +1183,7 @@ fun KaspaTestnetWalletScreen(
         if (selectedKcc20TxForDetails != null) {
             Kcc20TransactionDetailDialog(
                 tx = selectedKcc20TxForDetails!!,
+                isMainnet = isMainnet,
                 onCopyTxId = { txId ->
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     clipboard.setPrimaryClip(ClipData.newPlainText("KCC-20 Transaction ID", txId))
@@ -1213,6 +1230,7 @@ fun KaspaTestnetWalletScreen(
         if (selectedKcc20TokenForDetails != null) {
             Kcc20TokenDetailSheet(
                 token = selectedKcc20TokenForDetails!!,
+                isMainnet = isMainnet,
                 onDismiss = { selectedKcc20TokenForDetails = null },
                 onSendToken = { token ->
                     if (isLegacyWalletFlagged) {
@@ -1295,7 +1313,7 @@ fun KaspaTestnetWalletScreen(
     if (selectedSendKcc20Token != null) {
         SendKcc20ModalDialog(
             token = selectedSendKcc20Token!!,
-            senderAddress = testnetAddress,
+            senderAddress = currentWalletAddress,
             gasBalanceKas = walletState.balanceKas,
             selectedNetwork = selectedNetwork,
             transferState = kcc20TransferState,
@@ -1320,6 +1338,11 @@ fun KaspaTestnetWalletScreen(
             amountDisplay = kcc20AmountInput.trim(),
             selectedNetwork = selectedNetwork,
             isSending = kcc20TransferState.isSending,
+            hasPassword = hasWalletPassword,
+            biometricsEnabled = biometricsEnabled,
+            onVerifyPassword = { password, callback ->
+                viewModel.unlockWalletWithPassword(password, callback)
+            },
             onConfirm = {
                 showConfirmKcc20SendDialog = false
                 viewModel.sendKcc20Transaction(
@@ -1709,7 +1732,7 @@ private fun QuickActionButton(
 }
 
 @Composable
-private fun HistoryTabContent(
+internal fun HistoryTabContent(
     transactions: List<KaspaTransactionItem>,
     kcc20Transactions: List<Kcc20TransactionHistoryItem> = emptyList(),
     isLoading: Boolean,
@@ -1745,7 +1768,6 @@ private fun HistoryTabContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -1908,9 +1930,14 @@ private fun HistoryTabContent(
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
                             )
                         }
-                        items(txs, key = { it.txId }) { tx ->
-                            Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)) {
-                                Kcc20TransactionCard(tx = tx, onClick = { onOpenKcc20Tx(tx) })
+                        items(txs, key = { "${it.txId}_${it.tokenContractId}_${it.operation}" }) { tx ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Kcc20TransactionCard(tx = tx, isMainnet = isMainnet, onClick = { onOpenKcc20Tx(tx) })
                             }
                         }
                     }
@@ -2082,9 +2109,14 @@ private fun HistoryTabContent(
                             }
                         }
                     }
-                    items(kcc20Transactions, key = { "kcc20_${it.txId}" }) { tx ->
-                        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp)) {
-                            Kcc20TransactionCard(tx = tx, onClick = { onOpenKcc20Tx(tx) })
+                    items(kcc20Transactions, key = { "kcc20_${it.txId}_${it.tokenContractId}_${it.operation}" }) { tx ->
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Kcc20TransactionCard(tx = tx, isMainnet = isMainnet, onClick = { onOpenKcc20Tx(tx) })
                         }
                     }
                     if (filteredTransactions.isNotEmpty()) {
@@ -2256,8 +2288,9 @@ private fun TransactionCard(
 }
 
 @Composable
-private fun Kcc20TransactionCard(
+internal fun Kcc20TransactionCard(
     tx: Kcc20TransactionHistoryItem,
+    isMainnet: Boolean = false,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2270,17 +2303,53 @@ private fun Kcc20TransactionCard(
     val statusBg = if (isAccepted) KaspaTea.copy(alpha = 0.15f) else AmberCentral.copy(alpha = 0.15f)
     val statusColor = if (isAccepted) KaspaTea else AmberCentral
 
+    val cleanCov = tx.tokenContractId.trim().lowercase().removePrefix("0x")
+    val listEntry = remember(cleanCov) {
+        if (cleanCov.matches(Regex("[0-9a-f]{64}"))) {
+            com.example.network.kaspa.Kcc20TokenListRepository.findByCovenantId(cleanCov, context)
+        } else null
+    }
+    val isUnknownToken = tx.ticker.isBlank()
+    val displayTitle = if (isUnknownToken) {
+        val shortCov = cleanCov.take(8).ifBlank { "covenant" }
+        "${tx.operation} Unknown token $shortCov"
+    } else {
+        "${tx.operation} ${tx.ticker}"
+    }
+    val opUpper = tx.operation.trim().uppercase()
+    val isOutgoing = opUpper == "SEND" || opUpper == "SELL" || opUpper == "SPEND" || opUpper == "BURN"
+    val isIncoming = opUpper == "RECEIVE" || opUpper == "BUY" || opUpper == "MINT"
+    val signPrefix = when {
+        isOutgoing -> "-"
+        isIncoming -> "+"
+        else -> ""
+    }
+    val amountColor = if (isOutgoing) RedTamper else KaspaTea
+    val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
+    val amountDisplay = when {
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
+        else -> {
+            val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
+            "$signPrefix$formattedNum ${tx.ticker}"
+        }
+    }
+    val badgeText = if (!isUnknownToken) tx.ticker.take(2).uppercase() else "?"
+
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(10.dp),
         color = SurfaceDark,
         border = BorderStroke(1.dp, SurfaceCardBorder.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth().testTag("kcc20_tx_item_${tx.txId.take(8)}")
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 420.dp)
+            .testTag("kcc20_tx_item_${tx.txId.take(8)}")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2288,41 +2357,37 @@ private fun Kcc20TransactionCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Box(
-                        modifier = Modifier
-                            .size(32.dp)
-                            .clip(CircleShape)
-                            .background(KaspaTea.copy(alpha = 0.12f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Token,
-                            contentDescription = "KCC-20 Token",
-                            tint = KaspaTea,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                    Kcc20TokenAvatar(
+                        covenantId = cleanCov,
+                        explicitImageUrl = listEntry?.imageUrl,
+                        isMainnet = isMainnet,
+                        badgeText = badgeText,
+                        contentDescription = "$displayTitle token icon",
+                        size = 28.dp,
+                        fontSize = 10.sp
+                    )
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
                     Column(modifier = Modifier.weight(1f, fill = false)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "${tx.operation} ${tx.ticker}",
-                                fontSize = 13.5.sp,
+                                text = displayTitle,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
                                 color = KaspaTea.copy(alpha = 0.15f)
                             ) {
                                 Text(
                                     text = "KCC-20",
-                                    fontSize = 8.5.sp,
+                                    fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = KaspaTea,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
@@ -2331,7 +2396,7 @@ private fun Kcc20TransactionCard(
                         }
                         Text(
                             text = dateStr,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             color = TextMuted,
                             maxLines = 1,
                             softWrap = false
@@ -2339,14 +2404,14 @@ private fun Kcc20TransactionCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
 
                 Column(horizontalAlignment = Alignment.End) {
                     Text(
-                        text = "${if (tx.amount > 0) "+" else ""}%.4f %s".format(tx.amount, tx.ticker),
-                        fontSize = 13.5.sp,
+                        text = amountDisplay,
+                        fontSize = 12.5.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = KaspaTea,
+                        color = amountColor,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -2357,20 +2422,20 @@ private fun Kcc20TransactionCard(
                     ) {
                         Text(
                             text = tx.status.uppercase(),
-                            fontSize = 9.sp,
+                            fontSize = 8.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = statusColor,
                             maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.5.dp)
                         )
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
             HorizontalDivider(color = SurfaceCardBorder.copy(alpha = 0.25f), thickness = 0.5.dp)
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -2383,7 +2448,7 @@ private fun Kcc20TransactionCard(
                 ) {
                     Text(
                         text = "Tx: ${if (tx.txId.length > 18) "${tx.txId.take(10)}...${tx.txId.takeLast(6)}" else tx.txId}",
-                        fontSize = 10.sp,
+                        fontSize = 9.5.sp,
                         fontFamily = FontFamily.Monospace,
                         color = TextSecondary,
                         maxLines = 1,
@@ -2395,7 +2460,7 @@ private fun Kcc20TransactionCard(
                         contentDescription = "Copy Transaction ID",
                         tint = KaspaTea.copy(alpha = 0.8f),
                         modifier = Modifier
-                            .size(13.dp)
+                            .size(12.dp)
                             .clickable {
                                 clipboardManager.setText(AnnotatedString(tx.txId))
                                 android.widget.Toast.makeText(context, "TxID copied!", android.widget.Toast.LENGTH_SHORT).show()
@@ -2404,8 +2469,8 @@ private fun Kcc20TransactionCard(
                 }
 
                 Text(
-                    text = "Covenant Indexer",
-                    fontSize = 10.sp,
+                    text = "Kascov Indexer",
+                    fontSize = 9.5.sp,
                     color = TextMuted
                 )
             }
@@ -2416,19 +2481,53 @@ private fun Kcc20TransactionCard(
 @Composable
 private fun Kcc20TransactionDetailDialog(
     tx: Kcc20TransactionHistoryItem,
+    isMainnet: Boolean = false,
     onCopyTxId: (String) -> Unit,
     onViewOnExplorer: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val dateStr = remember(tx.timestamp) {
         val sdf = SimpleDateFormat("MMM dd, yyyy HH:mm:ss", Locale.getDefault())
         sdf.format(Date(if (tx.timestamp > 1000000000000L) tx.timestamp else tx.timestamp * 1000L))
     }
     val isAccepted = tx.status.contains("ACCEPT", true) || tx.status.contains("CONFIRM", true) || tx.status.contains("SUCCESS", true)
+    val cleanCov = tx.tokenContractId.trim().lowercase().removePrefix("0x")
+    val listEntry = remember(cleanCov) {
+        if (cleanCov.matches(Regex("[0-9a-f]{64}"))) {
+            com.example.network.kaspa.Kcc20TokenListRepository.findByCovenantId(cleanCov, context)
+        } else null
+    }
+    val isUnknownToken = tx.ticker.isBlank()
+    val displaySubtitle = if (isUnknownToken) {
+        val shortCov = cleanCov.take(8).ifBlank { "covenant" }
+        "${tx.operation} Unknown token $shortCov"
+    } else {
+        "${tx.operation} ${tx.ticker}"
+    }
+    val opUpper = tx.operation.trim().uppercase()
+    val isOutgoing = opUpper == "SEND" || opUpper == "SELL" || opUpper == "SPEND" || opUpper == "BURN"
+    val isIncoming = opUpper == "RECEIVE" || opUpper == "BUY" || opUpper == "MINT"
+    val signPrefix = when {
+        isOutgoing -> "-"
+        isIncoming -> "+"
+        else -> ""
+    }
+    val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
+    val amountDisplay = when {
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
+        else -> {
+            val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
+            "$signPrefix$formattedNum ${tx.ticker}"
+        }
+    }
+    val badgeText = if (!isUnknownToken) tx.ticker.take(2).uppercase() else "?"
 
     AlertDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(dismissOnClickOutside = true, dismissOnBackPress = true),
+        modifier = Modifier.widthIn(max = 400.dp),
         containerColor = SurfaceDark,
         title = {
             Row(
@@ -2437,11 +2536,14 @@ private fun Kcc20TransactionDetailDialog(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Token,
-                        contentDescription = null,
-                        tint = KaspaTea,
-                        modifier = Modifier.size(22.dp)
+                    Kcc20TokenAvatar(
+                        covenantId = cleanCov,
+                        explicitImageUrl = listEntry?.imageUrl,
+                        isMainnet = isMainnet,
+                        badgeText = badgeText,
+                        contentDescription = "$displaySubtitle icon",
+                        size = 28.dp,
+                        fontSize = 10.sp
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -2483,17 +2585,17 @@ private fun Kcc20TransactionDetailDialog(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "${tx.operation} ${tx.ticker}",
+                            text = displaySubtitle,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = TextSecondary
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "%.4f %s".format(tx.amount, tx.ticker),
+                            text = amountDisplay,
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = KaspaTea
+                            color = if (isOutgoing) RedTamper else KaspaTea
                         )
                         Text(
                             text = "Standard: KCC-20 Kaspa Covenant Token",
@@ -7499,6 +7601,7 @@ internal fun Kcc20WalletAssetsCard(
     isUnavailable: Boolean,
     isMainnet: Boolean,
     isLegacyWalletFlagged: Boolean = false,
+    modifier: Modifier = Modifier,
     onRefresh: () -> Unit,
     onSelectToken: (com.example.network.kaspa.Kcc20WalletToken) -> Unit,
     onSendToken: (com.example.network.kaspa.Kcc20WalletToken) -> Unit
@@ -7511,27 +7614,28 @@ internal fun Kcc20WalletAssetsCard(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp)
-            .background(SurfaceCard, RoundedCornerShape(18.dp))
-            .border(1.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .widthIn(max = 400.dp)
+            .padding(horizontal = 22.dp, vertical = 2.dp)
+            .background(SurfaceCard, RoundedCornerShape(14.dp))
+            .border(1.dp, SurfaceCardBorder, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("wallet_kcc20_assets_card")
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 4.dp),
+                .padding(bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
                 stringResource(R.string.kcc20_assets_title),
                 color = TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 1.1.sp
+                letterSpacing = 1.sp
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -7539,7 +7643,7 @@ internal fun Kcc20WalletAssetsCard(
             ) {
                 if (isLoading && activeKcc20Tokens.isNotEmpty()) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(13.dp),
                         color = KaspaTea,
                         strokeWidth = 1.5.dp
                     )
@@ -7547,14 +7651,14 @@ internal fun Kcc20WalletAssetsCard(
                 IconButton(
                     onClick = onRefresh,
                     modifier = Modifier
-                        .size(48.dp)
+                        .size(34.dp)
                         .testTag("wallet_kcc20_refresh_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = "Refresh KCC-20 token balances",
                         tint = KaspaTea,
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(15.dp)
                     )
                 }
             }
@@ -7564,20 +7668,20 @@ internal fun Kcc20WalletAssetsCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(vertical = 8.dp),
+                    .padding(vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Icon(
                     imageVector = Icons.Default.ErrorOutline,
                     contentDescription = stringResource(R.string.kcc20_token_balances_unavailable),
                     tint = AmberCentral,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(15.dp)
                 )
-                Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = stringResource(R.string.kcc20_token_balances_unavailable),
                     color = AmberCentral,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.testTag("wallet_kcc20_unavailable_text")
                 )
@@ -7586,28 +7690,28 @@ internal fun Kcc20WalletAssetsCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp),
+                    .height(28.dp),
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (isLoading) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
+                            modifier = Modifier.size(11.dp),
                             color = KaspaTea,
                             strokeWidth = 1.5.dp
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = stringResource(R.string.kcc20_syncing_tokens),
                             color = TextSecondary,
-                            fontSize = 12.sp
+                            fontSize = 11.5.sp
                         )
                     }
                 } else {
                     Text(
                         text = stringResource(R.string.kcc20_no_tokens_found),
                         color = TextSecondary,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp
                     )
                 }
             }
@@ -7629,132 +7733,84 @@ internal fun Kcc20WalletAssetsCard(
                     "$rawIntStr base units"
                 }
                 val badgeText = if (isKnown) token.ticker.take(2).uppercase() else "?"
-                val resolvedLogoUrl = if (isKnown && !token.imageUrl.isNullOrBlank()) token.imageUrl else null
 
                 key(cleanCov.ifBlank { "$index" }) {
                     if (index > 0) {
-                        HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 10.dp))
+                        HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 6.dp))
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable { onSelectToken(token) }
-                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .padding(vertical = 2.dp, horizontal = 2.dp)
                             .testTag("wallet_kcc20_token_row_${cleanCov.take(8)}")
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(KaspaTea.copy(alpha = 0.12f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (!resolvedLogoUrl.isNullOrBlank()) {
-                                SubcomposeAsyncImage(
-                                    model = resolvedLogoUrl,
-                                    contentDescription = "$displayName logo",
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .clip(CircleShape)
-                                        .border(1.dp, SurfaceCardBorder, CircleShape),
-                                    contentScale = ContentScale.Crop,
-                                    loading = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(KaspaTea.copy(alpha = 0.12f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = badgeText,
-                                                color = KaspaTea,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    },
-                                    error = {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .background(KaspaTea.copy(alpha = 0.12f)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = badgeText,
-                                                color = KaspaTea,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                )
-                            } else {
-                                Text(
-                                    text = badgeText,
-                                    color = KaspaTea,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Kcc20TokenAvatar(
+                            covenantId = token.contractId,
+                            explicitImageUrl = token.imageUrl,
+                            isMainnet = isMainnet,
+                            badgeText = badgeText,
+                            contentDescription = "$displayName logo",
+                            size = 32.dp,
+                            fontSize = 11.sp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = displayName,
                                 color = TextPrimary,
-                                fontSize = 13.5.sp,
+                                fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             if (isDuplicateTicker) {
-                                Spacer(modifier = Modifier.height(2.dp))
+                                Spacer(modifier = Modifier.height(1.dp))
                                 Text(
                                     text = cleanCov,
                                     color = AmberCentral,
-                                    fontSize = 10.sp,
+                                    fontSize = 9.5.sp,
                                     fontFamily = FontFamily.Monospace,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("wallet_kcc20_covenant_id_${cleanCov.take(8)}")
                                 )
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(1.dp))
                             Text(
                                 text = shownAmountText,
                                 color = KaspaTea,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             if (token.outpoints.isNotEmpty()) {
                                 Text(
                                     text = "${token.outpoints.size} UTXO${if (token.outpoints.size == 1) "" else "s"}",
                                     color = TextMuted,
-                                    fontSize = 10.sp
+                                    fontSize = 9.5.sp
                                 )
                             } else if ((token.holderCount ?: 0L) > 0L) {
                                 Text(
                                     text = "${token.holderCount} UTXO${if (token.holderCount == 1L) "" else "s"}",
                                     color = TextMuted,
-                                    fontSize = 10.sp
+                                    fontSize = 9.5.sp
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         IconButton(
                             onClick = { onSendToken(token) },
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(36.dp)
                                 .testTag("wallet_kcc20_card_send_${cleanCov.take(8)}")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = if (isKnown) "Send ${token.ticker}" else "Send Unknown token ${cleanCov.take(8)}",
                                 tint = if (isLegacyWalletFlagged) KaspaTea.copy(alpha = 0.35f) else KaspaTea,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
@@ -7768,6 +7824,7 @@ internal fun Kcc20WalletAssetsCard(
 @Composable
 fun Kcc20TokenDetailSheet(
     token: com.example.network.kaspa.Kcc20WalletToken,
+    isMainnet: Boolean = true,
     onDismiss: () -> Unit,
     onSendToken: (com.example.network.kaspa.Kcc20WalletToken) -> Unit = {},
     onOpenExplorer: (String) -> Unit
@@ -7804,27 +7861,15 @@ fun Kcc20TokenDetailSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                val resolvedLogoUrl = if (isKnown && !token.imageUrl.isNullOrBlank()) token.imageUrl else null
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(KaspaTea.copy(alpha = 0.15f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (!resolvedLogoUrl.isNullOrBlank()) {
-                        SubcomposeAsyncImage(
-                            model = resolvedLogoUrl,
-                            contentDescription = "$displayTitle logo",
-                            modifier = Modifier.fillMaxSize().clip(CircleShape).border(1.dp, SurfaceCardBorder, CircleShape),
-                            contentScale = ContentScale.Crop,
-                            loading = { Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold) },
-                            error = { Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold) }
-                        )
-                    } else {
-                        Text(displayBadge, color = KaspaTea, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                    }
-                }
+                Kcc20TokenAvatar(
+                    covenantId = token.contractId,
+                    explicitImageUrl = token.imageUrl,
+                    isMainnet = isMainnet,
+                    badgeText = displayBadge,
+                    contentDescription = "$displayTitle logo",
+                    size = 48.dp,
+                    fontSize = 16.sp
+                )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(displayTitle, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)

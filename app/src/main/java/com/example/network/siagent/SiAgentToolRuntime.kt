@@ -317,7 +317,10 @@ object SiAgentToolRuntime {
                         }).put("count", transactions.size).toString()
                 }
                 "get_kcc20_transactions" -> {
-                    val refreshed = refreshKcc20(viewModel)
+                    val refreshed = withTimeoutOrNull(20_000L) {
+                        viewModel.refreshKcc20TransactionsSuspend()
+                        true
+                    } ?: false
                     val txs = viewModel.kcc20Transactions.value
                     JSONObject().put("refresh_completed", refreshed).put("transactions", JSONArray().apply {
                         txs.take(40).forEach { tx ->
@@ -327,6 +330,7 @@ object SiAgentToolRuntime {
                                 .put("ticker", tx.ticker)
                                 .put("operation", tx.operation)
                                 .put("amount", tx.amount)
+                                .put("amount_raw", tx.amountRaw)
                                 .put("from", tx.fromAddress)
                                 .put("to", tx.toAddress)
                                 .put("timestamp_ms", tx.timestamp)

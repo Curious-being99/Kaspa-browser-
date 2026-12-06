@@ -1,33 +1,46 @@
 package com.example.ui
 
+import android.content.Context
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import coil.ImageLoader
+import coil.compose.SubcomposeAsyncImage
+import coil.decode.SvgDecoder
+import coil.request.ImageRequest
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Token
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -45,13 +58,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.network.CryptoUtils
 import com.example.network.kaspa.KaspaTransactionEngine
+import com.example.network.kaspa.Kcc20IndexerClient
+import com.example.network.kaspa.Kcc20TokenListRepository
 import com.example.network.kaspa.Kcc20WalletToken
 import com.example.ui.theme.AmberCentral
 import com.example.ui.theme.ElectricCyan
@@ -64,8 +82,113 @@ import com.example.ui.theme.SurfaceDark
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.utils.BiometricAuthHelper
 import com.example.viewmodel.DecentralViewModel
+import okhttp3.OkHttpClient
 import java.math.BigDecimal
+
+internal object Kcc20CoilImageLoader {
+    @Volatile
+    private var instance: ImageLoader? = null
+
+    fun get(context: Context): ImageLoader {
+        instance?.let { return it }
+        return synchronized(this) {
+            instance ?: ImageLoader.Builder(context.applicationContext)
+                .components {
+                    add(SvgDecoder.Factory())
+                }
+                .okHttpClient {
+                    OkHttpClient.Builder()
+                        .followRedirects(true)
+                        .followSslRedirects(true)
+                        .addInterceptor { chain ->
+                            val req = chain.request().newBuilder()
+                                .header("User-Agent", "Kazium/1.0 (Android)")
+                                .build()
+                            chain.proceed(req)
+                        }
+                        .build()
+                }
+                .crossfade(true)
+                .build()
+                .also { instance = it }
+        }
+    }
+}
+
+@Composable
+internal fun Kcc20TokenAvatar(
+    covenantId: String,
+    explicitImageUrl: String?,
+    isMainnet: Boolean,
+    badgeText: String,
+    contentDescription: String,
+    size: Dp,
+    fontSize: TextUnit = 11.sp,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val cleanCov = covenantId.trim().lowercase().removePrefix("0x")
+    val listEntry = remember(cleanCov) {
+        if (cleanCov.matches(Regex("[0-9a-f]{64}"))) {
+            Kcc20TokenListRepository.findByCovenantId(cleanCov, context)
+        } else null
+    }
+    val (primaryUrl, fallbackUrl) = remember(cleanCov, explicitImageUrl, isMainnet, listEntry?.imageUrl) {
+        Kcc20IndexerClient.resolvePreferredTokenLogoUrl(
+            covenantId = cleanCov,
+            isMainnet = isMainnet,
+            explicitUrl = explicitImageUrl,
+            listEntry = listEntry
+        )
+    }
+    var useFallback by remember(primaryUrl, fallbackUrl) { mutableStateOf(false) }
+    val activeUrl = if (useFallback) fallbackUrl else (primaryUrl ?: fallbackUrl)
+    val imageLoader = remember(context) { Kcc20CoilImageLoader.get(context) }
+    val imageRequest = remember(activeUrl, context) {
+        activeUrl?.let {
+            ImageRequest.Builder(context)
+                .data(it)
+                .crossfade(true)
+                .build()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(KaspaTea.copy(alpha = 0.14f)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (imageRequest != null) {
+            SubcomposeAsyncImage(
+                model = imageRequest,
+                imageLoader = imageLoader,
+                contentDescription = contentDescription,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .border(1.dp, SurfaceCardBorder, CircleShape),
+                contentScale = ContentScale.Crop,
+                onError = {
+                    if (!useFallback && !fallbackUrl.isNullOrBlank() && !fallbackUrl.equals(activeUrl, ignoreCase = true)) {
+                        useFallback = true
+                    }
+                },
+                loading = {
+                    Text(badgeText, color = KaspaTea, fontSize = fontSize, fontWeight = FontWeight.Bold)
+                },
+                error = {
+                    Text(badgeText, color = KaspaTea, fontSize = fontSize, fontWeight = FontWeight.Bold)
+                }
+            )
+        } else {
+            Text(badgeText, color = KaspaTea, fontSize = fontSize, fontWeight = FontWeight.Bold)
+        }
+    }
+}
 
 internal fun formatKcc20BalanceDisplay(raw: String, decimals: Int): String {
     val bd = raw.trim().toBigDecimalOrNull() ?: return "0"
@@ -153,6 +276,8 @@ internal fun Kcc20SendTabContent(
     val lowPlainGasWarning = gasBalanceKas < 0.21
     val canSend = !isSending && isAddressSuccess && parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
 
+    val badgeText = if (isKnownToken) token.ticker.take(2).uppercase() else "?"
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -181,8 +306,16 @@ internal fun Kcc20SendTabContent(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Token, contentDescription = null, tint = KaspaTea, modifier = Modifier.size(20.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Kcc20TokenAvatar(
+                                covenantId = token.contractId,
+                                explicitImageUrl = token.imageUrl,
+                                isMainnet = isMainnet,
+                                badgeText = badgeText,
+                                contentDescription = "$ticker logo",
+                                size = 36.dp,
+                                fontSize = 12.sp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text(if (isKnownToken) token.name.ifBlank { ticker } else ticker, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 Text("L1 KCC-20 Covenant • $effectiveDecimals decimals", color = TextSecondary, fontSize = 11.sp)
@@ -361,12 +494,96 @@ internal fun ConfirmKcc20SendDialog(
     amountDisplay: String,
     selectedNetwork: String,
     isSending: Boolean,
+    hasPassword: Boolean = false,
+    biometricsEnabled: Boolean = false,
+    onVerifyPassword: (String, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    isDeviceLockAvailableOverride: ((Context) -> Boolean)? = null,
+    authenticateBiometricOverride: ((
+        context: Context,
+        title: String,
+        subtitle: String,
+        onSuccess: () -> Unit,
+        onError: (String) -> Unit
+    ) -> Unit)? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) token.ticker else "Unknown token ${token.contractId.take(8)}"
+    val deviceLockAvailable = remember(context, isDeviceLockAvailableOverride) {
+        isDeviceLockAvailableOverride?.invoke(context) ?: BiometricAuthHelper.isDeviceLockAvailable(context)
+    }
+    val useBiometric = biometricsEnabled && deviceLockAvailable
+    val isProtected = useBiometric || hasPassword
+
+    var passwordInput by remember { mutableStateOf("") }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
+    var showPasswordField by remember(useBiometric, hasPassword) { mutableStateOf(!useBiometric && hasPassword) }
+    var isVerifyingPassword by remember { mutableStateOf(false) }
+
+    fun verifyPasswordAndConfirm() {
+        if (isSending || isVerifyingPassword) return
+        if (passwordInput.isBlank()) {
+            authErrorMessage = "Enter your wallet password to authorize broadcast."
+            return
+        }
+        isVerifyingPassword = true
+        authErrorMessage = null
+        onVerifyPassword(passwordInput) { isValid ->
+            isVerifyingPassword = false
+            if (isValid) {
+                onConfirm()
+            } else {
+                authErrorMessage = "Incorrect wallet password. Please try again."
+            }
+        }
+    }
+
+    fun initiateAuthorization() {
+        if (isSending || isVerifyingPassword) return
+        if (!isProtected) {
+            onConfirm()
+            return
+        }
+        if (useBiometric && !showPasswordField) {
+            val authLauncher = authenticateBiometricOverride
+                ?: { ctx, title, subtitle, onSuccess, onError ->
+                    BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                        context = ctx,
+                        title = title,
+                        subtitle = subtitle,
+                        onSuccess = onSuccess,
+                        onError = onError
+                    )
+                }
+            authLauncher(
+                context,
+                "Authorize $ticker Transfer",
+                "Authenticate to sign and broadcast $amountDisplay $ticker",
+                {
+                    authErrorMessage = null
+                    onConfirm()
+                },
+                { err ->
+                    if (hasPassword) {
+                        showPasswordField = true
+                        authErrorMessage = "$err. Enter your wallet password below."
+                    } else {
+                        authErrorMessage = err
+                    }
+                }
+            )
+        } else if (hasPassword) {
+            showPasswordField = true
+            verifyPasswordAndConfirm()
+        } else {
+            onConfirm()
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!isSending) onDismiss() },
+        onDismissRequest = { if (!isSending && !isVerifyingPassword) onDismiss() },
+        modifier = Modifier.widthIn(max = 400.dp),
         containerColor = SurfaceDark,
         title = {
             Text(
@@ -377,7 +594,10 @@ internal fun ConfirmKcc20SendDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Surface(
                     color = SurfaceCard,
                     shape = RoundedCornerShape(12.dp),
@@ -400,21 +620,126 @@ internal fun ConfirmKcc20SendDialog(
                     Text("COVENANT ID", color = TextMuted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     Text(token.contractId, color = TextSecondary, fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                 }
+
+                if (isProtected) {
+                    Surface(
+                        color = KaspaTea.copy(alpha = 0.08f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.3f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("kcc20_confirm_security_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = if (useBiometric && !showPasswordField) Icons.Default.Fingerprint else Icons.Default.Lock,
+                                    contentDescription = null,
+                                    tint = KaspaTea,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (useBiometric && !showPasswordField) "Biometric Authorization Active" else "Password Authorization Required",
+                                    color = KaspaTea,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (useBiometric && !showPasswordField) {
+                                    "Hardware biometric or device lock confirmation is required before signing & broadcasting."
+                                } else {
+                                    "Enter your wallet password to sign and broadcast this KCC-20 transaction."
+                                },
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            if (showPasswordField) {
+                                OutlinedTextField(
+                                    value = passwordInput,
+                                    onValueChange = {
+                                        passwordInput = it
+                                        authErrorMessage = null
+                                    },
+                                    label = { Text("Wallet Password") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    singleLine = true,
+                                    enabled = !isSending && !isVerifyingPassword,
+                                    isError = authErrorMessage != null,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("kcc20_confirm_password_input"),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = KaspaTea,
+                                        unfocusedBorderColor = SurfaceCardBorder,
+                                        focusedTextColor = TextPrimary,
+                                        unfocusedTextColor = TextPrimary,
+                                        errorBorderColor = RedTamper
+                                    )
+                                )
+                            }
+                            if (!authErrorMessage.isNullOrBlank()) {
+                                Text(
+                                    text = authErrorMessage.orEmpty(),
+                                    color = RedTamper,
+                                    fontSize = 11.sp,
+                                    modifier = Modifier.testTag("kcc20_confirm_auth_error")
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = SurfaceCard,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SurfaceCardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, tint = TextMuted, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Standard signing active (no wallet password or biometric set).", color = TextSecondary, fontSize = 11.sp)
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = onConfirm,
-                enabled = !isSending,
+                onClick = { initiateAuthorization() },
+                enabled = !isSending && !isVerifyingPassword,
                 colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.height(48.dp).testTag("kcc20_confirm_send_button")
             ) {
-                Text("Sign & Broadcast", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                if (isVerifyingPassword) {
+                    CircularProgressIndicator(color = SurfaceDark, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                } else if (isProtected) {
+                    Icon(
+                        imageVector = if (useBiometric && !showPasswordField) Icons.Default.Fingerprint else Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = SurfaceDark,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
+                Text(
+                    text = if (isProtected) "Authorize & Broadcast" else "Sign & Broadcast",
+                    color = SurfaceDark,
+                    fontWeight = FontWeight.Bold
+                )
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !isSending, modifier = Modifier.height(48.dp)) {
+            TextButton(onClick = onDismiss, enabled = !isSending && !isVerifyingPassword, modifier = Modifier.height(48.dp)) {
                 Text("Cancel", color = TextSecondary)
             }
         }
@@ -431,6 +756,7 @@ internal fun TrackKcc20ContractDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.widthIn(max = 400.dp),
         containerColor = SurfaceDark,
         title = {
             Text("Track KCC-20 Covenant", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
@@ -516,9 +842,10 @@ internal fun SendKcc20ModalDialog(
             shape = RoundedCornerShape(20.dp),
             border = BorderStroke(1.dp, SurfaceCardBorder),
             modifier = Modifier
-                .fillMaxWidth(0.94f)
+                .fillMaxWidth(0.90f)
+                .widthIn(max = 420.dp)
                 .heightIn(max = 580.dp)
-                .padding(vertical = 16.dp)
+                .padding(vertical = 12.dp)
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
