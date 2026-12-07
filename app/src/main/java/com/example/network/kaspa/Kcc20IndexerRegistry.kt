@@ -295,6 +295,7 @@ object Kcc20IndexerClient {
                 network = kascovNet
             )
             if (!isLocalLoopback && parsed.any { t ->
+                    if (!t.isKnownToken) return@any false
                     val cov = t.contractId.lowercase()
                     val listEntry = tokenList[cov]
                     val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
@@ -304,13 +305,17 @@ object Kcc20IndexerClient {
                 refreshCatalogImageCache(kascovNet, cleanBase)
             }
             val enriched = parsed.map { token ->
-                val cov = token.contractId.lowercase()
-                val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
-                val catalogImg = catalogImages["$kascovNet:$cov"]
-                if (token.imageUrl == fallbackUrl && !catalogImg.isNullOrBlank()) {
-                    token.copy(imageUrl = catalogImg)
+                if (!token.isKnownToken) {
+                    if (token.imageUrl != null) token.copy(imageUrl = null) else token
                 } else {
-                    token
+                    val cov = token.contractId.lowercase()
+                    val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
+                    val catalogImg = catalogImages["$kascovNet:$cov"]
+                    if (token.imageUrl == fallbackUrl && !catalogImg.isNullOrBlank()) {
+                        token.copy(imageUrl = catalogImg)
+                    } else {
+                        token
+                    }
                 }
             }
             Result.success(enriched)
@@ -552,10 +557,52 @@ object Kcc20IndexerClient {
             return nestedCov ?: fallbackId
         }
 
+        fun ingestBucketMetadata(obj: JSONObject, bucket: Bucket) {
+            if (bucket.name == null) {
+                val hName = sequenceOf(
+                    "listed_name", "listedName",
+                    "claimed_name", "claimedName",
+                    "token_name", "tokenName",
+                    "name", "title", "label"
+                ).mapNotNull { key ->
+                    obj.optString(key, "").trim().takeIf {
+                        it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
+                    }
+                }.firstOrNull()
+                if (hName != null) bucket.name = hName
+            }
+            if (bucket.ticker == null) {
+                val hTicker = sequenceOf(
+                    "listed_ticker", "listedTicker",
+                    "claimed_ticker", "claimedTicker",
+                    "token_ticker", "tokenTicker",
+                    "ticker", "symbol", "tick"
+                ).mapNotNull { key ->
+                    obj.optString(key, "").trim().takeIf {
+                        it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                    }
+                }.firstOrNull()
+                if (hTicker != null) bucket.ticker = hTicker
+            }
+            if (bucket.decimals < 0) {
+                val hDecimals = sequenceOf(
+                    "listed_decimals", "listedDecimals",
+                    "display_decimals", "displayDecimals",
+                    "claimed_decimals", "claimedDecimals",
+                    "decimals", "precision", "decimal"
+                ).firstOrNull { obj.has(it) && !obj.isNull(it) }
+                    ?.let { key ->
+                        obj.opt(key)?.toString()?.trim()?.toIntOrNull()?.takeIf { d -> d >= 0 }
+                    }
+                if (hDecimals != null && hDecimals >= 0) bucket.decimals = hDecimals.coerceIn(0, 18)
+            }
+        }
+
         fun ingestCellObject(cell: JSONObject, fallbackCovId: String? = null) {
             if (cell.optBoolean("is_spent", false) || cell.optBoolean("spent", false)) return
             val covId = extractCovenantId(cell, fallbackCovId) ?: return
             val bucket = buckets.getOrPut(covId) { Bucket() }
+            ingestBucketMetadata(cell, bucket)
             val amt = extractBaseUnits(cell)
             val op = extractOutpoint(cell)
             if (op != null) {
@@ -581,6 +628,7 @@ object Kcc20IndexerClient {
         fun ingestHoldingObject(holding: JSONObject) {
             val covId = extractCovenantId(holding) ?: return
             val bucket = buckets.getOrPut(covId) { Bucket() }
+            ingestBucketMetadata(holding, bucket)
             val explicitTotal = extractBaseUnits(holding)
             if (explicitTotal != null) {
                 bucket.explicitTotalBaseUnits = (bucket.explicitTotalBaseUnits ?: BigInteger.ZERO) + explicitTotal
@@ -641,22 +689,6 @@ object Kcc20IndexerClient {
             if (claimedImg != null && bucket.imageUrl == null) {
                 bucket.imageUrl = claimedImg
             }
-
-            val hName = sequenceOf("name", "token_name", "tokenName", "title", "label")
-                .mapNotNull { holding.optString(it, "").trim().takeIf { v -> v.isNotBlank() && v != "null" } }
-                .firstOrNull()
-            if (hName != null && bucket.name == null) bucket.name = hName
-
-            val hTicker = sequenceOf("ticker", "symbol", "token_ticker", "tokenTicker", "tick")
-                .mapNotNull { holding.optString(it, "").trim().takeIf { v -> v.isNotBlank() && v != "null" } }
-                .firstOrNull()
-            if (hTicker != null && bucket.ticker == null) bucket.ticker = hTicker
-
-            val hDecimals = sequenceOf("decimals", "precision", "decimal")
-                .firstOrNull { holding.has(it) && !holding.isNull(it) }
-                ?.let { holding.optInt(it, -1) }
-                ?.takeIf { it >= 0 }
-            if (hDecimals != null && hDecimals >= 0 && bucket.decimals < 0) bucket.decimals = hDecimals
         }
 
         if (trimmed.startsWith("[")) {
@@ -718,27 +750,33 @@ object Kcc20IndexerClient {
 
             val listEntry = tokenList[covId]
             val isKnown = listEntry != null
-            val indexerName = bucket.name?.trim().takeIf { !it.isNullOrBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
-            val indexerTicker = bucket.ticker?.trim().takeIf { !it.isNullOrBlank() }
-            val indexerDecimals = bucket.decimals.takeIf { it >= 0 } ?: 0
+            val indexerName = bucket.name?.trim().takeIf {
+                !it.isNullOrBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
+            }
+            val indexerTicker = bucket.ticker?.trim().takeIf { !it.isNullOrBlank() && !it.equals("null", ignoreCase = true) }
+            val indexerDecimals = bucket.decimals.takeIf { it >= 0 }
 
             val displayName = listEntry?.name
                 ?: indexerName
                 ?: indexerTicker
-                ?: "Token ${covId.take(8)}"
+                ?: "Unknown token ${covId.take(8)}"
             val displayTicker = listEntry?.ticker
                 ?: indexerTicker
                 ?: ""
-            val displayDecimals = listEntry?.decimals
-                ?: if (indexerDecimals >= 0) indexerDecimals else 0
+            val displayDecimals = (listEntry?.decimals ?: indexerDecimals ?: 0).coerceIn(0, 18)
 
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
 
-            val resolvedImage = listEntry?.imageUrl
-                ?: bucket.imageUrl
-                ?: catalogImages["$kascovNet:$covId"]
-                ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
+            // Rule 2: Do not show a logo for unverified (unlisted) tokens; only verified tokens load/display logos.
+            val resolvedImage = if (isKnown) {
+                listEntry?.imageUrl
+                    ?: bucket.imageUrl
+                    ?: catalogImages["$kascovNet:$covId"]
+                    ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
+            } else {
+                null
+            }
 
             Kcc20WalletToken(
                 contractId = covId,
@@ -838,8 +876,18 @@ object Kcc20IndexerClient {
                 ?.let { trade.opt(it)?.toString()?.trim()?.takeIf { v -> v.isNotBlank() && v != "null" } }
                 ?: "0"
             val listEntry = tokenList[tokenId]
-            val ticker = listEntry?.ticker ?: ""
-            val decimals = listEntry?.decimals ?: 0
+            val ticker = listEntry?.ticker ?: sequenceOf(
+                "listed_ticker", "listedTicker", "claimed_ticker", "claimedTicker",
+                "token_ticker", "tokenTicker", "ticker", "symbol", "tick"
+            ).mapNotNull { k ->
+                trade.optString(k, "").trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }.firstOrNull().orEmpty()
+            val decimals = (listEntry?.decimals ?: sequenceOf(
+                "listed_decimals", "listedDecimals", "display_decimals", "displayDecimals",
+                "claimed_decimals", "claimedDecimals", "decimals", "precision", "decimal"
+            ).firstOrNull { trade.has(it) && !trade.isNull(it) }
+                ?.let { k -> trade.opt(k)?.toString()?.trim()?.toIntOrNull()?.takeIf { it >= 0 } }
+                ?: 0).coerceIn(0, 18)
             val (exactRaw, amountDouble) = resolveExactAmountAndDouble(rawAmtStr, decimals)
             val acceptingDaa = trade.optLong("accepting_daa", 0L)
             val ts = trade.optLong("accepting_time_ms", trade.optLong("timestamp", 0L))
@@ -981,8 +1029,18 @@ object Kcc20IndexerClient {
             if (netAmountBi <= BigInteger.ZERO) return
 
             val listEntry = tokenList[tokenId]
-            val ticker = listEntry?.ticker ?: ""
-            val decimals = listEntry?.decimals ?: 0
+            val ticker = listEntry?.ticker ?: sequenceOf(
+                "listed_ticker", "listedTicker", "claimed_ticker", "claimedTicker",
+                "token_ticker", "tokenTicker", "ticker", "symbol", "tick"
+            ).mapNotNull { k ->
+                ev.optString(k, "").trim().takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            }.firstOrNull().orEmpty()
+            val decimals = (listEntry?.decimals ?: sequenceOf(
+                "listed_decimals", "listedDecimals", "display_decimals", "displayDecimals",
+                "claimed_decimals", "claimedDecimals", "decimals", "precision", "decimal"
+            ).firstOrNull { ev.has(it) && !ev.isNull(it) }
+                ?.let { k -> ev.opt(k)?.toString()?.trim()?.toIntOrNull()?.takeIf { it >= 0 } }
+                ?: 0).coerceIn(0, 18)
             val (exactRaw, amountDouble) = resolveExactAmountAndDouble(netAmountBi.toString(), decimals)
             val acceptingDaa = ev.optLong("accepting_daa", 0L)
             val ts = tradeTimeByTxId[txId]

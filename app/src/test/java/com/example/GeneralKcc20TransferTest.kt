@@ -42,7 +42,7 @@ class GeneralKcc20TransferTest {
     }
 
     @Test
-    fun kasivoMetadataIgnoresIndexerClaimedFieldsForUnlistedTokens() {
+    fun kasivoMetadataUsesIndexerFieldsWithNullImageForUnlistedTokens() {
         val arbitraryContract = "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
         val tokenJson = JSONObject()
             .put("claimed_ticker", "ALPHA")
@@ -50,9 +50,9 @@ class GeneralKcc20TransferTest {
             .put("claimed_decimals", 6)
             .put("icon_url", "https://example.com/alpha.png")
         val meta = Kcc20KasivoService.resolveTokenMetadataFromJson(arbitraryContract, tokenJson)
-        assertEquals("", meta.ticker)
-        assertEquals("Unknown token abcdef12", meta.name)
-        assertEquals(0, meta.decimals)
+        assertEquals("ALPHA", meta.ticker)
+        assertEquals("Alpha Covenant", meta.name)
+        assertEquals(6, meta.decimals)
         assertNull(meta.imageUrl)
         assertEquals(false, meta.isKnownToken)
     }
@@ -72,7 +72,7 @@ class GeneralKcc20TransferTest {
     }
 
     @Test
-    fun viewModelMergeIgnoresUnlistedEnrichedMetadataAndUsesCuratedListOnly() {
+    fun viewModelMergeUsesIndexerMetadataWithNullLogoForUnlistedAndCuratedListForVerified() {
         val arbitraryContract = "9999567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
         val scannedPlaceholder = Kcc20WalletToken(
             contractId = arbitraryContract,
@@ -104,14 +104,16 @@ class GeneralKcc20TransferTest {
             marketPriceSource = "Kascov",
             priceUpdatedAtMs = null,
             priceChange24hPercent = "2.5",
-            imageUrl = "https://example.com/zeta.png"
+            imageUrl = "https://example.com/zeta.png",
+            isKnownToken = false
         )
 
         val merged = DecentralViewModel.mergeKcc20TokenMetadata(scannedPlaceholder, enrichedFromKascov)
         assertEquals("15000000", merged.balanceRaw)
-        assertEquals("", merged.ticker)
-        assertEquals("Unknown token 99995678", merged.name)
-        assertEquals(0, merged.decimals)
+        assertEquals("ZETA", merged.ticker)
+        assertEquals("Zeta Protocol", merged.name)
+        assertEquals(6, merged.decimals)
+        assertEquals("15", merged.balanceFormatted)
         assertEquals(false, merged.isKnownToken)
         assertNull(merged.imageUrl)
         assertEquals(1, merged.outpoints.size)

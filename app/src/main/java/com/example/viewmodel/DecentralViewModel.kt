@@ -685,9 +685,10 @@ class DecentralViewModel(
         )
 
         /**
-         * Resolves KCC-20 display metadata strictly from the bundled covenant-ID token list,
-         * ignoring any name, ticker, or decimals claimed by indexers or token contracts, while
-         * preserving base-unit balance and outpoints/coins.
+         * Resolves KCC-20 display metadata from the bundled covenant-ID token list when verified,
+         * ignoring any indexer overrides on listed tokens. For unlisted (unverified) tokens, preserves
+         * indexer name/ticker/decimals (defaulting to 0 decimals and "Unknown token <first8>" when absent)
+         * while enforcing `imageUrl = null` so unverified tokens never render logos.
          */
         internal fun mergeKcc20TokenMetadata(
             scanned: Kcc20WalletToken,
@@ -701,9 +702,19 @@ class DecentralViewModel(
                 tokenListOverride = tokenListOverride
             )
             val isKnown = listEntry != null
-            val scanName = scanned.name.trim().takeIf { it.isNotBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
-            val enrichName = enriched?.name?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("Unknown token", ignoreCase = true) }
-            val scanTicker = scanned.ticker.trim().takeIf { it.isNotBlank() }
+            val scanName = scanned.name.trim().takeIf {
+                it.isNotBlank() &&
+                    !it.startsWith("Unknown token", ignoreCase = true) &&
+                    !it.startsWith("KCC-20 ", ignoreCase = true)
+            }
+            val enrichName = enriched?.name?.trim()?.takeIf {
+                it.isNotBlank() &&
+                    !it.startsWith("Unknown token", ignoreCase = true) &&
+                    !it.startsWith("KCC-20 ", ignoreCase = true)
+            }
+            val scanTicker = scanned.ticker.trim().takeIf {
+                it.isNotBlank() && it != cleanId.take(6)
+            }
             val enrichTicker = enriched?.ticker?.trim()?.takeIf { it.isNotBlank() }
 
             val resolvedName = listEntry?.name
@@ -711,12 +722,13 @@ class DecentralViewModel(
                 ?: enrichName
                 ?: scanTicker
                 ?: enrichTicker
-                ?: "Token ${cleanId.take(8)}"
+                ?: "Unknown token ${cleanId.take(8)}"
             val resolvedTicker = listEntry?.ticker
                 ?: scanTicker
                 ?: enrichTicker
                 ?: ""
             val resolvedDecimals = listEntry?.decimals
+                ?: enriched?.decimals?.takeIf { it > 0 }
                 ?: scanned.decimals.takeIf { it >= 0 }
                 ?: enriched?.decimals?.takeIf { it >= 0 }
                 ?: 0
@@ -727,7 +739,7 @@ class DecentralViewModel(
                 ticker = resolvedTicker,
                 name = resolvedName,
                 decimals = resolvedDecimals.coerceIn(0, 18),
-                imageUrl = listEntry?.imageUrl ?: scanned.imageUrl ?: enriched?.imageUrl,
+                imageUrl = if (isKnown) (listEntry?.imageUrl ?: scanned.imageUrl ?: enriched?.imageUrl) else null,
                 marketPriceSource = listEntry?.launchpad ?: (enriched ?: scanned).marketPriceSource,
                 outpoints = scanned.outpoints.ifEmpty { enriched?.outpoints.orEmpty() },
                 coins = scanned.coins.ifEmpty { enriched?.coins.orEmpty() },
@@ -1629,12 +1641,14 @@ class DecentralViewModel(
         amountInput: String
     ) {
         if (_kcc20TransferState.value.isSending) return
-        val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) {
-            token.ticker
-        } else {
-            "Unknown token ${token.contractId.take(8)}"
+        val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
+        val cleanTicker = token.ticker.trim()
+        val ticker = when {
+            cleanTicker.isNotBlank() -> cleanTicker
+            token.name.isNotBlank() -> token.name.trim()
+            else -> "Unknown token ${cleanCov.take(8)}"
         }
-        val effectiveDecimals = if (token.isKnownToken) token.decimals.coerceIn(0, 18) else 0
+        val effectiveDecimals = token.decimals.coerceIn(0, 18)
         val cleanRecipient = recipientAddress.trim()
         val parsedAmount = try {
             BigDecimal(amountInput.trim())
@@ -1690,7 +1704,7 @@ class DecentralViewModel(
                     val newHistory = Kcc20TransactionHistoryItem(
                         txId = txId,
                         tokenContractId = token.contractId.trim().lowercase().removePrefix("0x"),
-                        ticker = if (token.isKnownToken) token.ticker else "",
+                        ticker = cleanTicker,
                         operation = "SEND",
                         amount = parsedAmount.toDouble(),
                         amountRaw = rawStr,

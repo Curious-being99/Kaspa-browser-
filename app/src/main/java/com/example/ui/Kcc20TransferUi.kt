@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Token
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -117,6 +118,84 @@ internal object Kcc20CoilImageLoader {
     }
 }
 
+internal data class Kcc20TokenDisplayMeta(
+    val cleanCov: String,
+    val shortCov: String,
+    val isVerified: Boolean,
+    val effectiveDecimals: Int,
+    val displayName: String,
+    val ticker: String,
+    val unitLabel: String,
+    val formattedBalance: String,
+    val formattedAmountWithUnit: String
+)
+
+internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDisplayMeta {
+    val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
+    val shortCov = cleanCov.take(8).ifBlank { "covenant" }
+    val isVerified = token.isKnownToken
+    val effectiveDecimals = token.decimals.coerceIn(0, 18)
+    val cleanTicker = token.ticker.trim()
+    val cleanName = token.name.trim()
+    val displayName = when {
+        isVerified -> cleanName.ifBlank { cleanTicker.ifBlank { "Token $shortCov" } }
+        cleanName.isNotBlank() && !cleanName.startsWith("Unknown token", ignoreCase = true) -> cleanName
+        cleanTicker.isNotBlank() -> cleanTicker
+        else -> "Unknown token $shortCov"
+    }
+    val unitLabel = cleanTicker.ifBlank { "base units" }
+    val formattedBalance = formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
+    return Kcc20TokenDisplayMeta(
+        cleanCov = cleanCov,
+        shortCov = shortCov,
+        isVerified = isVerified,
+        effectiveDecimals = effectiveDecimals,
+        displayName = displayName,
+        ticker = cleanTicker,
+        unitLabel = unitLabel,
+        formattedBalance = formattedBalance,
+        formattedAmountWithUnit = "$formattedBalance $unitLabel"
+    )
+}
+
+@Composable
+internal fun Kcc20UnverifiedBadge(
+    shortCov: String,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = modifier
+    ) {
+        Surface(
+            color = AmberCentral.copy(alpha = 0.16f),
+            shape = RoundedCornerShape(4.dp),
+            border = BorderStroke(0.5.dp, AmberCentral.copy(alpha = 0.55f)),
+            modifier = Modifier.testTag("kcc20_unverified_badge_$shortCov")
+        ) {
+            Text(
+                text = "Unverified",
+                color = AmberCentral,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            )
+        }
+        Text(
+            text = shortCov,
+            color = TextSecondary,
+            fontSize = 9.5.sp,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.testTag("kcc20_unverified_cov8_$shortCov")
+        )
+    }
+}
+
 @Composable
 internal fun Kcc20TokenAvatar(
     covenantId: String,
@@ -126,10 +205,32 @@ internal fun Kcc20TokenAvatar(
     contentDescription: String,
     size: Dp,
     fontSize: TextUnit = 11.sp,
+    isVerified: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val cleanCov = covenantId.trim().lowercase().removePrefix("0x")
+    val shortCov = cleanCov.take(8).ifBlank { "covenant" }
+    if (!isVerified) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(SurfaceCard)
+                .border(1.dp, SurfaceCardBorder, CircleShape)
+                .testTag("kcc20_unverified_placeholder_$shortCov"),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Token,
+                contentDescription = contentDescription,
+                tint = TextSecondary,
+                modifier = Modifier.size(size * 0.56f)
+            )
+        }
+        return
+    }
+
+    val context = LocalContext.current
     val listEntry = remember(cleanCov) {
         if (cleanCov.matches(Regex("[0-9a-f]{64}"))) {
             Kcc20TokenListRepository.findByCovenantId(cleanCov, context)
@@ -254,12 +355,11 @@ internal fun Kcc20SendTabContent(
     }
     val expectedPrefix = if (isMainnet) "kaspa" else "kaspatest"
     val gasSymbol = if (isMainnet) "KAS" else "tKAS"
-    val isKnownToken = token.isKnownToken && token.ticker.isNotBlank()
-    val effectiveDecimals = if (isKnownToken) token.decimals.coerceIn(0, 18) else 0
-    val ticker = if (isKnownToken) token.ticker else "Unknown token ${token.contractId.take(8)}"
-    val availableDisplay = remember(token.balanceRaw, effectiveDecimals) {
-        formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
-    }
+    val meta = remember(token) { resolveKcc20TokenDisplayMeta(token) }
+    val effectiveDecimals = meta.effectiveDecimals
+    val unitLabel = meta.unitLabel
+    val buttonUnit = meta.ticker.ifBlank { meta.shortCov }
+    val availableDisplay = meta.formattedBalance
 
     val cleanRecipient = recipientInput.trim().lowercase()
     val isRecipientEntered = cleanRecipient.isNotBlank()
@@ -276,7 +376,7 @@ internal fun Kcc20SendTabContent(
     val lowPlainGasWarning = gasBalanceKas < 0.21
     val canSend = !isSending && isAddressSuccess && parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
 
-    val badgeText = if (isKnownToken) token.ticker.take(2).uppercase() else "?"
+    val badgeText = if (meta.isVerified) meta.ticker.ifBlank { meta.displayName }.take(2).uppercase() else "?"
 
     Column(
         modifier = Modifier
@@ -305,23 +405,52 @@ internal fun Kcc20SendTabContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
                             Kcc20TokenAvatar(
                                 covenantId = token.contractId,
-                                explicitImageUrl = token.imageUrl,
+                                explicitImageUrl = if (meta.isVerified) token.imageUrl else null,
                                 isMainnet = isMainnet,
                                 badgeText = badgeText,
-                                contentDescription = "$ticker logo",
+                                contentDescription = "${meta.displayName} icon",
                                 size = 36.dp,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                isVerified = meta.isVerified
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(if (isKnownToken) token.name.ifBlank { ticker } else ticker, color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            Column(modifier = Modifier.weight(1f)) {
+                                val titleText = if (!meta.isVerified && meta.ticker.isNotBlank() &&
+                                    !meta.displayName.equals(meta.ticker, ignoreCase = true)
+                                ) {
+                                    "${meta.displayName} (${meta.ticker})"
+                                } else {
+                                    meta.displayName
+                                }
+                                Text(
+                                    text = titleText,
+                                    color = TextPrimary,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!meta.isVerified) {
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Kcc20UnverifiedBadge(shortCov = meta.shortCov)
+                                }
                                 Text("L1 KCC-20 Covenant • $effectiveDecimals decimals", color = TextSecondary, fontSize = 11.sp)
                             }
                         }
-                        Text(if (isKnownToken) "$availableDisplay $ticker" else "$availableDisplay base units", color = KaspaTea, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = meta.formattedAmountWithUnit,
+                            color = KaspaTea,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.testTag("kcc20_send_available_balance")
+                        )
                     }
                     Text(
                         text = "Covenant: ${token.contractId}",
@@ -366,7 +495,7 @@ internal fun Kcc20SendTabContent(
             OutlinedTextField(
                 value = amountInput,
                 onValueChange = onAmountChange,
-                label = { Text("Amount ($ticker)") },
+                label = { Text("Amount ($unitLabel)") },
                 placeholder = { Text(if (effectiveDecimals == 0) "0" else "0.0") },
                 isError = isAmountError,
                 trailingIcon = {
@@ -390,17 +519,17 @@ internal fun Kcc20SendTabContent(
                 supportingText = {
                     when (amountErr) {
                         Kcc20AmountValidationError.INSUFFICIENT_BALANCE ->
-                            Text("Insufficient balance: available $availableDisplay $ticker", color = RedTamper)
+                            Text("Insufficient balance: available $availableDisplay $unitLabel", color = RedTamper)
                         Kcc20AmountValidationError.TOO_MANY_DECIMALS ->
                             Text(
-                                if (effectiveDecimals == 0) "$ticker uses whole units (0 decimal places)"
-                                else "$ticker supports at most $effectiveDecimals decimal places",
+                                if (effectiveDecimals == 0) "$unitLabel uses whole units (0 decimal places)"
+                                else "$unitLabel supports at most $effectiveDecimals decimal places",
                                 color = RedTamper
                             )
                         Kcc20AmountValidationError.INVALID_NUMBER ->
-                            Text("Enter a positive $ticker amount", color = RedTamper)
+                            Text("Enter a positive $unitLabel amount", color = RedTamper)
                         else ->
-                            Text("Available: $availableDisplay $ticker", color = TextMuted)
+                            Text("Available: $availableDisplay $unitLabel", color = TextMuted)
                     }
                 },
                 modifier = Modifier
@@ -455,6 +584,7 @@ internal fun Kcc20SendTabContent(
             }
         }
 
+        val sendBtnContentColor = if (canSend || isSending) SurfaceDark else TextSecondary
         Button(
             onClick = onSubmitClick,
             enabled = canSend,
@@ -479,9 +609,15 @@ internal fun Kcc20SendTabContent(
                     overflow = TextOverflow.Ellipsis
                 )
             } else {
-                Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark)
+                Icon(imageVector = Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = sendBtnContentColor)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Send $ticker", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                Text(
+                    text = "Send $buttonUnit",
+                    color = sendBtnContentColor,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -509,7 +645,9 @@ internal fun ConfirmKcc20SendDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) token.ticker else "Unknown token ${token.contractId.take(8)}"
+    val meta = remember(token) { resolveKcc20TokenDisplayMeta(token) }
+    val ticker = meta.ticker.ifBlank { meta.shortCov }
+    val unitLabel = meta.unitLabel
     val deviceLockAvailable = remember(context, isDeviceLockAvailableOverride) {
         isDeviceLockAvailableOverride?.invoke(context) ?: BiometricAuthHelper.isDeviceLockAvailable(context)
     }
@@ -559,7 +697,7 @@ internal fun ConfirmKcc20SendDialog(
             authLauncher(
                 context,
                 "Authorize $ticker Transfer",
-                "Authenticate to sign and broadcast $amountDisplay $ticker",
+                "Authenticate to sign and broadcast $amountDisplay $unitLabel",
                 {
                     authErrorMessage = null
                     onConfirm()
@@ -586,12 +724,17 @@ internal fun ConfirmKcc20SendDialog(
         modifier = Modifier.widthIn(max = 400.dp),
         containerColor = SurfaceDark,
         title = {
-            Text(
-                "Confirm $ticker Transfer",
-                color = TextPrimary,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    "Confirm $ticker Transfer",
+                    color = TextPrimary,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (!meta.isVerified) {
+                    Kcc20UnverifiedBadge(shortCov = meta.shortCov)
+                }
+            }
         },
         text = {
             Column(
@@ -608,8 +751,16 @@ internal fun ConfirmKcc20SendDialog(
                         modifier = Modifier.padding(12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("$amountDisplay $ticker", color = KaspaTea, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("KCC-20 Covenant Transfer • $selectedNetwork", color = TextSecondary, fontSize = 11.sp)
+                        Text("$amountDisplay $unitLabel", color = KaspaTea, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            text = if (meta.isVerified) {
+                                "KCC-20 Covenant Transfer • $selectedNetwork"
+                            } else {
+                                "Unverified KCC-20 (${meta.shortCov}) • $selectedNetwork"
+                            },
+                            color = if (meta.isVerified) TextSecondary else AmberCentral,
+                            fontSize = 11.sp
+                        )
                     }
                 }
                 Column {
@@ -831,7 +982,8 @@ internal fun SendKcc20ModalDialog(
     var amount by remember(token.contractId) {
         mutableStateOf(if (matchesContract) transferState.amountDisplay else "")
     }
-    val ticker = if (token.isKnownToken && token.ticker.isNotBlank()) token.ticker else "Unknown token ${token.contractId.take(8)}"
+    val meta = remember(token) { resolveKcc20TokenDisplayMeta(token) }
+    val titleUnit = meta.ticker.ifBlank { meta.shortCov }
 
     Dialog(
         onDismissRequest = { if (!transferState.isSending) onDismiss() },
@@ -853,7 +1005,24 @@ internal fun SendKcc20ModalDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Send $ticker", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "Send $titleUnit",
+                            color = TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (!meta.isVerified) {
+                            Kcc20UnverifiedBadge(shortCov = meta.shortCov)
+                        }
+                    }
                     IconButton(onClick = onDismiss, enabled = !transferState.isSending) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = TextSecondary)
                     }
@@ -867,7 +1036,7 @@ internal fun SendKcc20ModalDialog(
                     ) {
                         Text("Broadcast Successful", color = KaspaTea, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            "${transferState.amountDisplay} $ticker sent",
+                            "${transferState.amountDisplay} ${meta.unitLabel} sent",
                             color = TextPrimary,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold

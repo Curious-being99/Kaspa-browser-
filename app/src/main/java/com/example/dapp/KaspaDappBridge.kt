@@ -111,14 +111,14 @@ object KaspaDappBridge {
 
         val resolvedTick = when {
             knownMatch != null && knownMatch.ticker.isNotBlank() -> knownMatch.ticker
-            walletMatch != null && walletMatch.isKnownToken && walletMatch.ticker.isNotBlank() -> walletMatch.ticker
+            walletMatch != null && walletMatch.ticker.isNotBlank() -> walletMatch.ticker
             cleanCovId != null -> "Unknown token ${cleanCovId.take(8)}"
             else -> explicitTick.ifBlank { "Unknown token" }
         }
 
         val resolvedDecimals = when {
             knownMatch != null -> knownMatch.decimals
-            walletMatch != null && walletMatch.isKnownToken -> walletMatch.decimals
+            walletMatch != null -> walletMatch.decimals
             else -> 0
         }.coerceIn(0, 18)
 

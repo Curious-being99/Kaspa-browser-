@@ -9,6 +9,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -404,7 +405,16 @@ class Kcc20SendBroadcastEndToEndTest {
                 assertNotNull(nextStates)
                 assertEquals(2, nextStates!!.size)
                 assertEquals(BigInteger.valueOf(10_000L), nextStates[0].amount)
+                assertTrue(
+                    "Output #0 KCC-20 state owner must be another user's recipient pubkey!",
+                    nextStates[0].owner.contentEquals(recipient.publicKeyBytes)
+                )
+                assertFalse(nextStates[0].owner.contentEquals(sender.publicKeyBytes))
                 assertEquals(BigInteger.valueOf(15_000L), nextStates[1].amount)
+                assertTrue(
+                    "Output #1 change KCC-20 state owner must belong to sender!",
+                    nextStates[1].owner.contentEquals(sender.publicKeyBytes)
+                )
 
                 val feeSigScriptHex = jsonInputs.getJSONObject(1).getString("signatureScript")
                 assertEquals(132, feeSigScriptHex.length)
@@ -426,6 +436,270 @@ class Kcc20SendBroadcastEndToEndTest {
                 assertEquals(kbCov, jsonOutputs.getJSONObject(0).getJSONObject("covenant").getString("covenantId"))
                 assertEquals(kbCov, jsonOutputs.getJSONObject(1).getJSONObject("covenant").getString("covenantId"))
                 assertFalse(jsonOutputs.getJSONObject(2).has("covenant"))
+            } finally {
+                server.close()
+                serverThread.join(2000L)
+            }
+        } finally {
+            sender.wipe()
+            recipient.wipe()
+        }
+    }
+
+    @Test
+    fun unverifiedKcc20TokenWithIndexerDecimalsTransfersToAnotherUserAddressEndToEnd() {
+        val sender = CryptoUtils.deriveKaspaKeyPair(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            prefix = "kaspa"
+        )
+        val recipient = CryptoUtils.deriveKaspaKeyPair(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            prefix = "kaspa"
+        )
+        try {
+            // Unlisted (unverified) reference KCC-20 covenant not in kcc20_tokens.json
+            val unverifiedCov = "76b3fd5490abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+            val pinnedRef = Kcc20ReferenceProtocol.pinnedRefProgram
+            assertNotNull("Expected pinned reference KCC-20 program asset", pinnedRef)
+
+            // 5,944,995 base units (with 3 indexer decimals = 5944.995 POKEMONKAS)
+            val inputTokenAmount = BigInteger.valueOf(5_944_995L)
+            // Transferring 12.345 POKEMONKAS = 12,345 base units to another user's recipient address
+            val transferAmountDisplay = java.math.BigDecimal("12.345")
+            val indexerDecimals = 3
+            val sendTokenAmount = transferAmountDisplay.movePointRight(indexerDecimals).toBigIntegerExact()
+
+            val cellProgram = Kcc20ReferenceProtocol.programFor(
+                state = Kcc20ReferenceProtocol.CellState(
+                    templateHashHex = Kcc20ReferenceProtocol.REF_TEMPLATE_HASH,
+                    amount = inputTokenAmount,
+                    owner = sender.publicKeyBytes,
+                    ownerScheme = 0,
+                    borrowScheme = 0
+                ),
+                pinnedProgram = pinnedRef!!
+            )
+            val cellProgramHex = KbKcc20ScriptCodec.bytesToHex(cellProgram)
+            val cellP2shAddr = Kcc20ReferenceProtocol.p2shAddress(cellProgram, "kaspa")
+            val cellTxId = "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+            val kasFeeTxId = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+            val senderSpk = KaspaTransactionEngine.decodeAddressToScriptPublicKey(sender.kaspaAddress)
+            val cellKasSompi = 20_000_000L
+            val kasFeeSompi = 500_000_000L
+            val submittedPayloads = CopyOnWriteArrayList<JSONObject>()
+
+            val server = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
+            val baseUrl = "http://127.0.0.1:${server.localPort}"
+            val serverThread = thread(start = true) {
+                while (!server.isClosed) {
+                    val socket = try { server.accept() } catch (_: Exception) { break }
+                    socket.use { s ->
+                        val (requestLine, _, body) = readHttpRequest(s.getInputStream())
+                        if (requestLine.isBlank()) return@use
+                        val parts = requestLine.split(" ")
+                        val method = parts.getOrNull(0).orEmpty()
+                        val path = parts.getOrNull(1).orEmpty()
+                        when {
+                            method == "GET" && path.startsWith("/data/mainnet/addr/") -> {
+                                val kascovJson = JSONObject().apply {
+                                    put("address", sender.kaspaAddress)
+                                    put("network", "mainnet")
+                                    put("token_holdings", JSONArray().put(JSONObject().apply {
+                                        put("token_id", unverifiedCov)
+                                        put("balance_str", inputTokenAmount.toString())
+                                        put("claimed_name", "Pokemonkas Token")
+                                        put("claimed_ticker", "POKEMONKAS")
+                                        put("display_decimals", indexerDecimals)
+                                    }))
+                                    put("cells", JSONArray().put(JSONObject().apply {
+                                        put("covenant_id", unverifiedCov)
+                                        put("txid", cellTxId)
+                                        put("index", 0)
+                                        put("amount", inputTokenAmount.toString())
+                                        put("owner", "00${sender.publicKeyHex.lowercase()}")
+                                        put("address", cellP2shAddr)
+                                        put("value_sompi", cellKasSompi)
+                                        put("program", cellProgramHex)
+                                    }))
+                                }.toString()
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", kascovJson)
+                            }
+                            method == "GET" && path == "/addresses/$cellP2shAddr/utxos" -> {
+                                val arr = JSONArray().put(JSONObject().apply {
+                                    put("outpoint", JSONObject().put("transactionId", cellTxId).put("index", 0))
+                                    put("utxoEntry", JSONObject().apply {
+                                        put("amount", cellKasSompi.toString())
+                                        put("covenantId", unverifiedCov)
+                                        put("scriptPublicKey", JSONObject().put("version", 0).put("scriptPublicKey", Kcc20ReferenceProtocol.p2shScript(cellProgram)))
+                                        put("blockDaaScore", "1000")
+                                        put("isCoinbase", false)
+                                    })
+                                })
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", arr.toString())
+                            }
+                            method == "GET" && path.startsWith("/transactions/$cellTxId") -> {
+                                val txJson = JSONObject().apply {
+                                    put("transaction_id", cellTxId)
+                                    put("outputs", JSONArray().put(JSONObject().put("index", 0).put("amount", cellKasSompi).put("covenant_id", unverifiedCov)))
+                                }.toString()
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", txJson)
+                            }
+                            method == "GET" && path == "/addresses/${sender.kaspaAddress}/utxos" -> {
+                                val arr = JSONArray().put(JSONObject().apply {
+                                    put("outpoint", JSONObject().put("transactionId", kasFeeTxId).put("index", 0))
+                                    put("utxoEntry", JSONObject().apply {
+                                        put("amount", kasFeeSompi.toString())
+                                        put("scriptPublicKey", JSONObject().put("version", senderSpk.version).put("scriptPublicKey", senderSpk.script))
+                                        put("blockDaaScore", "1000")
+                                        put("isCoinbase", false)
+                                    })
+                                })
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", arr.toString())
+                            }
+                            method == "GET" && path == "/info/fee-estimate" -> {
+                                val feeJson = JSONObject()
+                                    .put("priorityBucket", JSONObject().put("feerate", 1).put("estimatedSeconds", 1))
+                                    .put("normalBuckets", JSONArray().put(JSONObject().put("feerate", 1).put("estimatedSeconds", 5)))
+                                    .put("lowBuckets", JSONArray().put(JSONObject().put("feerate", 1).put("estimatedSeconds", 30)))
+                                    .toString()
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", feeJson)
+                            }
+                            method == "GET" && path == "/info/blockdag" -> {
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", JSONObject().put("virtualDaaScore", 500000L).put("bps", 10.0).toString())
+                            }
+                            method == "POST" && path == "/transactions" -> {
+                                submittedPayloads.add(JSONObject(body))
+                                writeHttpResponse(s.getOutputStream(), 200, "OK", JSONObject().put("transactionId", "e".repeat(64)).toString())
+                            }
+                            else -> writeHttpResponse(s.getOutputStream(), 404, "Not Found", """{"error":"unexpected $requestLine"}""")
+                        }
+                    }
+                }
+            }
+
+            try {
+                val kcc20Service = Kcc20KasivoService()
+                val walletService = KaspaWalletService(client = OkHttpClient(), candidateEndpointsProvider = { _, _ -> listOf(baseUrl) })
+
+                val result = runBlocking {
+                    // Verify indexer parsing produces consistent unverified metadata & null logo
+                    val parsedHoldings = Kcc20IndexerClient.fetchWalletTokenHoldings(
+                        walletAddress = sender.kaspaAddress,
+                        network = "mainnet",
+                        baseUrl = baseUrl
+                    ).getOrThrow()
+                    val walletToken = parsedHoldings.single()
+                    assertFalse(walletToken.isKnownToken)
+                    assertEquals("Pokemonkas Token", walletToken.name)
+                    assertEquals("POKEMONKAS", walletToken.ticker)
+                    assertEquals(3, walletToken.decimals)
+                    assertEquals("5944.995", walletToken.balanceFormatted)
+                    assertNull(walletToken.imageUrl)
+
+                    val pieces = kcc20Service.fetchLiveTokenCells(
+                        contractId = unverifiedCov,
+                        publicKeyHex = sender.publicKeyHex,
+                        walletAddress = sender.kaspaAddress,
+                        requiredAmountBaseUnits = sendTokenAmount,
+                        indexerBaseOverride = baseUrl,
+                        restNodesOverride = listOf(baseUrl)
+                    ).getOrThrow()
+                    val selectedPieces = KbKcc20StandardAssembler.selectMinimalSpendPieces(pieces, sendTokenAmount)
+                    // Extract recipient pubkey directly from another user's Kaspa address (as real UI does)
+                    val recipientSpk = KaspaTransactionEngine.addressToScriptPublicKey(recipient.kaspaAddress)
+                    val recipientOwnerBytes = KbKcc20ScriptCodec.hexToBytes(recipientSpk.script.substring(2, 66))
+
+                    val plan = KbKcc20StandardAssembler.planStandardTransfer(
+                        pieces = selectedPieces,
+                        pubkey32 = sender.publicKeyBytes,
+                        recipientOwner = recipientOwnerBytes,
+                        amountBaseUnits = sendTokenAmount,
+                        covenantId = unverifiedCov
+                    )
+
+                    val inputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionInput>()
+                    val utxoEntries = mutableListOf<KaspaTransactionEngine.KaspaUtxoEntry>()
+                    val leaderInitialBudget = maxOf(64, 32 + plan.nextStates.size * 12 + selectedPieces.size * 6)
+                    for ((i, piece) in selectedPieces.withIndex()) {
+                        inputs.add(
+                            KaspaTransactionEngine.KaspaTransactionInput(
+                                previousOutpoint = KaspaTransactionEngine.KaspaOutpoint(piece.transactionId, piece.index.toLong()),
+                                signatureScript = KbKcc20ScriptCodec.bytesToHex(plan.seats[i].script),
+                                sequence = 0L,
+                                sigOpCount = 0,
+                                computeBudget = if (i == 0) leaderInitialBudget else 32
+                            )
+                        )
+                        utxoEntries.add(
+                            KaspaTransactionEngine.KaspaUtxoEntry(
+                                amount = piece.valueSompi,
+                                scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(0, Kcc20ReferenceProtocol.p2shScript(piece.redeem)),
+                                blockDaaScore = 0L,
+                                isCoinbase = false,
+                                covenantId = unverifiedCov
+                            )
+                        )
+                    }
+                    val outputs = plan.successors.map { succ ->
+                        KaspaTransactionEngine.KaspaTransactionOutput(
+                            amount = Kcc20ReferenceProtocol.RECOMMENDED_CELL_KAS_SOMPI,
+                            scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(0, Kcc20ReferenceProtocol.p2shScript(succ)),
+                            covenant = KaspaTransactionEngine.KaspaCovenantBinding(0, plan.covenantId)
+                        )
+                    }.toMutableList()
+                    val feeCondition = walletService.fetchNetworkFeeEstimate(isTestnet = false)
+                    val liveUtxos = walletService.fetchLiveUtxos(sender.kaspaAddress, "Kaspa Mainnet")
+                    val changeScript = KaspaTransactionEngine.addressToScriptPublicKey(sender.kaspaAddress)
+                    val fundingPlan = KbKcc20StandardAssembler.planFundingAndChange(
+                        cellInputs = inputs,
+                        cellEntries = utxoEntries,
+                        cellOutputs = outputs,
+                        livePlainUtxos = liveUtxos,
+                        changeScript = changeScript,
+                        feeRateSompiPerGram = feeCondition.normalFeerate
+                    )
+                    for (u in fundingPlan.feeInputs) {
+                        inputs.add(KaspaTransactionEngine.KaspaTransactionInput(u.outpoint, "00".repeat(66), 0L, 0, 12))
+                        utxoEntries.add(u.utxoEntry)
+                    }
+                    fundingPlan.initialChangeSompi?.let { changeSompi ->
+                        outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = changeSompi, scriptPublicKey = changeScript))
+                    }
+                    val currentTx = KaspaTransactionEngine.KaspaTransaction(1, inputs, outputs, 0L, KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID)
+                    val finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
+                    assertTrue(finalReport.withinLimits)
+                    currentTx.mass = finalReport.normalizedMaxMass
+                    for (i in selectedPieces.indices) {
+                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
+                        val sig64 = CryptoUtils.signSchnorr(sender.privateKey, sighash)
+                        currentTx.inputs[i].signatureScript = KbKcc20ScriptCodec.bytesToHex(
+                            KbKcc20StandardAssembler.patchSeat(plan.seats[i], KbKcc20StandardAssembler.signaturePayload(sig64))
+                        )
+                    }
+                    for (i in selectedPieces.size until currentTx.inputs.size) {
+                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
+                        val sig64 = CryptoUtils.signSchnorr(sender.privateKey, sighash)
+                        currentTx.inputs[i].signatureScript = "41${sig64}01"
+                    }
+                    val actualFee = utxoEntries.sumOf { it.amount } - currentTx.outputs.sumOf { it.amount }
+                    walletService.submitDappTransactionWithBudgetWalk(currentTx, utxoEntries, actualFee, sender.kaspaAddress, "Kaspa Mainnet")
+                }
+
+                val (_, receipt) = result
+                assertTrue("Expected unverified KCC-20 transfer to succeed: ${receipt.error}", receipt.accepted)
+                assertEquals(1, submittedPayloads.size)
+                val submittedSigScript = submittedPayloads[0]
+                    .getJSONObject("transaction")
+                    .getJSONArray("inputs")
+                    .getJSONObject(0)
+                    .getString("signatureScript")
+                val nextStates = Kcc20ReferenceProtocol.decodeLeaderTransferNextStates(submittedSigScript)!!
+                assertEquals(2, nextStates.size)
+                assertEquals(BigInteger.valueOf(12_345L), nextStates[0].amount)
+                assertTrue("Recipient output must belong to another user's Kaspa address pubkey", nextStates[0].owner.contentEquals(recipient.publicKeyBytes))
+                assertFalse(nextStates[0].owner.contentEquals(sender.publicKeyBytes))
+                assertEquals(BigInteger.valueOf(5_932_650L), nextStates[1].amount)
+                assertTrue("Change output must belong to sender pubkey", nextStates[1].owner.contentEquals(sender.publicKeyBytes))
             } finally {
                 server.close()
                 serverThread.join(2000L)

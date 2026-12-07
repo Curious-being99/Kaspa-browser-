@@ -2364,13 +2364,17 @@ internal fun Kcc20TransactionCard(
                         badgeText = badgeText,
                         contentDescription = "$displayTitle token icon",
                         size = 28.dp,
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        isVerified = (listEntry != null)
                     )
 
                     Spacer(modifier = Modifier.width(8.dp))
 
                     Column(modifier = Modifier.weight(1f, fill = false)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             Text(
                                 text = displayTitle,
                                 fontSize = 12.5.sp,
@@ -2380,7 +2384,6 @@ internal fun Kcc20TransactionCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            Spacer(modifier = Modifier.width(5.dp))
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
                                 color = KaspaTea.copy(alpha = 0.15f)
@@ -2390,8 +2393,27 @@ internal fun Kcc20TransactionCard(
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = KaspaTea,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
+                            }
+                            if (listEntry == null) {
+                                Surface(
+                                    shape = RoundedCornerShape(4.dp),
+                                    color = AmberCentral.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.5.dp, AmberCentral.copy(alpha = 0.55f))
+                                ) {
+                                    Text(
+                                        text = "Unverified",
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = AmberCentral,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
                             }
                         }
                         Text(
@@ -2543,7 +2565,8 @@ private fun Kcc20TransactionDetailDialog(
                         badgeText = badgeText,
                         contentDescription = "$displaySubtitle icon",
                         size = 28.dp,
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        isVerified = (listEntry != null)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
@@ -5543,12 +5566,12 @@ private fun LegacyMigrationReviewOverlay(
                                 Text("No positive KCC-20 balances are currently loaded.", fontSize = 11.5.sp, color = TextSecondary)
                             } else {
                                 positiveKcc20.forEach { token ->
-                                    val isKnown = token.isKnownToken && token.ticker.isNotBlank()
-                                    val isDup = isKnown && token.ticker.trim().uppercase() in legacyDuplicates
+                                    val meta = resolveKcc20TokenDisplayMeta(token)
+                                    val isDup = meta.isVerified && meta.ticker.uppercase() in legacyDuplicates
                                     val line = when {
-                                        !isKnown -> "Unknown token ${token.contractId.take(8)}: ${token.balanceRaw} base units"
-                                        isDup -> "${token.ticker} (${token.contractId}): ${token.balanceFormatted}"
-                                        else -> "${token.ticker}: ${token.balanceFormatted}"
+                                        !meta.isVerified -> "${meta.displayName} (Unverified · ${meta.shortCov}): ${meta.formattedAmountWithUnit}"
+                                        isDup -> "${meta.ticker} (${token.contractId}): ${meta.formattedBalance}"
+                                        else -> "${meta.ticker}: ${meta.formattedBalance}"
                                     }
                                     Text(line, fontSize = 12.sp, color = TextPrimary)
                                 }
@@ -7717,28 +7740,22 @@ internal fun Kcc20WalletAssetsCard(
             }
         } else {
             activeKcc20Tokens.forEachIndexed { index, token ->
-                val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
-                val isKnown = token.isKnownToken && token.ticker.isNotBlank()
-                val displayName = when {
-                    token.name.isNotBlank() && !token.name.startsWith("Unknown token", ignoreCase = true) -> token.name
-                    isKnown && token.ticker.isNotBlank() -> token.ticker
-                    else -> token.name.ifBlank { token.ticker.ifBlank { "Token ${cleanCov.take(8)}" } }
-                }
-                val isDuplicateTicker = isKnown && token.ticker.trim().uppercase() in duplicateTickers
-                val rawIntStr = token.balanceRaw.toBigIntegerOrNull()?.toString() ?: token.balanceRaw
-                val shownAmountText = if (isKnown || token.ticker.isNotBlank()) {
-                    val shownBalance = formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
-                    "$shownBalance ${token.ticker}"
+                val meta = resolveKcc20TokenDisplayMeta(token)
+                val cleanCov = meta.cleanCov
+                val isKnown = meta.isVerified
+                val displayName = meta.displayName
+                val isDuplicateTicker = isKnown && meta.ticker.uppercase() in duplicateTickers
+                val shownAmountText = if (isKnown) {
+                    "${meta.formattedBalance} ${meta.ticker}"
                 } else {
-                    val shownBalance = formatKcc20BalanceDisplay(token.balanceRaw, token.decimals)
-                    if (shownBalance != "0" && shownBalance != token.balanceRaw) shownBalance else rawIntStr
+                    meta.formattedAmountWithUnit
                 }
                 val priceText = when {
                     !token.marketPriceUsd.isNullOrBlank() -> "≈ $${token.marketPriceUsd} USD"
                     !token.marketPriceKas.isNullOrBlank() -> "≈ ${token.marketPriceKas} KAS"
                     else -> null
                 }
-                val badgeText = if (isKnown && token.ticker.isNotBlank()) token.ticker.take(2).uppercase() else displayName.take(2).uppercase()
+                val badgeText = if (isKnown && meta.ticker.isNotBlank()) meta.ticker.take(2).uppercase() else displayName.take(2).uppercase()
 
                 key(cleanCov.ifBlank { "$index" }) {
                     if (index > 0) {
@@ -7755,27 +7772,52 @@ internal fun Kcc20WalletAssetsCard(
                     ) {
                         Kcc20TokenAvatar(
                             covenantId = token.contractId,
-                            explicitImageUrl = token.imageUrl,
+                            explicitImageUrl = if (isKnown) token.imageUrl else null,
                             isMainnet = isMainnet,
                             badgeText = badgeText,
                             contentDescription = "$displayName logo",
                             size = 32.dp,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            isVerified = isKnown
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .widthIn(max = 220.dp)
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Text(
-                                text = displayName,
-                                color = TextPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (isKnown) {
+                                Text(
+                                    text = displayName,
+                                    color = TextPrimary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                val unlistedTitle = if (meta.ticker.isNotBlank() &&
+                                    !displayName.equals(meta.ticker, ignoreCase = true)
+                                ) {
+                                    "$displayName (${meta.ticker})"
+                                } else {
+                                    displayName
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = unlistedTitle,
+                                        color = TextPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Kcc20UnverifiedBadge(shortCov = meta.shortCov)
+                                }
+                            }
                             if (isDuplicateTicker) {
                                 Spacer(modifier = Modifier.height(1.dp))
                                 Text(
@@ -7836,7 +7878,7 @@ internal fun Kcc20WalletAssetsCard(
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
-                                contentDescription = if (isKnown) "Send ${token.ticker}" else "Send Unknown token ${cleanCov.take(8)}",
+                                contentDescription = if (isKnown) "Send ${meta.ticker}" else "Send ${meta.displayName}",
                                 tint = if (isLegacyWalletFlagged) KaspaTea.copy(alpha = 0.35f) else KaspaTea,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -7848,7 +7890,7 @@ internal fun Kcc20WalletAssetsCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun Kcc20TokenDetailSheet(
     token: com.example.network.kaspa.Kcc20WalletToken,
@@ -7859,14 +7901,17 @@ fun Kcc20TokenDetailSheet(
 ) {
     val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     val context = androidx.compose.ui.platform.LocalContext.current
-    val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
-    val isKnown = token.isKnownToken && token.ticker.isNotBlank()
-    val displayTitle = if (isKnown) token.name.ifBlank { token.ticker } else "Unknown token ${cleanCov.take(8)}"
-    val displayBadge = if (isKnown) token.ticker.take(2).uppercase() else "?"
-    val effectiveDecimals = if (isKnown) token.decimals.coerceIn(0, 18) else 0
+    val meta = remember(token) { resolveKcc20TokenDisplayMeta(token) }
+    val isKnown = meta.isVerified
+    val displayTitle = meta.displayName
+    val displayBadge = if (isKnown) meta.ticker.ifBlank { displayTitle }.take(2).uppercase() else "?"
+    val effectiveDecimals = meta.effectiveDecimals
+    val buttonUnit = meta.ticker.ifBlank { meta.shortCov }
 
+    val sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = SurfaceDark,
         scrimColor = Color.Black.copy(alpha = 0.65f),
         dragHandle = {
@@ -7882,6 +7927,7 @@ fun Kcc20TokenDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 10.dp)
                 .navigationBarsPadding()
         ) {
@@ -7891,27 +7937,43 @@ fun Kcc20TokenDetailSheet(
             ) {
                 Kcc20TokenAvatar(
                     covenantId = token.contractId,
-                    explicitImageUrl = token.imageUrl,
+                    explicitImageUrl = if (isKnown) token.imageUrl else null,
                     isMainnet = isMainnet,
                     badgeText = displayBadge,
                     contentDescription = "$displayTitle logo",
                     size = 48.dp,
-                    fontSize = 16.sp
+                    fontSize = 16.sp,
+                    isVerified = isKnown
                 )
                 Spacer(modifier = Modifier.width(14.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(displayTitle, color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    androidx.compose.foundation.layout.FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Surface(
                             color = KaspaTea.copy(alpha = 0.15f),
                             shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.3f))
+                            border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.3f)),
+                            modifier = Modifier.align(Alignment.CenterVertically)
                         ) {
                             Text("KCC-20 COVENANT", color = KaspaTea, fontSize = 9.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                         }
-                        if (isKnown) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(token.ticker, color = TextSecondary, fontSize = 12.sp)
+                        if (meta.ticker.isNotBlank()) {
+                            Text(
+                                meta.ticker,
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.align(Alignment.CenterVertically)
+                            )
+                        }
+                        if (!isKnown) {
+                            Box(modifier = Modifier.align(Alignment.CenterVertically)) {
+                                Kcc20UnverifiedBadge(shortCov = meta.shortCov)
+                            }
                         }
                     }
                 }
@@ -7923,13 +7985,6 @@ fun Kcc20TokenDetailSheet(
             Spacer(modifier = Modifier.height(20.dp))
 
             val raw = token.balanceRaw.toBigDecimalOrNull()
-            val shownBalance = if (raw == null || raw.compareTo(java.math.BigDecimal.ZERO) == 0) {
-                "0"
-            } else if (isKnown) {
-                raw.movePointLeft(effectiveDecimals).stripTrailingZeros().toPlainString()
-            } else {
-                raw.toBigInteger().toString()
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -7940,19 +7995,23 @@ fun Kcc20TokenDetailSheet(
                 Text("YOUR HOLDINGS", color = TextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = if (isKnown) "$shownBalance ${token.ticker}" else "$shownBalance base units",
+                    text = meta.formattedAmountWithUnit,
                     color = KaspaTea,
                     fontSize = 24.sp,
-                    fontWeight = FontWeight.ExtraBold
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.testTag("kcc20_detail_balance")
                 )
-                if (token.outpoints.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}",
-                        color = TextSecondary,
-                        fontSize = 11.5.sp
-                    )
-                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = buildString {
+                        append("$effectiveDecimals decimal${if (effectiveDecimals == 1) "" else "s"}")
+                        if (token.outpoints.isNotEmpty()) {
+                            append(" • ${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}")
+                        }
+                    },
+                    color = TextSecondary,
+                    fontSize = 11.5.sp
+                )
             }
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -7994,6 +8053,7 @@ fun Kcc20TokenDetailSheet(
             Spacer(modifier = Modifier.height(20.dp))
 
             val hasSpendableBalance = (raw != null && raw.compareTo(java.math.BigDecimal.ZERO) > 0)
+            val detailSendContentColor = if (hasSpendableBalance) SurfaceDark else TextSecondary
             Button(
                 onClick = { onSendToken(token) },
                 enabled = hasSpendableBalance,
@@ -8007,13 +8067,15 @@ fun Kcc20TokenDetailSheet(
                     .height(48.dp)
                     .testTag("kcc20_detail_send_button")
             ) {
-                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = SurfaceDark, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, tint = detailSendContentColor, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    if (isKnown) "Send ${token.ticker}" else "Send Unknown token ${cleanCov.take(8)}",
-                    color = SurfaceDark,
+                    text = "Send $buttonUnit",
+                    color = detailSendContentColor,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

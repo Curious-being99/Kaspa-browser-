@@ -207,23 +207,24 @@ fun DappPromptBottomSheet(
                                     ) {
                                         items(prompt.kcc20Tokens.size) { idx ->
                                             val token = prompt.kcc20Tokens[idx]
-                                            val isKnown = token.isKnownToken && token.ticker.isNotBlank()
-                                            val isDuplicate = isKnown && token.ticker.trim().uppercase() in duplicateTickers
+                                            val meta = resolveKcc20TokenDisplayMeta(token)
+                                            val isDuplicate = meta.isVerified && meta.ticker.uppercase() in duplicateTickers
                                             val label = when {
-                                                !isKnown -> "Unknown token ${token.contractId.take(8)}: ${token.balanceRaw}"
-                                                isDuplicate -> "${token.balanceFormatted} ${token.ticker} (${token.contractId.take(12)}…)"
-                                                else -> "${token.balanceFormatted} ${token.ticker}"
+                                                !meta.isVerified -> "${meta.displayName} (Unverified · ${meta.shortCov}): ${meta.formattedAmountWithUnit}"
+                                                isDuplicate -> "${meta.formattedBalance} ${meta.ticker} (${token.contractId.take(12)}…)"
+                                                else -> "${meta.formattedBalance} ${meta.ticker}"
                                             }
+                                            val chipTint = if (meta.isVerified) KaspaTea else AmberCentral
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = KaspaTea.copy(alpha = 0.12f),
-                                                border = BorderStroke(0.5.dp, KaspaTea.copy(alpha = 0.35f))
+                                                color = chipTint.copy(alpha = 0.12f),
+                                                border = BorderStroke(0.5.dp, chipTint.copy(alpha = 0.35f))
                                             ) {
                                                 Text(
                                                     text = label,
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.SemiBold,
-                                                    color = KaspaTea,
+                                                    color = chipTint,
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                                 )
                                             }

@@ -150,9 +150,6 @@ data class Kcc20WalletToken(
         get() {
             val raw = balanceRaw.toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO
             if (raw == java.math.BigDecimal.ZERO) return "0"
-            if (!isKnownToken) {
-                return balanceRaw.trim().toBigIntegerOrNull()?.toString() ?: raw.toBigInteger().toString()
-            }
             val safeDec = decimals.coerceIn(0, 18)
             val scaled = raw.movePointLeft(safeDec).stripTrailingZeros()
             return scaled.toPlainString()
@@ -193,13 +190,15 @@ class Kcc20KasivoService(
         )
 
         /**
-         * Resolves token metadata STRICTLY from the curated bundled token list keyed by covenant ID.
-         * Never trusts or uses any name, ticker, or decimals claimed by the indexer or token JSON.
-         * Tokens absent from the list resolve to "Unknown token <first 8 chars>", empty ticker, and 0 decimals.
+         * Resolves token metadata from the curated bundled token list keyed by covenant ID.
+         * Known (listed) tokens strictly use curated metadata and never trust indexer overrides.
+         * Unlisted (unverified) tokens may use indexer-reported name/ticker/decimals if present
+         * (with `imageUrl = null` and `isKnownToken = false`), falling back to
+         * `"Unknown token <first 8 chars>"`, empty ticker, and `0` decimals.
          */
         internal fun resolveTokenMetadataFromJson(
             tokenId: String,
-            @Suppress("UNUSED_PARAMETER") token: JSONObject,
+            token: JSONObject,
             context: Context? = null
         ): ResolvedTokenMeta {
             val cleanId = tokenId.trim().lowercase().removePrefix("0x")
@@ -213,10 +212,40 @@ class Kcc20KasivoService(
                     isKnownToken = true
                 )
             }
+            val indexerName = sequenceOf(
+                "listed_name", "listedName",
+                "claimed_name", "claimedName",
+                "token_name", "tokenName",
+                "name", "title", "label"
+            ).mapNotNull { key ->
+                token.optString(key, "").trim().takeIf {
+                    it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
+                }
+            }.firstOrNull()
+            val indexerTicker = sequenceOf(
+                "listed_ticker", "listedTicker",
+                "claimed_ticker", "claimedTicker",
+                "token_ticker", "tokenTicker",
+                "ticker", "symbol", "tick"
+            ).mapNotNull { key ->
+                token.optString(key, "").trim().takeIf {
+                    it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                }
+            }.firstOrNull()
+            val indexerDecimals = sequenceOf(
+                "listed_decimals", "listedDecimals",
+                "display_decimals", "displayDecimals",
+                "claimed_decimals", "claimedDecimals",
+                "decimals", "precision", "decimal"
+            ).firstOrNull { token.has(it) && !token.isNull(it) }
+                ?.let { key ->
+                    token.opt(key)?.toString()?.trim()?.toIntOrNull()?.takeIf { d -> d >= 0 }
+                }
+                ?.coerceIn(0, 18) ?: 0
             return ResolvedTokenMeta(
-                ticker = "",
-                name = "Unknown token ${cleanId.take(8)}",
-                decimals = 0,
+                ticker = indexerTicker ?: "",
+                name = indexerName ?: indexerTicker ?: "Unknown token ${cleanId.take(8)}",
+                decimals = indexerDecimals,
                 imageUrl = null,
                 isKnownToken = false
             )

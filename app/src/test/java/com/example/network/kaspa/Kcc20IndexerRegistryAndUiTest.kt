@@ -12,12 +12,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import com.example.ui.Kcc20TokenDetailSheet
 import com.example.ui.Kcc20WalletAssetsCard
+import com.example.ui.SendKcc20ModalDialog
 import com.example.ui.theme.MyApplicationTheme
+import com.example.viewmodel.DecentralViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -145,18 +149,20 @@ class Kcc20IndexerRegistryAndUiTest {
             assertEquals(2, kbToken.coins.size)
 
             val unknownToken = tokens.first { it.contractId == unlistedCov }
-            assertEquals("Unknown token abcdef12", unknownToken.name)
-            assertEquals("", unknownToken.ticker)
-            assertEquals(0, unknownToken.decimals)
+            assertEquals("Real Bitcoin Claim", unknownToken.name)
+            assertEquals("BITCOIN", unknownToken.ticker)
+            assertEquals(8, unknownToken.decimals)
             assertFalse(unknownToken.isKnownToken)
+            assertNull(unknownToken.imageUrl)
             assertEquals("987654321", unknownToken.balanceRaw)
-            assertEquals("987654321", unknownToken.balanceFormatted)
+            assertEquals("9.87654321", unknownToken.balanceFormatted)
             assertEquals(listOf("$tx3:0"), unknownToken.outpoints)
         }
     }
 
     @Test
     fun canonicalKascovTokenHoldingsFormatParsedWithCuratedMetadataAndUnlistedFallbacks() {
+        val unlistedWithoutMetaCov = "ffffffff34567890abcdef1234567890abcdef1234567890abcdef1234567890"
         val curatedList = mapOf(
             kbCov to Kcc20TokenListEntry(
                 covenantId = kbCov,
@@ -183,19 +189,27 @@ class Kcc20IndexerRegistryAndUiTest {
                 },
                 {
                   "token_id": "$unlistedCov",
+                  "balance": 5944995,
+                  "balance_str": "5944995",
+                  "cells": 1,
+                  "name": "patient-olive-urchin",
+                  "claimed_name": "Pokemonkas Token",
+                  "claimed_ticker": "POKEMONKAS",
+                  "display_decimals": 3,
+                  "claimed_image": "https://example.com/poke.png"
+                },
+                {
+                  "token_id": "$unlistedWithoutMetaCov",
                   "balance": 1052266,
                   "balance_str": "1052266",
-                  "cells": 1,
-                  "claimed_name": "Malicious Token",
-                  "claimed_ticker": "MALICIOUS",
-                  "display_decimals": 6
+                  "cells": 1
                 }
               ]
             }
         """.trimIndent()
 
         val tokens = Kcc20IndexerClient.parseAddressHoldingsResponse(kascovAddrPayload, curatedList)
-        assertEquals(2, tokens.size)
+        assertEquals(3, tokens.size)
 
         val kb = tokens.first { it.contractId == kbCov }
         assertEquals("KaspaBrowser", kb.name)
@@ -206,14 +220,24 @@ class Kcc20IndexerRegistryAndUiTest {
         assertEquals(2L, kb.holderCount)
         assertTrue(kb.isKnownToken)
 
-        val unlisted = tokens.first { it.contractId == unlistedCov }
-        assertEquals("Unknown token abcdef12", unlisted.name)
-        assertEquals("", unlisted.ticker)
-        assertEquals(0, unlisted.decimals)
-        assertEquals("1052266", unlisted.balanceRaw)
-        assertEquals("1052266", unlisted.balanceFormatted)
-        assertEquals(1L, unlisted.holderCount)
-        assertFalse(unlisted.isKnownToken)
+        val pokemonkas = tokens.first { it.contractId == unlistedCov }
+        assertEquals("Pokemonkas Token", pokemonkas.name)
+        assertEquals("POKEMONKAS", pokemonkas.ticker)
+        assertEquals(3, pokemonkas.decimals)
+        assertEquals("5944995", pokemonkas.balanceRaw)
+        assertEquals("5944.995", pokemonkas.balanceFormatted)
+        assertNull(pokemonkas.imageUrl)
+        assertEquals(1L, pokemonkas.holderCount)
+        assertFalse(pokemonkas.isKnownToken)
+
+        val fallbackOnly = tokens.first { it.contractId == unlistedWithoutMetaCov }
+        assertEquals("Unknown token ffffffff", fallbackOnly.name)
+        assertEquals("", fallbackOnly.ticker)
+        assertEquals(0, fallbackOnly.decimals)
+        assertEquals("1052266", fallbackOnly.balanceRaw)
+        assertEquals("1052266", fallbackOnly.balanceFormatted)
+        assertNull(fallbackOnly.imageUrl)
+        assertFalse(fallbackOnly.isKnownToken)
     }
 
     @Test
@@ -234,6 +258,13 @@ class Kcc20IndexerRegistryAndUiTest {
                 assertEquals("KB", kbToken.ticker)
                 assertEquals(3, kbToken.decimals)
                 assertTrue(kbToken.isKnownToken)
+            }
+            for (t in tokens) {
+                assertTrue("Expected non-blank name for ${t.contractId}", t.name.isNotBlank())
+                assertTrue("Expected valid decimals for ${t.contractId}", t.decimals in 0..18)
+                if (!t.isKnownToken) {
+                    assertNull("Unverified token ${t.contractId} must have null imageUrl", t.imageUrl)
+                }
             }
         }
     }
@@ -643,14 +674,126 @@ class Kcc20IndexerRegistryAndUiTest {
         composeRule.onNodeWithText(kbCov, useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText(fakeKbCov, useUnmergedTree = true).assertIsDisplayed()
 
-        // Unlisted token displays amount with no base units suffix
+        // Unlisted token displays Unverified badge, first 8 chars, placeholder icon, and consistent base units
         composeRule.onNodeWithTag("wallet_kcc20_token_row_${unlistedCov.take(8)}").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_badge_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_cov8_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("4200050", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("4200050 base units", useUnmergedTree = true).assertIsDisplayed()
 
         // Refresh button invokes callback
         composeRule.onNodeWithTag("wallet_kcc20_refresh_button").performScrollTo().performClick()
         assertTrue(refreshed)
+    }
+
+    @Test
+    fun unverifiedTokenMatchesDecimalsBadgePlaceholderAndNameAcrossListDetailAndSendScreens() {
+        val pokeCov = "76b3fd5490abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+        val pokeToken = Kcc20WalletToken(
+            contractId = pokeCov,
+            ticker = "POKEMONKAS",
+            name = "Pokemonkas Token",
+            balanceRaw = "5944995",
+            decimals = 3,
+            holderCount = 1L,
+            validationStatus = "indexed_unlisted",
+            marketPriceKas = null,
+            marketPriceUsd = null,
+            marketPriceSource = null,
+            priceUpdatedAtMs = null,
+            priceChange24hPercent = null,
+            imageUrl = "https://kascov.io/should-not-display.png",
+            outpoints = listOf("1111111111111111111111111111111111111111111111111111111111111111:0"),
+            isKnownToken = false
+        )
+
+        // 1. Wallet list card
+        composeRule.setContent {
+            MyApplicationTheme {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Kcc20WalletAssetsCard(
+                        tokens = listOf(pokeToken),
+                        isLoading = false,
+                        isUnavailable = false,
+                        isMainnet = true,
+                        onRefresh = {},
+                        onSelectToken = {},
+                        onSendToken = {}
+                    )
+                    SendKcc20ModalDialog(
+                        token = pokeToken,
+                        senderAddress = mainnetAddr,
+                        gasBalanceKas = 5.0,
+                        selectedNetwork = "Kaspa Mainnet",
+                        transferState = DecentralViewModel.Kcc20TransferUiState(),
+                        onSend = { _, _ -> },
+                        onDismiss = {}
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Wallet list displays indexer name + ticker, Unverified badge, 8-char covenant ID, plain placeholder, and 3-decimal balance
+        composeRule.onNodeWithTag("wallet_kcc20_token_row_76b3fd54").performScrollTo().assertIsDisplayed()
+        val nameNodes = composeRule.onAllNodesWithText("Pokemonkas Token (POKEMONKAS)", useUnmergedTree = true)
+        nameNodes.assertCountEquals(2) // wallet list + send modal header
+        nameNodes[0].assertIsDisplayed()
+        nameNodes[1].assertIsDisplayed()
+        composeRule.onAllNodesWithText("Unverified", useUnmergedTree = true).assertCountEquals(3) // wallet list + send modal header + send card
+        composeRule.onAllNodesWithText("76b3fd54", useUnmergedTree = true).assertCountEquals(3)
+        val balanceNodes = composeRule.onAllNodesWithText("5944.995 POKEMONKAS", useUnmergedTree = true)
+        balanceNodes.assertCountEquals(2) // wallet list + send screen exact match!
+        balanceNodes[0].assertIsDisplayed()
+        balanceNodes[1].assertIsDisplayed()
+
+        // Plain placeholder icon and exact formatted balance rendered on both list and send screen
+        composeRule.onNodeWithTag("kcc20_send_available_balance", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun unverifiedTokenDetailSheetMatchesBalanceDecimalsBadgeAndPlaceholder() {
+        val pokeCov = "76b3fd5490abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
+        val pokeToken = Kcc20WalletToken(
+            contractId = pokeCov,
+            ticker = "POKEMONKAS",
+            name = "Pokemonkas Token",
+            balanceRaw = "5944995",
+            decimals = 3,
+            holderCount = 1L,
+            validationStatus = "indexed_unlisted",
+            marketPriceKas = null,
+            marketPriceUsd = null,
+            marketPriceSource = null,
+            priceUpdatedAtMs = null,
+            priceChange24hPercent = null,
+            imageUrl = "https://kascov.io/should-not-display.png",
+            outpoints = listOf("1111111111111111111111111111111111111111111111111111111111111111:0"),
+            isKnownToken = false
+        )
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                Kcc20TokenDetailSheet(
+                    token = pokeToken,
+                    isMainnet = true,
+                    onDismiss = {},
+                    onSendToken = {},
+                    onOpenExplorer = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Pokemonkas Token", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_badge_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_cov8_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_detail_balance", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("5944.995 POKEMONKAS", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("3 decimals", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_detail_send_button", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("Send POKEMONKAS", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
@@ -684,8 +827,8 @@ class Kcc20IndexerRegistryAndUiTest {
     }
 
     @Test
-    fun tokenImageUrlResolvedFromClaimedImageOrKascovFallback() {
-        val payloadWithImage = """
+    fun unverifiedTokensNeverReceiveLogoUrlsWhileVerifiedCatalogImagesResolve() {
+        val payloadWithUnlistedImage = """
             {
               "address": "$mainnetAddr",
               "network": "mainnet",
@@ -696,32 +839,24 @@ class Kcc20IndexerRegistryAndUiTest {
                   "claimed_name": "Test Image Token",
                   "claimed_ticker": "TIT",
                   "claimed_image": "https://example.com/token.png"
-                }
-              ]
-            }
-        """.trimIndent()
-        val tokens = Kcc20IndexerClient.parseAddressHoldingsResponse(payloadWithImage, emptyMap())
-        assertEquals(1, tokens.size)
-        val token = tokens.first()
-        assertEquals("https://example.com/token.png", token.imageUrl)
-
-        // Fallback when claimed_image is absent:
-        val payloadWithoutImage = """
-            {
-              "address": "$mainnetAddr",
-              "network": "mainnet",
-              "token_holdings": [
+                },
                 {
-                  "token_id": "$unlistedCov",
-                  "balance": 1000
+                  "token_id": "$kbCov",
+                  "balance": 2000
                 }
               ]
             }
         """.trimIndent()
-        val tokensFallback = Kcc20IndexerClient.parseAddressHoldingsResponse(payloadWithoutImage, emptyMap())
-        assertEquals(1, tokensFallback.size)
-        val tokenFallback = tokensFallback.first()
-        assertEquals("${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$unlistedCov", tokenFallback.imageUrl)
+        val curated = Kcc20TokenListRepository.loadTokenList()
+        val tokens = Kcc20IndexerClient.parseAddressHoldingsResponse(payloadWithUnlistedImage, curated)
+        assertEquals(2, tokens.size)
+        val unlisted = tokens.first { it.contractId == unlistedCov }
+        assertFalse(unlisted.isKnownToken)
+        assertNull("Unverified token must not expose a logo URL", unlisted.imageUrl)
+
+        val verified = tokens.first { it.contractId == kbCov }
+        assertTrue(verified.isKnownToken)
+        assertEquals("${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$kbCov", verified.imageUrl)
     }
 
     @Test
@@ -752,7 +887,17 @@ class Kcc20IndexerRegistryAndUiTest {
               ]
             }
         """.trimIndent()
-        val parsed = Kcc20IndexerClient.parseAddressHoldingsResponse(listedPayload, emptyMap())
+        val fakeVerifiedList = mapOf(
+            unlistedCov to Kcc20TokenListEntry(
+                covenantId = unlistedCov,
+                name = "Verified Test Token",
+                ticker = "VTT",
+                decimals = 3,
+                network = "mainnet",
+                imageUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$unlistedCov.svg"
+            )
+        )
+        val parsed = Kcc20IndexerClient.parseAddressHoldingsResponse(listedPayload, fakeVerifiedList)
         assertEquals(1, parsed.size)
         assertEquals("${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/mainnet/$unlistedCov.svg", parsed[0].imageUrl)
 
@@ -810,6 +955,10 @@ class Kcc20IndexerRegistryAndUiTest {
         }
         assertTrue("Expected live wallet tokens from Kascov", liveTokens.isNotEmpty())
         for (tok in liveTokens) {
+            if (!tok.isKnownToken) {
+                assertNull("Unverified token ${tok.contractId} must not carry a logo URL", tok.imageUrl)
+                continue
+            }
             val (primary, fallback) = Kcc20IndexerClient.resolvePreferredTokenLogoUrl(
                 covenantId = tok.contractId,
                 isMainnet = true,
