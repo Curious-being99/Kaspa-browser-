@@ -39,12 +39,15 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
-          sdkmanager --install \
-            "platforms;android-37" \
+          sdkmanager --channel=3 --install \
+            "platforms;android-37.0" \
             "build-tools;37.0.0" \
+            "platform-tools" \
             "ndk;26.3.11579264"
-          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
-          test -d "$ANDROID_HOME/ndk/26.3.11579264"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          test -f "$SDK_ROOT/platforms/android-37.0/android.jar"
+          test -d "$SDK_ROOT/ndk/26.3.11579264"
+          test -x "$SDK_ROOT/build-tools/37.0.0/aapt"
 
       - name: Set up Rust Android and host targets
         uses: dtolnay/rust-toolchain@stable
