@@ -206,6 +206,11 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install cargo-audit
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+
       - name: Audit Rust dependencies when Cargo.lock exists
         shell: bash
         run: |
@@ -215,10 +220,6 @@ jobs:
             echo 'No Cargo.lock found; no locked Rust dependency graph to audit.'
             exit 0
           fi
-      - name: Install cargo-audit
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
           for lockfile in "${lockfiles[@]}"; do
             echo "Auditing Rust dependencies in $(dirname "$lockfile")"
             cargo audit --file "$lockfile"
