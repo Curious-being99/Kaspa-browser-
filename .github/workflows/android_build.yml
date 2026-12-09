@@ -239,6 +239,14 @@ jobs:
               exit 1
             fi
 
+            echo "=== Verifying signer libraries packaged in APK ==="
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
+                echo "Missing wallet signer library for ABI: $abi"
+                exit 1
+              }
+            done
+
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
             zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true
 
