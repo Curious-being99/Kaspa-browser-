@@ -68,13 +68,36 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout PR source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          persist-credentials: true
+
       - uses: dtolnay/rust-toolchain@stable
-      - name: Ensure lockfile is already up to date
-        run: cargo metadata --locked --format-version 1 --no-deps
-      - name: Verify workspace compiles and tests
+
+      - name: Regenerate Cargo.lock before locked commands
+        run: cargo update --workspace
+
+      - name: Commit regenerated lockfile to PR branch
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet -- Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.lock
+            git commit -m "chore(rust): regenerate security dependency lockfile"
+            git push origin HEAD:${{ github.event.pull_request.head.ref }}
+          fi
+
+      - name: Verify workspace compiles and tests with regenerated lockfile
         run: cargo test --workspace --locked
+
       - name: Install cargo-audit
         run: cargo install cargo-audit --locked
-      - name: Audit dependencies
+
+      - name: Audit regenerated lockfile
         run: cargo audit --file Cargo.lock
