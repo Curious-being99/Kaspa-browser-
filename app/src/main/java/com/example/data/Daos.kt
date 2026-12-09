@@ -118,6 +118,9 @@ interface AccountDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAccount(account: AccountEntity)
 
+    @Query("UPDATE decentralized_accounts SET publicKeyHex = :publicKeyHex WHERE did = :did AND (publicKeyHex = '' OR publicKeyHex IS NULL)")
+    suspend fun pinPublicKeyIfMissing(did: String, publicKeyHex: String): Int
+
     @Query("UPDATE decentralized_accounts SET isActive = 0")
     suspend fun deactivateAll()
 
