@@ -710,6 +710,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_krp_frame_round_trip_preserves_hkdf_salt() {
+        let mut salt = [0u8; 32];
+        fill_csprng_bytes(&mut salt);
+        let frame = KrpFrame {
+            magic: *KRP_MAGIC,
+            version: 1,
+            frame_type: 2,
+            circuit_id: [7u8; 16],
+            ephemeral_pubkey: [8u8; 32],
+            nonce: [9u8; 12],
+            hkdf_salt: salt,
+            payload_len: 3,
+            ciphertext: vec![1, 2, 3],
+            tag: [10u8; 16],
+        };
+
+        let cell = frame.serialize_to_1024_cell();
+        assert_eq!(cell.len(), KRP_CELL_SIZE);
+        let decoded = KrpFrame::deserialize_from_cell(&cell).unwrap();
+
+        assert_eq!(decoded.hkdf_salt, salt);
+        assert_eq!(decoded.nonce, frame.nonce);
+        assert_eq!(decoded.ciphertext, frame.ciphertext);
+        assert_eq!(decoded.tag, frame.tag);
+    }
+
+    #[test]
     fn test_relay_envelope_rejects_local_ssrf_and_invalid_keys() {
         let core = NativePrivacyRelayCore::new();
         assert!(core
