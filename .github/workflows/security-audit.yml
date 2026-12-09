@@ -40,11 +40,11 @@ jobs:
             build-mode: none
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Java for Android build
         if: matrix.language == 'cpp' || matrix.language == 'java-kotlin'
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
@@ -58,7 +58,7 @@ jobs:
 
       - name: Set up Android SDK for Kotlin and Java analysis
         if: matrix.language == 'java-kotlin'
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;37.0.0'
 
@@ -68,7 +68,7 @@ jobs:
 
       - name: Set up Gradle for Kotlin and Java analysis
         if: matrix.language == 'java-kotlin'
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'
 
@@ -83,7 +83,7 @@ jobs:
 
       - name: Set up Android SDK and NDK
         if: matrix.language == 'cpp'
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
@@ -152,7 +152,7 @@ jobs:
 
       - name: Upload CodeQL SARIF reports as workflow artifact
         if: always() && hashFiles('results/*.sarif') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: codeql-sarif-${{ matrix.language }}
           path: results/*.sarif
@@ -165,10 +165,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -201,7 +201,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
