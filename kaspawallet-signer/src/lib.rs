@@ -915,6 +915,22 @@ pub fn close_session(handle: i64) -> bool {
         }
 
         #[test]
+        fn test_kaspa_identity_matches_rusty_kaspa_standard_bip44_vector() {
+            // Standard Kaspa receive path: m/44'/111111'/0'/0/0.
+            // Fixed vector for the public BIP-39 test mnemonic (empty passphrase).
+            let (public_key, address) =
+                derive_kaspa_public_identity(BIP39_TEST_MNEMONIC, "", "kaspa").unwrap();
+            assert_eq!(
+                public_key,
+                "1bacea84ca721c95d67ecace19bc499a77c03726bc8739af637bcd89abaaf058"
+            );
+            assert_eq!(
+                address,
+                "kaspa:qqd6e65yefepe9wk0m9vuxdufxd80sphy67gwwd0vdaumzdt4tc9s3qt0lqeh"
+            );
+        }
+
+        #[test]
         fn test_kaspa_native_session_signs_and_zeroizes_on_close() {
             let (pub_hex, addr) = derive_kaspa_public_identity(BIP39_TEST_MNEMONIC, "", "kaspa").unwrap();
             assert_eq!(pub_hex.len(), 64);
