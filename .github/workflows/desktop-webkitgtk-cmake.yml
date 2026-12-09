@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install CMake, Ninja, GTK3, and WebKitGTK 4.1 development headers
         run: |
@@ -48,7 +48,7 @@ jobs:
           file build/webkitgtk/kazview-webkitgtk
 
       - name: Upload Linux WebKitGTK Desktop Binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kazview-webkitgtk-linux-x64
           path: build/webkitgtk/kazview-webkitgtk
