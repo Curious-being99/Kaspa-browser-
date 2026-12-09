@@ -1,0 +1,53 @@
+name: Regenerate and verify Rust security dependencies
+
+on:
+  push:
+    branches:
+      - fix/rust-security-advisories
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-security-dependency-fix
+  cancel-in-progress: false
+
+jobs:
+  update-lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout fix branch
+        uses: actions/checkout@v4
+        with:
+          ref: fix/rust-security-advisories
+          persist-credentials: true
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Resolve updated workspace dependencies
+        run: cargo update --workspace
+
+      - name: Verify workspace compiles and tests
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit regenerated lockfile
+        run: cargo audit --file Cargo.lock
+
+      - name: Commit regenerated lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          git commit -m "chore(rust): regenerate secure dependency lockfile"
+          git push origin HEAD:fix/rust-security-advisories
