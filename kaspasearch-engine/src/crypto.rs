@@ -572,8 +572,9 @@ mod tests {
     #[test]
     fn test_rfc8439_chacha20_poly1305_vector() {
         let key_bytes = hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
+        let key: [u8; 32] = key_bytes
+            .try_into()
+            .expect("RFC 8439 test vector key must be 32 bytes");
 
         let nonce: [u8; 12] = hex_to_bytes("070000004041424344454647")
             .try_into()
