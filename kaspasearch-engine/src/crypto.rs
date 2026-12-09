@@ -372,7 +372,7 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
     state[0] = 0x61707865;
     state[1] = 0x3320646e;
     state[2] = 0x79622d32;
-    state[3] = 0x6b202065;
+    state[3] = 0x6b206574;
 
     for i in 0..8 {
         state[4 + i] = u32::from_le_bytes([
@@ -572,8 +572,9 @@ mod tests {
     #[test]
     fn test_rfc8439_chacha20_poly1305_vector() {
         let key_bytes = hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
-        let mut key = [0u8; 32];
-        key.copy_from_slice(&key_bytes);
+        let key: [u8; 32] = key_bytes
+            .try_into()
+            .expect("RFC 8439 test vector key must be 32 bytes");
 
         let nonce: [u8; 12] = hex_to_bytes("070000004041424344454647")
             .try_into()
@@ -588,4 +589,29 @@ mod tests {
         let decrypted = chacha20_poly1305_decrypt(&key, &nonce, &ciphertext, &tag, &aad).unwrap();
         assert_eq!(decrypted, plaintext);
     }
+
+    #[test]
+    fn test_rfc8439_chacha20_block_function_vector() {
+        let key: [u8; 32] = hex_to_bytes(
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+        )
+        .try_into()
+        .expect("RFC 8439 test vector key must be 32 bytes");
+
+        let nonce: [u8; 12] = hex_to_bytes("000000090000004a00000000")
+            .try_into()
+            .expect("RFC 8439 test vector nonce must be 12 bytes");
+
+        let block = chacha20_block(&key, 1, &nonce);
+        assert_eq!(
+            bytes_to_hex(&block),
+            concat!(
+                "10f1e7e4d13b5915500fdd1fa32071c4",
+                "c7d1f4c733c068030422aa9ac3d46c4e",
+                "d2826446079faa0914c2d705d98b02a2",
+                "b5129cd1de164eb9cbd083e8a2503c4e"
+            )
+        );
+    }
+
 }
