@@ -16,22 +16,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v3
+        uses: gradle/actions/wrapper-validation@v6
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
       - run: yes | sdkmanager --licenses || true
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'
       - run: gradle testDebugUnitTest --no-daemon --stacktrace
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: android-unit-test-reports
@@ -49,14 +49,14 @@ jobs:
       ANDROID_USER_HOME: ${{ runner.temp }}/android-user-home
       ANDROID_AVD_HOME: ${{ runner.temp }}/android-user-home/avd
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Validate Gradle Wrapper
-        uses: gradle/actions/wrapper-validation@v3
+        uses: gradle/actions/wrapper-validation@v6
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '25'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37 build-tools;37.0.0 emulator'
       - name: Install Linux libraries required by Android Emulator
@@ -73,7 +73,7 @@ jobs:
           test -x "${ANDROID_HOME}/emulator/emulator"
           "${ANDROID_HOME}/emulator/emulator" -version
           adb version
-      - uses: gradle/actions/setup-gradle@v3
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'
           cache-disabled: true
@@ -168,7 +168,7 @@ jobs:
           echo "Emulator startup memory diagnostics saved to $DIAG"
       - name: Upload instrumentation reports and emulator diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: kaspa-dapp-webview-instrumentation-reports
           path: |
