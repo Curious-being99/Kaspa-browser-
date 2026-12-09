@@ -44,20 +44,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.R
+import com.example.ui.components.ComicPanelCard
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.ComicStickerBadge
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.AmberCentral
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PhotoBackgroundWrapper
+import com.example.ui.theme.PhotoThemeSelectorDialog
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DecentralViewModel
-
-import com.example.ui.theme.PhotoBackgroundWrapper
-import com.example.ui.theme.PhotoThemeSelectorDialog
 
 @Composable
 fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
@@ -204,7 +213,7 @@ fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
                 .padding(bottom = 12.dp)
         )
 
-        // PERSISTENT FIRST-LAUNCH ONLY SPLASH OVERLAY (Minimalist with all card boxes and writeups removed)
+        // PERSISTENT FIRST-LAUNCH ONLY SPLASH OVERLAY (Cel-Shaded Comic-Ink Edition)
         if (onboardingStep < 2 && !isStandalonePwaMode) {
             Box(
                 modifier = Modifier
@@ -223,56 +232,181 @@ fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 8.dp, bottom = 4.dp),
+                            .padding(top = 10.dp, bottom = 4.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        TextButton(
+                        Surface(
                             onClick = {
                                 viewModel.setOnboardingCompleted(true)
                                 sharedPrefs.edit().putBoolean("has_seen_tutorial_v1", true).apply()
                                 onboardingStep = 2
                                 requestDefaultBrowser()
-                            }
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = SurfaceCard,
+                            border = BorderStroke(1.5.dp, ComicInkRim),
+                            modifier = Modifier.comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
                         ) {
                             Text(
                                 text = "Skip",
-                                color = TextMuted,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium
+                                fontFamily = SpaceGroteskFamily,
+                                color = TextSecondary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                             )
                         }
                     }
 
-                    // Step 0: Minimal Welcome Screen
+                    // Step 0: Bold Comic-Ink Welcome Screen
                     if (onboardingStep == 0) {
                         Spacer(modifier = Modifier.weight(1f))
 
-                        SplashLaunchLogo(sizeDp = 88)
+                        SplashLaunchLogo(sizeDp = 96)
 
                         Spacer(modifier = Modifier.height(24.dp))
 
                         Text(
                             text = "Kazium",
-                            fontSize = 26.sp,
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 34.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
-                            letterSpacing = 0.4.sp
+                            letterSpacing = 0.2.sp
                         )
 
-                        Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        Text(
-                            text = "Private Browser & Kaspa Wallet",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ElectricCyan,
-                            letterSpacing = 0.2.sp
+                        ComicStickerBadge(
+                            text = "PRIVATE BROWSER • KASPA WALLET",
+                            accentColor = ElectricCyan,
+                            containerColor = SurfaceElevated,
+                            textColor = ElectricCyan,
+                            useMonospace = true
                         )
 
                         Spacer(modifier = Modifier.weight(1f))
 
-                        // Step Indicator (Circles)
+                        // Comic Inked Step Indicator
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(22.dp)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(ElectricCyan)
+                                    .border(1.2.dp, ComicInkOutline, RoundedCornerShape(4.dp))
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceCard)
+                                    .border(1.2.dp, ComicInkRim, CircleShape)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(18.dp))
+
+                        ComicPressButton(
+                            onClick = { onboardingStep = 1 },
+                            containerColor = ElectricCyan,
+                            contentColor = ComicInkOutline,
+                            borderColor = ComicInkOutline,
+                            shadowColor = ComicInkOutline,
+                            cornerRadius = 16.dp,
+                            modifier = Modifier
+                                .height(50.dp)
+                                .widthIn(min = 176.dp, max = 240.dp)
+                        ) {
+                            Text(
+                                text = "Next",
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.3.sp
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(40.dp))
+                    } else {
+                        // Step 1: Core Missions in Cel-Shaded Comic Panel
+                        Spacer(modifier = Modifier.weight(0.25f))
+
+                        SplashLaunchLogo(sizeDp = 68)
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Text(
+                            text = "Core Missions",
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 25.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        ComicStickerBadge(
+                            text = "PEER-TO-PEER WEB & NATIVE ASSETS",
+                            accentColor = AmberCentral,
+                            containerColor = SurfaceElevated,
+                            textColor = AmberCentral
+                        )
+
+                        Spacer(modifier = Modifier.height(20.dp))
+
+                        ComicPanelCard(
+                            containerColor = SurfaceCard,
+                            borderColor = ComicInkRim,
+                            accentStripeColor = ElectricCyan,
+                            cornerRadius = 18.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 400.dp)
+                        ) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp)
+                            ) {
+                                MissionRow(
+                                    icon = Icons.Default.Hub,
+                                    accent = ElectricCyan,
+                                    title = "Decentralized Mesh Routing",
+                                    description = "Distributed peer-to-peer content delivery and resilient lookup without centralized DNS gatekeepers."
+                                )
+                                HorizontalDivider(color = SurfaceCardBorder, thickness = 1.dp)
+                                MissionRow(
+                                    icon = Icons.Default.Speed,
+                                    accent = AmberCentral,
+                                    title = "Web Networking & Privacy Controls",
+                                    description = "Uses the configured Android networking stack and best-effort request filtering. No Tor anonymity or HTTP/3-only guarantee."
+                                )
+                                HorizontalDivider(color = SurfaceCardBorder, thickness = 1.dp)
+                                MissionRow(
+                                    icon = Icons.Default.Security,
+                                    accent = EmeraldMesh,
+                                    title = "Privacy & Security Controls",
+                                    description = "Includes tracker filtering and local wallet-key protection. These controls cannot guarantee zero tracking or anonymity."
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.weight(0.5f))
+
+                        // Comic Step Indicator
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -281,40 +415,74 @@ fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(ElectricCyan)
+                                    .background(SurfaceCard)
+                                    .border(1.2.dp, ComicInkRim, CircleShape)
                             )
                             Box(
                                 modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(SurfaceCardBorder)
+                                    .width(22.dp)
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(ElectricCyan)
+                                    .border(1.2.dp, ComicInkOutline, RoundedCornerShape(4.dp))
                             )
                         }
 
                         Spacer(modifier = Modifier.height(18.dp))
 
-                        // Next Button
-                        Button(
-                            onClick = { onboardingStep = 1 },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = ObsidianBg
-                            ),
-                            contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
-                            shape = RoundedCornerShape(20.dp),
+                        // Tutorial Action Buttons preserving browser-nav-container testTag
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
-                                .height(44.dp)
-                                .widthIn(min = 160.dp, max = 220.dp)
+                                .testTag("browser-nav-container")
+                                .fillMaxWidth()
+                                .widthIn(max = 360.dp)
+                                .padding(horizontal = 4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                            ComicPressButton(
+                                onClick = { onboardingStep = 0 },
+                                containerColor = SurfaceCard,
+                                contentColor = TextPrimary,
+                                borderColor = ComicInkRim,
+                                shadowColor = ComicInkOutline,
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
                             ) {
                                 Text(
-                                    text = "Next",
+                                    text = "Back",
+                                    fontFamily = SpaceGroteskFamily,
                                     fontSize = 14.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    letterSpacing = 0.3.sp
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            ComicPressButton(
+                                onClick = {
+                                    viewModel.setOnboardingCompleted(true)
+                                    sharedPrefs.edit().putBoolean("has_seen_tutorial_v1", true).apply()
+                                    onboardingStep = 2
+                                    requestDefaultBrowser()
+                                },
+                                containerColor = ElectricCyan,
+                                contentColor = ComicInkOutline,
+                                borderColor = ComicInkOutline,
+                                shadowColor = ComicInkOutline,
+                                cornerRadius = 15.dp,
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(50.dp)
+                            ) {
+                                Text(
+                                    text = "Enter",
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.2.sp
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Icon(
@@ -322,147 +490,6 @@ fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
                                     contentDescription = null,
                                     modifier = Modifier.size(16.dp)
                                 )
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.height(40.dp))
-                    } else {
-                        // Step 1: Next Tutorial Screen with Missions Write-up (Card-free)
-                        Spacer(modifier = Modifier.weight(0.3f))
-
-                        SplashLaunchLogo(sizeDp = 64)
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        Text(
-                            text = "Core Missions",
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            letterSpacing = 0.3.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(4.dp))
-
-                        Text(
-                            text = "Peer-to-Peer Web & Native Assets",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = ElectricCyan,
-                            letterSpacing = 0.2.sp
-                        )
-
-                        Spacer(modifier = Modifier.height(24.dp))
-
-                        // Clean mission statements without card boxes
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = 380.dp)
-                                .padding(horizontal = 8.dp)
-                        ) {
-                            MissionRow(
-                                icon = Icons.Default.Hub,
-                                title = "Decentralized Mesh Routing",
-                                description = "Distributed peer-to-peer content delivery and resilient lookup without centralized DNS gatekeepers."
-                            )
-                            MissionRow(
-                                icon = Icons.Default.Speed,
-                                title = "Web Networking & Privacy Controls",
-                                description = "Uses the configured Android networking stack and best-effort request filtering. No Tor anonymity or HTTP/3-only guarantee."
-                            )
-                            MissionRow(
-                                icon = Icons.Default.Security,
-                                title = "Privacy & Security Controls",
-                                description = "Includes tracker filtering and local wallet-key protection. These controls cannot guarantee zero tracking or anonymity."
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.weight(0.5f))
-
-                        // Step Indicator (Circles)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(SurfaceCardBorder)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(ElectricCyan)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
-
-                        // Tutorial Action Buttons with flexbox row alignment (align-items: center, gap: 8dp)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .testTag("browser-nav-container")
-                                .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .padding(horizontal = 8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = { onboardingStep = 0 },
-                                shape = RoundedCornerShape(20.dp),
-                                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                            ) {
-                                Text(
-                                    text = "Back",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
-
-                            Button(
-                                onClick = {
-                                    viewModel.setOnboardingCompleted(true)
-                                    sharedPrefs.edit().putBoolean("has_seen_tutorial_v1", true).apply()
-                                    onboardingStep = 2
-                                    requestDefaultBrowser()
-                                },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = ElectricCyan,
-                                    contentColor = ObsidianBg
-                                ),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                                shape = RoundedCornerShape(20.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(46.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.Center
-                                ) {
-                                    Text(
-                                        text = "Enter",
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.2.sp
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
                             }
                         }
 
@@ -477,7 +504,7 @@ fun MainScreen(viewModel: DecentralViewModel = viewModel()) {
 }
 
 /**
- * Splash Tutorial Logo displaying clean reverse K Kaspa logo without cardboard container.
+ * Splash Tutorial Logo framed as a cel-shaded inked emblem badge.
  */
 @Composable
 private fun SplashLaunchLogo(
@@ -486,9 +513,20 @@ private fun SplashLaunchLogo(
 ) {
     Box(
         modifier = modifier
+            .padding(end = 3.dp, bottom = 3.dp)
             .size(sizeDp.dp)
+            .comicPanelShadow(
+                cornerRadius = (sizeDp / 2).dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .clip(CircleShape)
-            .background(Color(0xFF0C0D10)),
+            .background(SurfaceDark)
+            .border(2.5.dp, ElectricCyan, CircleShape)
+            .padding(4.dp)
+            .clip(CircleShape)
+            .background(Color.White),
         contentAlignment = Alignment.Center
     ) {
         Image(
@@ -503,11 +541,12 @@ private fun SplashLaunchLogo(
 }
 
 /**
- * Clean, card-free mission row highlighting core decentralized browser objectives.
+ * Inked mission row highlighting core decentralized browser objectives.
  */
 @Composable
 private fun MissionRow(
     icon: ImageVector,
+    accent: Color = ElectricCyan,
     title: String,
     description: String? = null,
     modifier: Modifier = Modifier
@@ -518,32 +557,36 @@ private fun MissionRow(
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(SurfaceDark),
+                .padding(end = 2.dp, bottom = 2.dp)
+                .size(38.dp)
+                .comicPanelShadow(cornerRadius = 11.dp, offsetX = 2.dp, offsetY = 2.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(SurfaceElevated)
+                .border(1.6.dp, accent, RoundedCornerShape(11.dp)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = ElectricCyan,
-                modifier = Modifier.size(18.dp)
+                tint = accent,
+                modifier = Modifier.size(19.dp)
             )
         }
-        Spacer(modifier = Modifier.width(14.dp))
+        Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = SpaceGroteskFamily,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
                 color = TextPrimary,
-                letterSpacing = 0.2.sp
+                letterSpacing = 0.1.sp
             )
             if (description != null) {
-                Spacer(modifier = Modifier.height(2.dp))
+                Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = description,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     color = TextSecondary,
                     lineHeight = 16.5.sp
                 )

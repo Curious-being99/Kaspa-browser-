@@ -172,7 +172,17 @@ import com.example.model.Krc20TokenTransaction
 import com.example.network.kaspa.Kcc20TransactionHistoryItem
 import com.example.network.CryptoUtils
 import com.example.network.KaspaWalletService
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicPanelCard
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.ComicStickerBadge
 import com.example.ui.components.KaspaQrCodeView
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
+import com.example.ui.theme.FredokaDisplayFamily
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.components.PinnedTokensSection
 import com.example.ui.components.Krc20TokenDetailSheet
 import androidx.compose.material.icons.filled.Public
@@ -534,11 +544,11 @@ fun KaspaTestnetWalletScreen(
                 .padding(bottom = 24.dp)
         ) {
 
-            // Top Header Bar
+            // Top Header Bar (Cel-Shaded Comic-Ink)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -546,32 +556,37 @@ fun KaspaTestnetWalletScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { viewModel.setTab(AppTab.BROWSER_GATEWAY) },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("wallet_back_button")
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 36.dp,
+                        modifier = Modifier.testTag("wallet_back_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Browser",
-                            tint = TextPrimary
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     // Single Top-Bar Sub-Wallet Button with Wallet Icon
                     Surface(
                         onClick = { showAccountsDialog = true },
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(14.dp),
                         color = SurfaceCard,
-                        border = BorderStroke(1.dp, SurfaceCardBorder),
-                        modifier = Modifier.testTag("top_account_pill")
+                        border = BorderStroke(1.6.dp, ComicInkRim),
+                        modifier = Modifier
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .testTag("top_account_pill")
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.AccountBalanceWallet,
@@ -582,8 +597,9 @@ fun KaspaTestnetWalletScreen(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = activeAccount?.handle?.ifBlank { "Wallet" } ?: "Wallet",
+                                fontFamily = SpaceGroteskFamily,
                                 fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -601,69 +617,71 @@ fun KaspaTestnetWalletScreen(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { showTransactionHistoryScreen = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("open_transaction_history")
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 36.dp,
+                        modifier = Modifier.testTag("open_transaction_history")
                     ) {
                         Icon(
                             imageVector = Icons.Default.History,
                             contentDescription = "Transaction History",
-                            tint = KaspaTea
+                            tint = KaspaTea,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { showManageScreen = true },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("manage_button")
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 36.dp,
+                        modifier = Modifier.testTag("manage_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Settings,
                             contentDescription = "Manage",
-                            tint = KaspaTea
+                            tint = KaspaTea,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { viewModel.refreshTestnetWallet() },
-                        modifier = Modifier
-                            .size(36.dp)
-                            .testTag("refresh_wallet_button")
+                        containerColor = SurfaceCard,
+                        borderColor = ElectricCyan.copy(alpha = 0.7f),
+                        sizeDp = 36.dp,
+                        modifier = Modifier.testTag("refresh_wallet_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Refresh Wallet",
                             tint = KaspaTea,
-                            modifier = if (walletState.isLoading) Modifier.rotate(refreshAngle) else Modifier
+                            modifier = (if (walletState.isLoading) Modifier.rotate(refreshAngle) else Modifier).size(18.dp)
                         )
                     }
                 }
             }
 
-            // Main Hero Balance Card
+            // Main Hero Balance Card (Cel-Shaded Comic Panel)
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(cornerRadius = 18.dp, offsetX = 3.dp, offsetY = 3.dp)
                     .testTag("wallet_balance_card"),
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                border = BorderStroke(
-                    1.dp,
-                    Brush.horizontalGradient(
-                        listOf(KaspaTea.copy(alpha = 0.5f), CyanGlow.copy(alpha = 0.2f), SurfaceCardBorder)
-                    )
-                )
+                border = BorderStroke(2.dp, ElectricCyan)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val currencySymbol = when {
@@ -675,10 +693,11 @@ fun KaspaTestnetWalletScreen(
 
                     Text(
                         text = "%.4f %s".format(walletState.balanceKas, currencySymbol),
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FredokaDisplayFamily,
+                        fontSize = 27.sp,
+                        fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        letterSpacing = (-0.5).sp,
+                        letterSpacing = (-0.3).sp,
                         maxLines = 1
                     )
 
@@ -686,8 +705,9 @@ fun KaspaTestnetWalletScreen(
                         val fiatTotal = walletState.balanceKas * liveKasUsdPrice
                         Text(
                             text = "≈ $%.2f USD".format(fiatTotal),
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
                             color = TextSecondary
                         )
                         Row(
@@ -697,14 +717,16 @@ fun KaspaTestnetWalletScreen(
                         ) {
                             Text(
                                 text = "1 KAS ≈ $${String.format("%.5f", liveKasUsdPrice)}",
+                                fontFamily = JetBrainsMonoFamily,
                                 fontSize = 11.sp,
                                 color = KaspaTea,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                             if (liveKas24hChange != 0.0) {
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = "${if (liveKas24hChange >= 0) "+" else ""}${String.format("%.2f", liveKas24hChange)}% 24h",
+                                    fontFamily = JetBrainsMonoFamily,
                                     fontSize = 10.5.sp,
                                     color = if (liveKas24hChange >= 0) EmeraldMesh else RedTamper,
                                     fontWeight = FontWeight.Bold
@@ -713,15 +735,17 @@ fun KaspaTestnetWalletScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
 
                     // Address Pill with One-Tap Copy
                     Surface(
                         color = SurfaceDark,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, SurfaceCardBorder),
+                        shape = RoundedCornerShape(11.dp),
+                        border = BorderStroke(1.5.dp, ComicInkRim),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 11.dp, offsetX = 2.dp, offsetY = 2.dp)
                             .clickable {
                                 if (currentWalletAddress.isNotBlank()) {
                                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -734,7 +758,7 @@ fun KaspaTestnetWalletScreen(
                             .testTag("copy_address_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -742,7 +766,7 @@ fun KaspaTestnetWalletScreen(
                                 text = if (currentWalletAddress.isNotBlank()) currentWalletAddress else "Deriving address...",
                                 fontSize = 10.5.sp,
                                 color = TextSecondary,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = JetBrainsMonoFamily,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
@@ -757,12 +781,12 @@ fun KaspaTestnetWalletScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(5.dp))
                     Text(
                         text = "Derivation: $heroDerivationPath",
                         fontSize = 9.5.sp,
                         color = TextMuted,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = JetBrainsMonoFamily
                     )
                 }
             }
@@ -1697,10 +1721,13 @@ private fun QuickActionButton(
         modifier = modifier.clickable(onClick = onClick)
     ) {
         Surface(
-            shape = CircleShape,
-            color = color.copy(alpha = 0.15f),
-            border = BorderStroke(1.dp, color.copy(alpha = 0.4f)),
-            modifier = Modifier.size(42.dp)
+            shape = RoundedCornerShape(14.dp),
+            color = color.copy(alpha = 0.16f),
+            border = BorderStroke(1.8.dp, color),
+            modifier = Modifier
+                .padding(end = 2.dp, bottom = 2.5.dp)
+                .comicPanelShadow(cornerRadius = 14.dp, offsetX = 2.dp, offsetY = 2.5.dp)
+                .size(44.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 if (icon != null) {
@@ -1708,14 +1735,14 @@ private fun QuickActionButton(
                         imageVector = icon,
                         contentDescription = label,
                         tint = color,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 } else if (iconRes != null) {
                     Icon(
                         painter = painterResource(id = iconRes),
                         contentDescription = label,
                         tint = color,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(21.dp)
                     )
                 }
             }
@@ -1723,9 +1750,10 @@ private fun QuickActionButton(
         Spacer(modifier = Modifier.height(4.dp))
         Text(
             text = label,
+            fontFamily = SpaceGroteskFamily,
             fontSize = 11.sp,
             color = TextPrimary,
-            fontWeight = FontWeight.Medium,
+            fontWeight = FontWeight.Bold,
             maxLines = 1
         )
     }
@@ -7641,8 +7669,10 @@ internal fun Kcc20WalletAssetsCard(
             .fillMaxWidth()
             .widthIn(max = 400.dp)
             .padding(horizontal = 22.dp, vertical = 2.dp)
-            .background(SurfaceCard, RoundedCornerShape(14.dp))
-            .border(1.dp, SurfaceCardBorder, RoundedCornerShape(14.dp))
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .background(SurfaceCard, RoundedCornerShape(16.dp))
+            .border(1.75.dp, ComicInkRim, RoundedCornerShape(16.dp))
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("wallet_kcc20_assets_card")
     ) {
@@ -7655,8 +7685,9 @@ internal fun Kcc20WalletAssetsCard(
         ) {
             Text(
                 stringResource(R.string.kcc20_assets_title),
-                color = TextSecondary,
-                fontSize = 10.5.sp,
+                fontFamily = SpaceGroteskFamily,
+                color = ElectricCyan,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = 1.sp
             )

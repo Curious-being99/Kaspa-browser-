@@ -47,6 +47,7 @@ import com.example.omnibar.KaspaMarketData
 import com.example.omnibar.MathCalculationResult
 import com.example.omnibar.SmartOmnibarEngine
 import com.example.omnibar.WebsitePreviewData
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.*
 
 /**
@@ -62,10 +63,12 @@ fun SmartMathCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = SurfaceElevated,
-        border = androidx.compose.foundation.BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+        border = androidx.compose.foundation.BorderStroke(1.8.dp, ElectricCyan),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
             .testTag("smart_math_card")
     ) {
         Column(
@@ -186,12 +189,14 @@ fun KaspaPriceMarketCard(
     val changeSign = if (isPositive) "+" else ""
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SurfaceElevated,
-        border = androidx.compose.foundation.BorderStroke(1.dp, KaspaTea.copy(alpha = 0.5f)),
+        border = androidx.compose.foundation.BorderStroke(1.8.dp, KaspaTea),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
+            .padding(vertical = 3.dp, horizontal = 2.dp)
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
             .testTag("kaspa_price_card")
     ) {
         Column(
@@ -310,12 +315,14 @@ fun BuyKaspaGatewayCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SurfaceElevated,
-        border = androidx.compose.foundation.BorderStroke(1.dp, KaspaTea.copy(alpha = 0.5f)),
+        border = androidx.compose.foundation.BorderStroke(1.8.dp, KaspaTea),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
+            .padding(vertical = 3.dp, horizontal = 2.dp)
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
             .testTag("buy_kaspa_card")
     ) {
         Column(
@@ -430,12 +437,14 @@ fun DidYouMeanBanner(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SurfaceElevated,
-        border = androidx.compose.foundation.BorderStroke(1.dp, AmberCentral.copy(alpha = 0.6f)),
+        border = androidx.compose.foundation.BorderStroke(1.8.dp, AmberCentral),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
             .clickable { onApplySuggestion(suggestion) }
             .testTag("did_you_mean_banner")
     ) {
@@ -505,12 +514,14 @@ fun WebsitePreviewCard(
     var pageTitle by remember(preview.fullUrl) { mutableStateOf(preview.title) }
 
     Surface(
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(14.dp),
         color = SurfaceElevated,
-        border = androidx.compose.foundation.BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.5f)),
+        border = androidx.compose.foundation.BorderStroke(1.8.dp, ElectricCyan),
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp)
+            .padding(vertical = 3.dp, horizontal = 2.dp)
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
             .testTag("website_preview_card")
     ) {
         Column(

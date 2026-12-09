@@ -183,7 +183,56 @@ internal object DappPsktTransaction {
         return prepared
     }
 
-    fun sign(prepared: Prepared, privateKey: BigInteger, isDappSigning: Boolean = false): String {
+    private fun <T> withScalarSigner(
+        privateKey: BigInteger,
+        walletPublicKeyHex: String,
+        block: (CryptoUtils.KaspaSighashSigner) -> T
+    ): T {
+        val secretBytes32 = CryptoUtils.to32ByteArray(privateKey)
+        val pubBytes = hexToBytes(walletPublicKeyHex)
+        val addr = if (pubBytes.size == 32) CryptoUtils.encodeRealKaspaAddress(pubBytes, "kaspa") else ""
+        var closed = false
+        val signer = object : CryptoUtils.KaspaSighashSigner {
+            override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
+            override val publicKeyHex: String = walletPublicKeyHex.lowercase()
+            override val kaspaAddress: String = addr
+            override fun signSighash(sighash32: ByteArray): String {
+                check(!closed) { "Signer already closed" }
+                return CryptoUtils.signSchnorr(secretBytes32, sighash32)
+            }
+            override fun signPersonalMessage(messageBytes: ByteArray): String {
+                check(!closed) { "Signer already closed" }
+                val hash = CryptoUtils.kaspaPersonalMessageHash(messageBytes)
+                return try {
+                    CryptoUtils.signSchnorr(secretBytes32, hash)
+                } finally {
+                    hash.fill(0)
+                }
+            }
+        }
+        return try {
+            block(signer)
+        } finally {
+            closed = true
+            secretBytes32.fill(0)
+            pubBytes.fill(0)
+        }
+    }
+
+    fun sign(prepared: Prepared, privateKey: BigInteger, isDappSigning: Boolean = false): String =
+        withScalarSigner(privateKey, prepared.walletPublicKeyHex) { signer ->
+            sign(prepared, signer, isDappSigning)
+        }
+
+    fun sign(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        isDappSigning: Boolean = false
+    ): String {
+        val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
+        require(walletPublicKey.size == 32 && signer.publicKeyBytes.contentEquals(walletPublicKey)) {
+            "Signer public key does not match the prepared transaction wallet"
+        }
         val signedRoot = JSONObject(prepared.originalJson.toString())
         val txRoot = signedRoot.optJSONObject("transaction") ?: signedRoot.optJSONObject("tx") ?: signedRoot
         val inputArray = txRoot.optJSONArray("inputs")
@@ -191,18 +240,15 @@ internal object DappPsktTransaction {
         for (request in prepared.signInputs) {
             val input = prepared.transaction.inputs[request.index]
             val utxoEntry = prepared.utxoEntries[request.index]
-            
+
             val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
                 prepared.transaction,
                 request.index,
                 request.sighashType,
                 utxoEntry
             )
-            val signature = CryptoUtils.signSchnorr(privateKey, sighash)
-            val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
-            require(walletPublicKey.size == 32 &&
-                CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)
-            ) {
+            val signature = signer.signSighash(sighash)
+            require(CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)) {
                 "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
             }
             val lockingScript = utxoEntry.scriptPublicKey.script.replace(" ", "").lowercase()
@@ -244,7 +290,19 @@ internal object DappPsktTransaction {
         prepared: Prepared,
         privateKey: BigInteger,
         explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null
+    ): String = withScalarSigner(privateKey, prepared.walletPublicKeyHex) { signer ->
+        signKcc20StructuredTransaction(prepared, signer, explicitNextStates)
+    }
+
+    fun signKcc20StructuredTransaction(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null
     ): String {
+        val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
+        require(walletPublicKey.size == 32 && signer.publicKeyBytes.contentEquals(walletPublicKey)) {
+            "Signer public key does not match the prepared transaction wallet"
+        }
         val signedRoot = JSONObject(prepared.originalJson.toString())
         val txRoot = signedRoot.optJSONObject("transaction") ?: signedRoot.optJSONObject("tx") ?: signedRoot
         val inputArray = txRoot.optJSONArray("inputs")
@@ -260,12 +318,8 @@ internal object DappPsktTransaction {
                 request.sighashType,
                 utxoEntry
             )
-            val signature = CryptoUtils.signSchnorr(privateKey, sighash)
-            val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
-            require(
-                walletPublicKey.size == 32 &&
-                    CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)
-            ) {
+            val signature = signer.signSighash(sighash)
+            require(CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)) {
                 "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
             }
 
@@ -414,6 +468,9 @@ internal object DappPsktTransaction {
 
     fun signForDapp(prepared: Prepared, privateKey: BigInteger): String =
         sign(prepared, privateKey, isDappSigning = true)
+
+    fun signForDapp(prepared: Prepared, signer: CryptoUtils.KaspaSighashSigner): String =
+        sign(prepared, signer, isDappSigning = true)
 
     private fun parseAndValidate(txJsonString: String, signInputs: List<SignInput>, redeemScript: String): Prepared {
         require(txJsonString.isNotBlank() && txJsonString.length <= MAX_TRANSACTION_JSON_CHARS) {

@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.BookmarkEntity
 import com.example.data.HistoryEntity
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicPanelCard
 import com.example.ui.theme.*
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DecentralViewModel
@@ -43,29 +45,35 @@ fun LibraryScreen(viewModel: DecentralViewModel) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(com.example.ui.theme.ObsidianBg.copy(alpha = 0.35f))
+            .background(ObsidianBg.copy(alpha = 0.35f))
     ) {
         // Screen Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = { viewModel.setTab(AppTab.BROWSER_GATEWAY) }) {
+            ComicIconBadgeButton(
+                onClick = { viewModel.setTab(AppTab.BROWSER_GATEWAY) },
+                containerColor = SurfaceCard,
+                borderColor = ComicInkRim,
+                sizeDp = 38.dp
+            ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                     contentDescription = "Back to Browser",
-                    tint = TextPrimary
+                    tint = TextPrimary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = "Library",
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = TextPrimary
-                )
+                fontFamily = FredokaDisplayFamily,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary
             )
         }
 
@@ -76,10 +84,22 @@ fun LibraryScreen(viewModel: DecentralViewModel) {
             contentColor = ElectricCyan
         ) {
             Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }) {
-                Text("History", modifier = Modifier.padding(16.dp), color = if (selectedTab == 0) ElectricCyan else TextMuted)
+                Text(
+                    "History",
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp),
+                    color = if (selectedTab == 0) ElectricCyan else TextMuted
+                )
             }
             Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }) {
-                Text("Bookmarks", modifier = Modifier.padding(16.dp), color = if (selectedTab == 1) ElectricCyan else TextMuted)
+                Text(
+                    "Bookmarks",
+                    fontFamily = SpaceGroteskFamily,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(14.dp),
+                    color = if (selectedTab == 1) ElectricCyan else TextMuted
+                )
             }
         }
 
@@ -148,27 +168,27 @@ fun LibraryItem(title: String, subtitle: String, timestamp: Long, onClick: () ->
         SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()).format(Date(timestamp))
     }
     
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder.copy(alpha = 0.5f))
-        ),
+    ComicPanelCard(
+        onClick = onClick,
+        containerColor = SurfaceCard,
+        borderColor = ComicInkRim,
+        cornerRadius = 14.dp,
+        borderWidth = 1.6.dp,
+        shadowOffset = 2.5.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clickable { onClick() }
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
+                .padding(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
-                    .background(ElectricCyan.copy(alpha = 0.12f), RoundedCornerShape(10.dp)),
+                    .size(38.dp)
+                    .background(ElectricCyan.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -182,6 +202,7 @@ fun LibraryItem(title: String, subtitle: String, timestamp: Long, onClick: () ->
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     title.ifBlank { "Untitled" },
+                    fontFamily = SpaceGroteskFamily,
                     color = TextPrimary,
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.Bold,
@@ -198,6 +219,7 @@ fun LibraryItem(title: String, subtitle: String, timestamp: Long, onClick: () ->
                 )
                 Text(
                     date,
+                    fontFamily = JetBrainsMonoFamily,
                     color = TextMuted,
                     fontSize = 10.sp,
                     modifier = Modifier.padding(top = 2.dp)
@@ -207,7 +229,7 @@ fun LibraryItem(title: String, subtitle: String, timestamp: Long, onClick: () ->
                 Icon(
                     imageVector = Icons.Default.Delete,
                     contentDescription = "Delete",
-                    tint = RedTamper.copy(alpha = 0.7f),
+                    tint = RedTamper.copy(alpha = 0.85f),
                     modifier = Modifier.size(18.dp)
                 )
             }

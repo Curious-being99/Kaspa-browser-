@@ -56,14 +56,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.network.kaspa.KaspaTransactionEngine
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KaspaTea
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.RedTamper
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
@@ -118,30 +127,37 @@ fun DappsScreen(
         containerColor = ObsidianBg,
         topBar = {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                ComicIconBadgeButton(
                     onClick = { viewModel.setTab(AppTab.KASPA_WALLET) },
+                    containerColor = SurfaceCard,
+                    borderColor = ComicInkRim,
+                    sizeDp = 38.dp,
                     modifier = Modifier.testTag("dapps_back_button")
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back to wallet",
-                        tint = TextPrimary
+                        tint = TextPrimary,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = "Kaspa dApps",
+                        fontFamily = FredokaDisplayFamily,
                         color = TextPrimary,
-                        fontSize = 19.sp,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = selectedNetwork,
-                        color = TextSecondary,
-                        fontSize = 12.sp
+                        fontFamily = JetBrainsMonoFamily,
+                        color = ElectricCyan,
+                        fontSize = 11.5.sp
                     )
                 }
             }
@@ -164,9 +180,13 @@ fun DappsScreen(
                 // Live Active Wallet Status Card
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                    border = BorderStroke(1.dp, SurfaceCardBorder),
+                    border = BorderStroke(1.8.dp, ComicInkRim),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("dapps_wallet_status_card")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
+                        .testTag("dapps_wallet_status_card")
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -250,9 +270,13 @@ fun DappsScreen(
                 // Braid Aggregator DEX (Live Mainnet dApp)
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                    border = BorderStroke(1.dp, SurfaceCardBorder),
+                    border = BorderStroke(1.8.dp, ElectricCyan),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth().testTag("dapps_braidswap_card")
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
+                        .testTag("dapps_braidswap_card")
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -296,27 +320,30 @@ fun DappsScreen(
                             lineHeight = 17.sp
                         )
 
-                        Button(
+                        ComicPressButton(
                             onClick = { viewModel.openSwapDapp() },
-                            colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
-                            shape = RoundedCornerShape(12.dp),
+                            containerColor = KaspaTea,
+                            contentColor = ComicInkOutline,
+                            cornerRadius = 12.dp,
+                            shadowOffset = 3.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 50.dp)
                                 .testTag("open_braidswap_dapp_button")
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.OpenInNew,
                                 contentDescription = null,
-                                tint = SurfaceDark,
+                                tint = ComicInkOutline,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Open BraidSwap",
-                                color = SurfaceDark,
+                                fontFamily = SpaceGroteskFamily,
+                                color = ComicInkOutline,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 14.5.sp
                             )
                         }
                     }
@@ -325,9 +352,12 @@ fun DappsScreen(
                 // Launch Any HTTPS dApp URL
                 Card(
                     colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                    border = BorderStroke(1.dp, SurfaceCardBorder),
+                    border = BorderStroke(1.8.dp, ComicInkRim),
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -343,8 +373,9 @@ fun DappsScreen(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Launch dApp URL",
+                                fontFamily = SpaceGroteskFamily,
                                 color = TextPrimary,
-                                fontSize = 15.sp,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -369,24 +400,29 @@ fun DappsScreen(
                             keyboardActions = KeyboardActions(onGo = { launchCustomUrl() }),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = KaspaTea,
-                                unfocusedBorderColor = SurfaceCardBorder,
+                                unfocusedBorderColor = ComicInkRim,
                                 focusedTextColor = TextPrimary,
                                 unfocusedTextColor = TextPrimary
                             ),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth().testTag("dapp_custom_url_input")
                         )
 
-                        OutlinedButton(
+                        ComicPressButton(
                             onClick = launchCustomUrl,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.6f)),
+                            containerColor = SurfaceElevated,
+                            contentColor = ElectricCyan,
+                            borderColor = ElectricCyan,
+                            cornerRadius = 12.dp,
+                            shadowOffset = 3.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
+                                .heightIn(min = 50.dp)
                                 .testTag("dapp_custom_url_launch_button")
                         ) {
                             Text(
                                 text = "Open in dApp Browser",
+                                fontFamily = SpaceGroteskFamily,
                                 color = ElectricCyan,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp

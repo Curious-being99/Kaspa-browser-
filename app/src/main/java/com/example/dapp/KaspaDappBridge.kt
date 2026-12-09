@@ -292,18 +292,26 @@ object KaspaDappBridge {
                         return null
                     }
                     val passphrase = passphraseLoad.getOrThrow()
-                    val derived = CryptoUtils.deriveKaspaKeyPair(decryptedSeed, prefix = prefix, passphrase = passphrase)
+                    val derivedIdentity = CryptoUtils.deriveKaspaPublicIdentity(decryptedSeed, prefix = prefix, passphrase = passphrase)
                     val expectedPub = active.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                    if (expectedPub.matches(Regex("[0-9a-f]{64}")) && !derived.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
-                        derived.wipe()
+                    val mismatch = expectedPub.matches(Regex("[0-9a-f]{64}")) &&
+                        !derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                    java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
+                    if (mismatch) {
                         keyResolutionError = "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
                         return null
                     }
-                    derived.wipe()
                     return passphrase
                 }
 
-                fun currentKeyPairAndPassphrase(): Pair<CryptoUtils.KaspaKeyPair, String>? {
+                fun resolveAuthorizedPassphrase(active: com.example.data.AccountEntity): String {
+                    val seed = CryptoUtils.getDecryptedSeedForSigning(active)
+                    require(seed.isNotBlank()) { "Wallet recovery phrase is unavailable" }
+                    return resolvePassphraseForAccount(active, seed)
+                        ?: throw IllegalStateException(keyResolutionError ?: "Saved BIP-39 passphrase is unavailable")
+                }
+
+                fun currentPublicIdentity(): CryptoUtils.KaspaPublicIdentity? {
                     keyResolutionError = null
                     if (prefix.isBlank()) return null
                     val active = account ?: return null
@@ -311,17 +319,13 @@ object KaspaDappBridge {
                         val seed = CryptoUtils.getDecryptedSeedForSigning(active)
                         require(seed.isNotBlank()) { "Wallet recovery phrase is unavailable" }
                         val passphrase = resolvePassphraseForAccount(active, seed) ?: return null
-                        CryptoUtils.deriveKaspaKeyPair(seed, prefix, passphrase = passphrase) to passphrase
+                        CryptoUtils.deriveKaspaPublicIdentity(seed, prefix, passphrase = passphrase)
                     } catch (error: Throwable) {
-                        Log.e(LOG_TAG, "Active wallet seed could not be decrypted; refusing dApp key derivation", error)
+                        Log.e(LOG_TAG, "Active wallet seed could not be decrypted; refusing dApp identity derivation", error)
                         if (keyResolutionError == null) keyResolutionError = error.message
                         null
                     }
                 }
-
-                fun currentKeyPair(): CryptoUtils.KaspaKeyPair? = currentKeyPairAndPassphrase()?.first
-
-                fun currentSigningKeyPair(): CryptoUtils.KaspaKeyPair? = currentKeyPairAndPassphrase()?.first
 
                 fun fetchLiveBalanceSompi(address: String, targetNetwork: String): Result<Long> = runCatching {
                     val json = kotlinx.coroutines.runBlocking {
@@ -348,7 +352,10 @@ object KaspaDappBridge {
                                             context = context,
                                             title = "Unlock Kaspa Wallet",
                                             subtitle = "Authenticate to connect to $origin",
-                                            onSuccess = { callback(true) },
+                                            onSuccess = {
+                                                viewModel.unlockWalletWithBiometric()
+                                                callback(true)
+                                            },
                                             onError = { callback(false) }
                                         )
                                     }
@@ -368,8 +375,8 @@ object KaspaDappBridge {
                     }
                 }
 
-                fun ensureConnectedAndUnlocked(keyPair: CryptoUtils.KaspaKeyPair?, onRejectMsg: String = "User rejected connection", onSuccess: () -> Unit) {
-                    if (keyPair == null) {
+                fun ensureConnectedAndUnlocked(identity: CryptoUtils.KaspaPublicIdentity?, onRejectMsg: String = "User rejected connection", onSuccess: () -> Unit) {
+                    if (identity == null) {
                         val err = keyResolutionError
                         if (account != null && !err.isNullOrBlank()) {
                             respond(errorCode = 4100, errorMessage = err)
@@ -405,7 +412,7 @@ object KaspaDappBridge {
 
                     if (!isCurrentlyConnected) {
                         cryptoExecutor.execute {
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val balState = DappBalanceEvaluator.evaluateConnectBalance(sompiRes, network)
                             viewModel.refreshKcc20Tokens()
                             val activeKcc20 = viewModel.kcc20Tokens.value.filter {
@@ -415,7 +422,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     accountHandle = account?.handle.orEmpty(),
                                     balanceKas = balState.balanceDisplay,
                                     insufficientFundsMessage = balState.insufficientFundsMessage,
@@ -443,9 +450,9 @@ object KaspaDappBridge {
 
                 when (method) {
                     "requestAccounts" -> {
-                        val keyPair = currentKeyPair()
-                        ensureConnectedAndUnlocked(keyPair) {
-                            respond(JSONArray().put(keyPair!!.kaspaAddress))
+                        val identity = currentPublicIdentity()
+                        ensureConnectedAndUnlocked(identity) {
+                            respond(JSONArray().put(identity!!.kaspaAddress))
                         }
                     }
 
@@ -458,8 +465,8 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All dApp interactions are blocked. You must migrate your balance to a new secure wallet.")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentKeyPair()
-                        if (keyPair == null) {
+                        val identity = currentPublicIdentity()
+                        if (identity == null) {
                             val err = keyResolutionError
                             if (method == "getNetworkAccounts") {
                                 respond(JSONObject())
@@ -496,19 +503,19 @@ object KaspaDappBridge {
                                 "0x0000000000000000000000000000000000000000"
                             }
                             val accountsObj = JSONObject()
-                                .put(networkId(network), keyPair.kaspaAddress)
+                                .put(networkId(network), identity.kaspaAddress)
                                 .put("kasplex", evmAddress)
                                 .put("igra", evmAddress)
                                 .put("selected_network", network)
                             if (method == "requestNetworkAccounts" && !isConnected) {
                                 cryptoExecutor.execute {
-                                    val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                                    val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                                     val balState = DappBalanceEvaluator.evaluateConnectBalance(sompiRes, network)
                                     mainHandler.post {
                                         viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
                                             origin = origin,
                                             network = "$network (L1 & L2)",
-                                            accountAddress = keyPair.kaspaAddress,
+                                            accountAddress = identity.kaspaAddress,
                                             accountHandle = account?.handle.orEmpty(),
                                             balanceKas = balState.balanceDisplay,
                                             insufficientFundsMessage = balState.insufficientFundsMessage,
@@ -539,8 +546,8 @@ object KaspaDappBridge {
                     }
 
                     "getAccounts" -> {
-                        val keyPair = if (isConnected) currentKeyPair() else null
-                        respond(if (keyPair == null) JSONArray() else JSONArray().put(keyPair.kaspaAddress))
+                        val identity = if (isConnected) currentPublicIdentity() else null
+                        respond(if (identity == null) JSONArray() else JSONArray().put(identity.kaspaAddress))
                     }
 
                     "getNetwork" -> {
@@ -556,14 +563,14 @@ object KaspaDappBridge {
                         if (!isConnected) {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                         } else {
-                            val keyPair = currentKeyPair()
-                            if (keyPair == null) {
+                            val identity = currentPublicIdentity()
+                            if (identity == null) {
                                 respond(errorCode = 4100, errorMessage = "No usable active Kaspa wallet")
                             } else {
                                 cryptoExecutor.execute {
                                     val balance = try {
                                         kotlinx.coroutines.runBlocking {
-                                            viewModel.walletService.fetchDappBalance(keyPair.kaspaAddress, network)
+                                            viewModel.walletService.fetchDappBalance(identity.kaspaAddress, network)
                                         }
                                     } catch (error: Throwable) {
                                         null
@@ -581,14 +588,14 @@ object KaspaDappBridge {
                         if (!isConnected) {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                         } else {
-                            val keyPair = currentKeyPair()
-                            if (keyPair == null) {
+                            val identity = currentPublicIdentity()
+                            if (identity == null) {
                                 respond(errorCode = 4100, errorMessage = "No usable active Kaspa wallet")
                             } else {
                                 cryptoExecutor.execute {
                                     val utxos = try {
                                         kotlinx.coroutines.runBlocking {
-                                            viewModel.walletService.fetchDappUtxos(keyPair.kaspaAddress, network)
+                                            viewModel.walletService.fetchDappUtxos(identity.kaspaAddress, network)
                                         }
                                     } catch (error: Throwable) {
                                         null
@@ -607,8 +614,8 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All dApp interactions are blocked. You must migrate your balance to a new secure wallet.")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentKeyPair()
-                        if (keyPair == null) {
+                        val identity = currentPublicIdentity()
+                        if (identity == null) {
                             val err = keyResolutionError
                             if (account != null && !err.isNullOrBlank()) {
                                 respond(errorCode = 4100, errorMessage = err)
@@ -629,25 +636,27 @@ object KaspaDappBridge {
                                 }
                             }
                         } else if (isConnected) {
-                            respond(keyPair.publicKeyHex)
+                            respond(identity.publicKeyHex)
                         } else {
                             cryptoExecutor.execute {
-                                val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                                val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                                 val balState = DappBalanceEvaluator.evaluateConnectBalance(sompiRes, network)
                                 mainHandler.post {
                                     viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.Connect(
                                         origin = origin,
                                         network = network,
-                                        accountAddress = keyPair.kaspaAddress,
+                                        accountAddress = identity.kaspaAddress,
                                         accountHandle = account?.handle.orEmpty(),
                                         balanceKas = balState.balanceDisplay,
                                         insufficientFundsMessage = balState.insufficientFundsMessage,
                                         balanceUnavailable = balState.balanceUnavailable,
                                         onApprove = {
-                                            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                                                .edit().putBoolean(origin, true).apply()
-                                            respond(keyPair.publicKeyHex)
                                             viewModel.dappPromptState.value = null
+                                            ensureUnlocked {
+                                                context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                                                    .edit().putBoolean(origin, true).apply()
+                                                respond(identity.publicKeyHex)
+                                            }
                                         },
                                         onReject = {
                                             respond(errorCode = 4001, errorMessage = "User rejected wallet connection")
@@ -674,9 +683,10 @@ object KaspaDappBridge {
                             respond(errorCode = -32602, errorMessage = "Message must contain 1-$MAX_MESSAGE_LENGTH characters")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentSigningKeyPair()
-                        if (keyPair == null) {
-                            if (account != null && CryptoUtils.isLegacyWallet(account)) {
+                        val active = account
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
+                            if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
                                 respond(errorCode = 4100, errorMessage = keyResolutionError ?: "No usable active Kaspa wallet")
@@ -687,23 +697,23 @@ object KaspaDappBridge {
                             viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignMessage(
                                 origin = origin,
                                 network = network,
-                                accountAddress = keyPair.kaspaAddress,
+                                accountAddress = identity.kaspaAddress,
                                 message = text,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    cryptoExecutor.execute {
-                                        val signature = try {
-                                            CryptoUtils.signKaspaPersonalMessage(
-                                                keyPair.privateKey,
-                                                text.toByteArray(Charsets.UTF_8)
-                                            )
-                                        } catch (_: Throwable) {
-                                            null
-                                        }
-                                        mainHandler.post {
-                                            if (signature == null) respond(errorCode = -32603, errorMessage = "Message signing failed")
-                                            else {
-                                                respond(signature)
+                                    ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled message signature") {
+                                        cryptoExecutor.execute {
+                                            val signature = try {
+                                                val passphrase = resolveAuthorizedPassphrase(active)
+                                                CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                    signer.signPersonalMessage(text.toByteArray(Charsets.UTF_8))
+                                                }
+                                            } catch (_: Throwable) {
+                                                null
+                                            }
+                                            mainHandler.post {
+                                                if (signature == null) respond(errorCode = -32603, errorMessage = "Message signing failed")
+                                                else respond(signature)
                                             }
                                         }
                                     }
@@ -721,9 +731,10 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentSigningKeyPair()
-                        if (keyPair == null) {
-                            if (account != null && CryptoUtils.isLegacyWallet(account)) {
+                        val active = account
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
+                            if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
                                 respond(errorCode = 4100, errorMessage = keyResolutionError ?: "No usable active Kaspa wallet")
@@ -736,13 +747,13 @@ object KaspaDappBridge {
                             is JSONArray -> params.optJSONObject(0)
                             else -> null
                         }
-                        if (!keyPair.kaspaAddress.startsWith("$prefix:", ignoreCase = true)) {
+                        if (!identity.kaspaAddress.startsWith("$prefix:", ignoreCase = true)) {
                             respond(errorCode = 4100, errorMessage = "Wallet network prefix mismatch for $network")
                             return@addWebMessageListener
                         }
                         val requestedSender = paramsObject?.optString("sender", "").orEmpty()
                         if (requestedSender.isNotBlank() &&
-                            !requestedSender.equals(keyPair.kaspaAddress, ignoreCase = true)
+                            !requestedSender.equals(identity.kaspaAddress, ignoreCase = true)
                         ) {
                             respond(errorCode = 4100, errorMessage = "Requested sender does not match the active wallet")
                             return@addWebMessageListener
@@ -763,8 +774,8 @@ object KaspaDappBridge {
                                 rawSignInputs = rawSignInputs,
                                 paramsObject = paramsObject,
                                 options = options,
-                                walletAddress = keyPair.kaspaAddress,
-                                walletPublicKeyHex = keyPair.publicKeyHex,
+                                walletAddress = identity.kaspaAddress,
+                                walletPublicKeyHex = identity.publicKeyHex,
                                 network = network
                             )
 
@@ -772,7 +783,7 @@ object KaspaDappBridge {
                                 DappPsktTransaction.prepareForSigning(
                                     txJson,
                                     signInputs,
-                                    keyPair.publicKeyHex,
+                                    identity.publicKeyHex,
                                     redeemScript = topLevelRedeemScript
                                 )
                             } catch (error: Throwable) {
@@ -781,7 +792,7 @@ object KaspaDappBridge {
                                 }
                                 return@execute
                             }
-                            val walletScript = "20" + keyPair.publicKeyHex.lowercase() + "ac"
+                            val walletScript = "20" + identity.publicKeyHex.lowercase() + "ac"
                             val resolvedDest = prepared.transaction.outputs.mapIndexed { index, out ->
                                 val script = out.scriptPublicKey.script.replace(" ", "").lowercase()
                                 val isChange = script == walletScript
@@ -804,7 +815,7 @@ object KaspaDappBridge {
                                 }
                             }.joinToString("\n\n").ifBlank { "No transaction outputs found" }
 
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val walletSignedInputSompi = prepared.signInputs.sumOf { req ->
                                 prepared.utxoEntries.getOrNull(req.index)?.let { entry ->
                                     val s = entry.scriptPublicKey.script.replace(" ", "").lowercase()
@@ -818,7 +829,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignTransaction(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     title = "Sign Kaspa Transaction",
                                     action = "PSKT Transaction Signing",
                                     tick = unitLabel,
@@ -834,35 +845,41 @@ object KaspaDappBridge {
                                     isBroadcast = false,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        cryptoExecutor.execute {
-                                            val signingOutcome = try {
-                                                Result.success(DappPsktTransaction.signForDapp(prepared, keyPair.privateKey))
-                                            } catch (error: Throwable) {
-                                                Result.failure(error)
-                                            }
-                                            mainHandler.post {
-                                                signingOutcome.fold(
-                                                    onSuccess = { signedResult ->
-                                                        viewModel.onSwapTransactionSigned(prepared.originalJson.toString())
-                                                        viewModel.triggerPostSwapRefresh()
-                                                        respond(signedResult)
-                                                    },
-                                                    onFailure = { error ->
-                                                        val diagnostic = JSONObject()
-                                                            .put("type", "kaspa_pskt_signing_failure")
-                                                            .put("network", network)
-                                                            .put("txJsonString", txJson)
-                                                            .put("signInputs", signInputs)
-                                                            .put("redeemScript", options?.optString("redeemScript", "").orEmpty())
-                                                            .put("error", error.message ?: error.javaClass.simpleName)
-                                                            .put("broadcastAttempted", false)
-                                                        respond(
-                                                            errorCode = -32603,
-                                                            errorMessage = error.message ?: "Transaction signing failed",
-                                                            errorData = diagnostic
-                                                        )
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction signature") {
+                                            cryptoExecutor.execute {
+                                                val signingOutcome = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    val signed = CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        DappPsktTransaction.signForDapp(prepared, signer)
                                                     }
-                                                )
+                                                    Result.success(signed)
+                                                } catch (error: Throwable) {
+                                                    Result.failure(error)
+                                                }
+                                                mainHandler.post {
+                                                    signingOutcome.fold(
+                                                        onSuccess = { signedResult ->
+                                                            viewModel.onSwapTransactionSigned(prepared.originalJson.toString())
+                                                            viewModel.triggerPostSwapRefresh()
+                                                            respond(signedResult)
+                                                        },
+                                                        onFailure = { error ->
+                                                            val diagnostic = JSONObject()
+                                                                .put("type", "kaspa_pskt_signing_failure")
+                                                                .put("network", network)
+                                                                .put("txJsonString", txJson)
+                                                                .put("signInputs", signInputs)
+                                                                .put("redeemScript", options?.optString("redeemScript", "").orEmpty())
+                                                                .put("error", error.message ?: error.javaClass.simpleName)
+                                                                .put("broadcastAttempted", false)
+                                                            respond(
+                                                                errorCode = -32603,
+                                                                errorMessage = error.message ?: "Transaction signing failed",
+                                                                errorData = diagnostic
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -880,20 +897,14 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                             return@addWebMessageListener
                         }
-                        val keyPairAndPass = currentKeyPairAndPassphrase()
-                        val keyPair = keyPairAndPass?.first
-                        val resolvedPassphrase = keyPairAndPass?.second.orEmpty()
-                        if (keyPair == null) {
-                            if (account != null && CryptoUtils.isLegacyWallet(account)) {
+                        val active = account
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
+                            if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
                                 respond(errorCode = 4100, errorMessage = keyResolutionError ?: "No usable active Kaspa wallet")
                             }
-                            return@addWebMessageListener
-                        }
-                        val active = account
-                        if (active == null) {
-                            respond(errorCode = 4100, errorMessage = "No active Kaspa account found")
                             return@addWebMessageListener
                         }
                         val isKccMethod = method.contains("kcc", ignoreCase = true)
@@ -943,15 +954,15 @@ object KaspaDappBridge {
                                     rawSignInputs = rawSignInputs,
                                     paramsObject = paramsObj,
                                     options = options,
-                                    walletAddress = keyPair.kaspaAddress,
-                                    walletPublicKeyHex = keyPair.publicKeyHex,
+                                    walletAddress = identity.kaspaAddress,
+                                    walletPublicKeyHex = identity.publicKeyHex,
                                     network = network
                                 )
                                 try {
                                     DappPsktTransaction.prepareForSigning(
                                         rawTxJson,
                                         resolvedSignInputs,
-                                        keyPair.publicKeyHex,
+                                        identity.publicKeyHex,
                                         redeemScript = resolvedTopRedeem
                                     )
                                 } catch (e: Throwable) {
@@ -965,7 +976,7 @@ object KaspaDappBridge {
                             // SECURITY: Verify prompt parameters against the ACTUAL transaction payload being signed!
                             val externalOutputs = prePrepared?.transaction?.outputs?.filter { out ->
                                 val script = out.scriptPublicKey.script.replace(" ", "").lowercase()
-                                val walletScript = ("20" + keyPair.publicKeyHex.lowercase() + "ac")
+                                val walletScript = ("20" + identity.publicKeyHex.lowercase() + "ac")
                                 script != walletScript
                             } ?: emptyList()
 
@@ -981,7 +992,7 @@ object KaspaDappBridge {
                             val resolvedDestination = if (prePrepared != null) {
                                 prePrepared.transaction.outputs.mapIndexed { index, out ->
                                     val script = out.scriptPublicKey.script.replace(" ", "").lowercase()
-                                    val walletScript = "20" + keyPair.publicKeyHex.lowercase() + "ac"
+                                    val walletScript = "20" + identity.publicKeyHex.lowercase() + "ac"
                                     val isChange = script == walletScript
                                     val amount = KaspaTransactionEngine.formatKas(
                                         KaspaTransactionEngine.sompiToKas(out.amount)
@@ -1002,7 +1013,7 @@ object KaspaDappBridge {
                                     }
                                 }.joinToString("\n\n").ifBlank { "No transaction outputs found" }
                             } else {
-                                if (toAddr.isNotBlank()) toAddr else keyPair.kaspaAddress
+                                if (toAddr.isNotBlank()) toAddr else identity.kaspaAddress
                             }
 
                             val resolvedAmount = if (actualOutgoingKas != null) {
@@ -1011,7 +1022,7 @@ object KaspaDappBridge {
                                 amtStr
                             }
 
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val unitLabel = DappBalanceEvaluator.currencySymbolForNetwork(network)
                             val estFeeSompi = if (prePrepared != null) {
                                 prePrepared.feeSompi
@@ -1034,7 +1045,7 @@ object KaspaDappBridge {
                                 "${KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(estFeeSompi))} $unitLabel"
                             }
                             val requiredSompi = if (prePrepared != null) {
-                                val walletScript = "20" + keyPair.publicKeyHex.lowercase() + "ac"
+                                val walletScript = "20" + identity.publicKeyHex.lowercase() + "ac"
                                 prePrepared.signInputs.sumOf { req ->
                                     prePrepared.utxoEntries.getOrNull(req.index)?.let { entry ->
                                         val s = entry.scriptPublicKey.script.replace(" ", "").lowercase()
@@ -1052,7 +1063,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignTransaction(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     title = if (prePrepared != null) "Confirm On-Chain Transaction" else "Confirm $tick Transaction",
                                     action = "${op.uppercase()} $tick ($protocolLabel)",
                                     tick = tick,
@@ -1066,266 +1077,272 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    val contractId = paramsObj.optString("contractId",
-                                        paramsObj.optString("contract",
-                                        paramsObj.optString("tokenId",
-                                        paramsObj.optString("covenantId",
-                                        paramsObj.optString("covenant_id", "")))))
-                                    if (contractId.isNotBlank()) {
-                                        viewModel.addTrackedKcc20Contract(contractId)
-                                    }
-                                cryptoExecutor.execute {
-                                    // Case A: dApp provided structured PSKT/transaction JSON to sign
-                                    if (prePrepared != null) {
-                                        val prepared = prePrepared
-                                        val signingOutcome = try {
-                                            val json = if (isKccMethod) {
-                                                val explicitNextStates = DappPsktTransaction.parseNextStatesFromJson(
-                                                    paramsObj,
-                                                    options,
-                                                    prepared.originalJson
-                                                )
-                                                DappPsktTransaction.signKcc20StructuredTransaction(
-                                                    prepared,
-                                                    keyPair.privateKey,
-                                                    explicitNextStates
-                                                )
-                                            } else {
-                                                DappPsktTransaction.sign(prepared, keyPair.privateKey)
-                                            }
-                                            Result.success(json)
-                                        } catch (err: Throwable) {
-                                            Result.failure<String>(err)
+                                    ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled $protocolLabel transaction") {
+                                        val contractId = paramsObj.optString("contractId",
+                                            paramsObj.optString("contract",
+                                            paramsObj.optString("tokenId",
+                                            paramsObj.optString("covenantId",
+                                            paramsObj.optString("covenant_id", "")))))
+                                        if (contractId.isNotBlank()) {
+                                            viewModel.addTrackedKcc20Contract(contractId)
                                         }
-                                        if (signingOutcome.isFailure) {
-                                            val errMsg = signingOutcome.exceptionOrNull()?.message
-                                                ?.takeIf { it.isNotBlank() }
-                                                ?: "Transaction signing failed; nothing was broadcast"
-                                            mainHandler.post {
-                                                respond(errorCode = -32603, errorMessage = errMsg)
-                                            }
-                                            return@execute
-                                        }
-                                        var signedJson = signingOutcome.getOrThrow()
+                                        cryptoExecutor.execute {
+                                            // Case A: dApp provided structured PSKT/transaction JSON to sign
+                                            if (prePrepared != null) {
+                                                val prepared = prePrepared
+                                                val signingOutcome = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    val json = CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        if (isKccMethod) {
+                                                            val explicitNextStates = DappPsktTransaction.parseNextStatesFromJson(
+                                                                paramsObj,
+                                                                options,
+                                                                prepared.originalJson
+                                                            )
+                                                            DappPsktTransaction.signKcc20StructuredTransaction(
+                                                                prepared,
+                                                                signer,
+                                                                explicitNextStates
+                                                            )
+                                                        } else {
+                                                            DappPsktTransaction.sign(prepared, signer)
+                                                        }
+                                                    }
+                                                    Result.success(json)
+                                                } catch (err: Throwable) {
+                                                    Result.failure<String>(err)
+                                                }
+                                                if (signingOutcome.isFailure) {
+                                                    val errMsg = signingOutcome.exceptionOrNull()?.message
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?: "Transaction signing failed; nothing was broadcast"
+                                                    mainHandler.post {
+                                                        respond(errorCode = -32603, errorMessage = errMsg)
+                                                    }
+                                                    return@execute
+                                                }
+                                                var signedJson = signingOutcome.getOrThrow()
 
-                                        val (submittedTx, receipt) = try {
-                                            kotlinx.coroutines.runBlocking {
-                                                viewModel.walletService.submitDappTransactionWithBudgetWalk(
-                                                    tx = prepared.transaction,
-                                                    utxoEntries = prepared.utxoEntries,
-                                                    actualFeePaidSompi = prepared.feeSompi,
-                                                    senderAddress = keyPair.kaspaAddress,
-                                                    networkName = network
-                                                )
-                                            }
-                                        } catch (err: Throwable) {
-                                            val timedOut = com.example.network.KaspaWalletService.isTimeoutThrowable(err)
-                                            prepared.transaction to com.example.network.KaspaWalletService.DappBroadcastReceipt(
-                                                accepted = false,
-                                                transactionId = "",
-                                                error = if (timedOut) {
-                                                    com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
-                                                } else {
-                                                    err.message ?: "Broadcast failed"
-                                                },
-                                                isTimeout = timedOut
-                                            )
-                                        }
+                                                val (submittedTx, receipt) = try {
+                                                    kotlinx.coroutines.runBlocking {
+                                                        viewModel.walletService.submitDappTransactionWithBudgetWalk(
+                                                            tx = prepared.transaction,
+                                                            utxoEntries = prepared.utxoEntries,
+                                                            actualFeePaidSompi = prepared.feeSompi,
+                                                            senderAddress = identity.kaspaAddress,
+                                                            networkName = network
+                                                        )
+                                                    }
+                                                } catch (err: Throwable) {
+                                                    val timedOut = com.example.network.KaspaWalletService.isTimeoutThrowable(err)
+                                                    prepared.transaction to com.example.network.KaspaWalletService.DappBroadcastReceipt(
+                                                        accepted = false,
+                                                        transactionId = "",
+                                                        error = if (timedOut) {
+                                                            com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
+                                                        } else {
+                                                            err.message ?: "Broadcast failed"
+                                                        },
+                                                        isTimeout = timedOut
+                                                    )
+                                                }
 
-                                        if (submittedTx.version >= 1 && submittedTx != prepared.transaction) {
-                                            runCatching {
-                                                val rootObj = JSONObject(signedJson)
-                                                val txNode = rootObj.optJSONObject("transaction") ?: rootObj.optJSONObject("tx") ?: rootObj
-                                                val inArr = txNode.optJSONArray("inputs")
-                                                if (inArr != null) {
-                                                    submittedTx.inputs.forEachIndexed { idx, inp ->
-                                                        inArr.optJSONObject(idx)?.put("computeBudget", inp.computeBudget)
+                                                if (submittedTx.version >= 1 && submittedTx != prepared.transaction) {
+                                                    runCatching {
+                                                        val rootObj = JSONObject(signedJson)
+                                                        val txNode = rootObj.optJSONObject("transaction") ?: rootObj.optJSONObject("tx") ?: rootObj
+                                                        val inArr = txNode.optJSONArray("inputs")
+                                                        if (inArr != null) {
+                                                            submittedTx.inputs.forEachIndexed { idx, inp ->
+                                                                inArr.optJSONObject(idx)?.put("computeBudget", inp.computeBudget)
+                                                            }
+                                                        }
+                                                        txNode.put("mass", submittedTx.mass)
+                                                        signedJson = rootObj.toString()
                                                     }
                                                 }
-                                                txNode.put("mass", submittedTx.mass)
-                                                signedJson = rootObj.toString()
-                                            }
-                                        }
 
-                                        val realTxId = receipt.transactionId.takeIf { it.isNotBlank() }
-                                            ?: com.example.network.kaspa.KaspaTransactionEngine.calcTransactionId(submittedTx)
+                                                val realTxId = receipt.transactionId.takeIf { it.isNotBlank() }
+                                                    ?: com.example.network.kaspa.KaspaTransactionEngine.calcTransactionId(submittedTx)
 
-                                        if (receipt.accepted) {
-                                            val amtDouble = amtStr.toDoubleOrNull()
-                                            if (amtDouble != null && amtDouble > 0.0) {
-                                                viewModel.recordAndPinToken(
-                                                    tick = tick,
-                                                    op = op.uppercase(),
-                                                    amount = amtDouble,
-                                                    txId = realTxId,
-                                                    rawJson = signedJson
-                                                )
-                                            }
-                                        }
-
-                                        mainHandler.post {
-                                            if (receipt.accepted) {
-                                                viewModel.onSwapTransactionSigned(signedJson)
-                                                viewModel.triggerPostSwapRefresh()
-                                                respond(
-                                                    JSONObject()
-                                                        .put("commitTxId", realTxId)
-                                                        .put("revealTxId", realTxId)
-                                                        .put("transactionId", realTxId)
-                                                        .put("status", "accepted")
-                                                        .put("tick", tick)
-                                                        .put("op", op)
-                                                        .put("amt", amtStr)
-                                                        .put("signedTxJson", signedJson)
-                                                )
-                                            } else {
-                                                val isTimedOut = receipt.isTimeout ||
-                                                    com.example.network.KaspaWalletService.isTimeoutMessage(receipt.error)
-                                                respond(
-                                                    errorCode = -32000,
-                                                    errorMessage = if (isKccMethod && isTimedOut) {
-                                                        com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
-                                                    } else {
-                                                        receipt.error.takeIf { it.isNotBlank() }
-                                                            ?: "Kaspa node did not accept the transaction; it was not recorded as a successful token transfer"
+                                                if (receipt.accepted) {
+                                                    val amtDouble = amtStr.toDoubleOrNull()
+                                                    if (amtDouble != null && amtDouble > 0.0) {
+                                                        viewModel.recordAndPinToken(
+                                                            tick = tick,
+                                                            op = op.uppercase(),
+                                                            amount = amtDouble,
+                                                            txId = realTxId,
+                                                            rawJson = signedJson
+                                                        )
                                                     }
-                                                )
-                                            }
-                                        }
-                                        return@execute
-                                    }
+                                                }
 
-                                    if (method.contains("kcc", ignoreCase = true)) {
-                                        val cleanCovId = kccSpec?.covenantId.orEmpty()
-                                        val amtDecimal = runCatching { java.math.BigDecimal(amtStr.trim()) }.getOrNull()
-                                        val resolvedDecimals = kccSpec?.decimals ?: 0
-                                        if (!cleanCovId.matches(Regex("[0-9a-f]{64}"))) {
-                                            mainHandler.post {
-                                                respond(
-                                                    errorCode = -32602,
-                                                    errorMessage = kccSpec?.errorMessage ?: "KCC-20 transfer requires a 32-byte hex covenantId"
-                                                )
-                                            }
-                                            return@execute
-                                        }
-                                        if (!toAddr.trim().startsWith("$prefix:", ignoreCase = true)) {
-                                            mainHandler.post {
-                                                respond(
-                                                    errorCode = -32602,
-                                                    errorMessage = "KCC-20 recipient address must match $network ($prefix:...)"
-                                                )
-                                            }
-                                            return@execute
-                                        }
-                                        if (amtDecimal != null && amtDecimal > java.math.BigDecimal.ZERO) {
-                                            val res = kotlinx.coroutines.runBlocking {
-                                                viewModel.executeKcc20Transfer(
-                                                    contractId = cleanCovId,
-                                                    decimals = resolvedDecimals,
-                                                    ticker = tick,
-                                                    recipientAddress = toAddr,
-                                                    amountDisplay = amtDecimal
-                                                )
-                                            }
-                                            mainHandler.post {
-                                                res.fold(
-                                                    onSuccess = { txId ->
-                                                        viewModel.addTrackedKcc20Contract(cleanCovId)
+                                                mainHandler.post {
+                                                    if (receipt.accepted) {
+                                                        viewModel.onSwapTransactionSigned(signedJson)
                                                         viewModel.triggerPostSwapRefresh()
                                                         respond(
                                                             JSONObject()
-                                                                .put("transactionId", txId)
+                                                                .put("commitTxId", realTxId)
+                                                                .put("revealTxId", realTxId)
+                                                                .put("transactionId", realTxId)
                                                                 .put("status", "accepted")
-                                                                .put("covenantId", cleanCovId)
                                                                 .put("tick", tick)
-                                                                .put("decimals", resolvedDecimals)
-                                                                .put("op", "transfer")
+                                                                .put("op", op)
                                                                 .put("amt", amtStr)
-                                                                .put("to", toAddr)
+                                                                .put("signedTxJson", signedJson)
                                                         )
-                                                    },
-                                                    onFailure = { err ->
+                                                    } else {
+                                                        val isTimedOut = receipt.isTimeout ||
+                                                            com.example.network.KaspaWalletService.isTimeoutMessage(receipt.error)
                                                         respond(
                                                             errorCode = -32000,
-                                                            errorMessage = err.message ?: "KCC-20 transfer failed"
+                                                            errorMessage = if (isKccMethod && isTimedOut) {
+                                                                com.example.network.KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE
+                                                            } else {
+                                                                receipt.error.takeIf { it.isNotBlank() }
+                                                                    ?: "Kaspa node did not accept the transaction; it was not recorded as a successful token transfer"
+                                                            }
                                                         )
                                                     }
-                                                )
+                                                }
+                                                return@execute
                                             }
-                                        } else {
+
+                                            if (method.contains("kcc", ignoreCase = true)) {
+                                                val cleanCovId = kccSpec?.covenantId.orEmpty()
+                                                val amtDecimal = runCatching { java.math.BigDecimal(amtStr.trim()) }.getOrNull()
+                                                val resolvedDecimals = kccSpec?.decimals ?: 0
+                                                if (!cleanCovId.matches(Regex("[0-9a-f]{64}"))) {
+                                                    mainHandler.post {
+                                                        respond(
+                                                            errorCode = -32602,
+                                                            errorMessage = kccSpec?.errorMessage ?: "KCC-20 transfer requires a 32-byte hex covenantId"
+                                                        )
+                                                    }
+                                                    return@execute
+                                                }
+                                                if (!toAddr.trim().startsWith("$prefix:", ignoreCase = true)) {
+                                                    mainHandler.post {
+                                                        respond(
+                                                            errorCode = -32602,
+                                                            errorMessage = "KCC-20 recipient address must match $network ($prefix:...)"
+                                                        )
+                                                    }
+                                                    return@execute
+                                                }
+                                                if (amtDecimal != null && amtDecimal > java.math.BigDecimal.ZERO) {
+                                                    val res = kotlinx.coroutines.runBlocking {
+                                                        viewModel.executeKcc20Transfer(
+                                                            contractId = cleanCovId,
+                                                            decimals = resolvedDecimals,
+                                                            ticker = tick,
+                                                            recipientAddress = toAddr,
+                                                            amountDisplay = amtDecimal
+                                                        )
+                                                    }
+                                                    mainHandler.post {
+                                                        res.fold(
+                                                            onSuccess = { txId ->
+                                                                viewModel.addTrackedKcc20Contract(cleanCovId)
+                                                                viewModel.triggerPostSwapRefresh()
+                                                                respond(
+                                                                    JSONObject()
+                                                                        .put("transactionId", txId)
+                                                                        .put("status", "accepted")
+                                                                        .put("covenantId", cleanCovId)
+                                                                        .put("tick", tick)
+                                                                        .put("decimals", resolvedDecimals)
+                                                                        .put("op", "transfer")
+                                                                        .put("amt", amtStr)
+                                                                        .put("to", toAddr)
+                                                                )
+                                                            },
+                                                            onFailure = { err ->
+                                                                respond(
+                                                                    errorCode = -32000,
+                                                                    errorMessage = err.message ?: "KCC-20 transfer failed"
+                                                                )
+                                                            }
+                                                        )
+                                                    }
+                                                } else {
+                                                    mainHandler.post {
+                                                        respond(
+                                                            errorCode = -32602,
+                                                            errorMessage = "KCC-20 transfer requires recipient address and amount > 0."
+                                                        )
+                                                    }
+                                                }
+                                                return@execute
+                                            }
+
+                                            // KRC-20 transfers must name a valid recipient on the currently selected network.
+                                            // Deploy/mint commit outputs remain self-addressed to the active wallet.
+                                            val expectedPrefix = if (network.contains("Mainnet", true)) "kaspa" else "kaspatest"
+                                            val destination = if (op == "transfer") {
+                                                if (!CryptoUtils.isValidKaspaAddress(toAddr, expectedPrefix)) {
+                                                    mainHandler.post {
+                                                        respond(
+                                                            errorCode = -32602,
+                                                            errorMessage = "KRC-20 transfer requires an explicit valid $expectedPrefix recipient. No fallback recipient is permitted."
+                                                        )
+                                                    }
+                                                    return@execute
+                                                }
+                                                toAddr
+                                            } else {
+                                                identity.kaspaAddress
+                                            }
+
+                                            val sendResult = try {
+                                                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
+                                                val passphrase = resolveAuthorizedPassphrase(active)
+                                                kotlinx.coroutines.runBlocking {
+                                                    viewModel.walletService.sendKaspa(
+                                                        senderAddress = identity.kaspaAddress,
+                                                        senderSeed = signingSeed,
+                                                        recipientAddress = destination,
+                                                        amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
+                                                        passphrase = passphrase
+                                                    )
+                                                }
+                                            } catch (e: Throwable) {
+                                                Result.failure(e)
+                                            }
+
                                             mainHandler.post {
-                                                respond(
-                                                    errorCode = -32602,
-                                                    errorMessage = "KCC-20 transfer requires recipient address and amount > 0."
-                                                )
+                                                if (sendResult.isSuccess) {
+                                                    val txItem = sendResult.getOrThrow()
+                                                    val amtDouble = amtStr.toDoubleOrNull() ?: 1.0
+                                                    viewModel.recordAndPinToken(
+                                                        tick = tick,
+                                                        op = op.uppercase(),
+                                                        amount = amtDouble,
+                                                        txId = txItem.txId,
+                                                        rawJson = paramsObj.toString(2)
+                                                    )
+                                                    viewModel.triggerPostSwapRefresh()
+                                                    respond(
+                                                        JSONObject()
+                                                            .put("commitTxId", txItem.txId)
+                                                            .put("revealTxId", txItem.txId)
+                                                            .put("transactionId", txItem.txId)
+                                                            .put("status", "accepted")
+                                                            .put("tick", tick)
+                                                            .put("op", op)
+                                                            .put("amt", amtStr)
+                                                    )
+                                                } else {
+                                                    respond(
+                                                        errorCode = -32000,
+                                                        errorMessage = sendResult.exceptionOrNull()?.message ?: "Real on-chain transaction failed on Kaspa BlockDAG"
+                                                    )
+                                                }
                                             }
                                         }
-                                        return@execute
                                     }
-
-                                    // KRC-20 transfers must name a valid recipient on the currently selected network.
-                                    // Deploy/mint commit outputs remain self-addressed to the active wallet.
-                                    val expectedPrefix = if (network.contains("Mainnet", true)) "kaspa" else "kaspatest"
-                                    val destination = if (op == "transfer") {
-                                        if (!CryptoUtils.isValidKaspaAddress(toAddr, expectedPrefix)) {
-                                            mainHandler.post {
-                                                respond(
-                                                    errorCode = -32602,
-                                                    errorMessage = "KRC-20 transfer requires an explicit valid $expectedPrefix recipient. No fallback recipient is permitted."
-                                                )
-                                            }
-                                            return@execute
-                                        }
-                                        toAddr
-                                    } else {
-                                        keyPair.kaspaAddress
-                                    }
-
-                                    val sendResult = try {
-                                        val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
-                                        kotlinx.coroutines.runBlocking {
-                                            viewModel.walletService.sendKaspa(
-                                                senderAddress = keyPair.kaspaAddress,
-                                                senderSeed = signingSeed,
-                                                recipientAddress = destination,
-                                                amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
-                                                passphrase = resolvedPassphrase
-                                            )
-                                        }
-                                    } catch (e: Throwable) {
-                                        Result.failure(e)
-                                    }
-
-                                    mainHandler.post {
-                                        if (sendResult.isSuccess) {
-                                            val txItem = sendResult.getOrThrow()
-                                            val amtDouble = amtStr.toDoubleOrNull() ?: 1.0
-                                            viewModel.recordAndPinToken(
-                                                tick = tick,
-                                                op = op.uppercase(),
-                                                amount = amtDouble,
-                                                txId = txItem.txId,
-                                                rawJson = paramsObj.toString(2)
-                                            )
-                                            viewModel.triggerPostSwapRefresh()
-                                            respond(
-                                                JSONObject()
-                                                    .put("commitTxId", txItem.txId)
-                                                    .put("revealTxId", txItem.txId)
-                                                    .put("transactionId", txItem.txId)
-                                                    .put("status", "accepted")
-                                                    .put("tick", tick)
-                                                    .put("op", op)
-                                                    .put("amt", amtStr)
-                                            )
-                                        } else {
-                                            respond(
-                                                errorCode = -32000,
-                                                errorMessage = sendResult.exceptionOrNull()?.message ?: "Real on-chain transaction failed on Kaspa BlockDAG"
-                                            )
-                                        }
-                                    }
-                                }
                             },
                             onReject = {
                                 viewModel.dappPromptState.value = null
@@ -1342,10 +1359,8 @@ object KaspaDappBridge {
                             return@addWebMessageListener
                         }
                         val active = account
-                        val keyPairAndPass = currentKeyPairAndPassphrase()
-                        val keyPair = keyPairAndPass?.first
-                        val resolvedPassphrase = keyPairAndPass?.second.orEmpty()
-                        if (keyPair == null || active == null) {
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
                             if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
@@ -1384,12 +1399,12 @@ object KaspaDappBridge {
                         }
 
                         cryptoExecutor.execute {
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val unitLabel = DappBalanceEvaluator.currencySymbolForNetwork(network)
                             val targetSompis = Math.round(amountKas * 100_000_000.0)
                             val liveUtxos = runCatching {
                                 kotlinx.coroutines.runBlocking {
-                                    viewModel.walletService.fetchLiveUtxos(keyPair.kaspaAddress, network)
+                                    viewModel.walletService.fetchLiveUtxos(identity.kaspaAddress, network)
                                 }
                             }.getOrDefault(emptyList())
                             val feeCond = runCatching {
@@ -1411,7 +1426,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignTransaction(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     title = "Send Kaspa",
                                     action = "Send $unitLabel Transaction",
                                     tick = unitLabel,
@@ -1425,28 +1440,31 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        cryptoExecutor.execute {
-                                            val sendResult = try {
-                                                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
-                                                kotlinx.coroutines.runBlocking {
-                                                    viewModel.walletService.sendKaspa(
-                                                        senderAddress = keyPair.kaspaAddress,
-                                                        senderSeed = signingSeed,
-                                                        recipientAddress = toAddress,
-                                                        amountKas = amountKas,
-                                                        passphrase = resolvedPassphrase
-                                                    )
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction") {
+                                            cryptoExecutor.execute {
+                                                val sendResult = try {
+                                                    val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    kotlinx.coroutines.runBlocking {
+                                                        viewModel.walletService.sendKaspa(
+                                                            senderAddress = identity.kaspaAddress,
+                                                            senderSeed = signingSeed,
+                                                            recipientAddress = toAddress,
+                                                            amountKas = amountKas,
+                                                            passphrase = passphrase
+                                                        )
+                                                    }
+                                                } catch (e: Throwable) {
+                                                    Result.failure(e)
                                                 }
-                                            } catch (e: Throwable) {
-                                                Result.failure(e)
-                                            }
-                                            mainHandler.post {
-                                                if (sendResult.isSuccess) {
-                                                    val txItem = sendResult.getOrThrow()
-                                                    viewModel.triggerPostSwapRefresh()
-                                                    respond(txItem.txId)
-                                                } else {
-                                                    respond(errorCode = -32000, errorMessage = sendResult.exceptionOrNull()?.message ?: "Broadcast failed")
+                                                mainHandler.post {
+                                                    if (sendResult.isSuccess) {
+                                                        val txItem = sendResult.getOrThrow()
+                                                        viewModel.triggerPostSwapRefresh()
+                                                        respond(txItem.txId)
+                                                    } else {
+                                                        respond(errorCode = -32000, errorMessage = sendResult.exceptionOrNull()?.message ?: "Broadcast failed")
+                                                    }
                                                 }
                                             }
                                         }
@@ -1465,9 +1483,10 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentSigningKeyPair()
-                        if (keyPair == null) {
-                            if (account != null && CryptoUtils.isLegacyWallet(account)) {
+                        val active = account
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
+                            if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
                                 respond(errorCode = 4100, errorMessage = keyResolutionError ?: "No usable active Kaspa wallet")
@@ -1492,7 +1511,7 @@ object KaspaDappBridge {
                                 }
                                 return@execute
                             }
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val unitLabel = DappBalanceEvaluator.currencySymbolForNetwork(network)
                             val txBal = DappBalanceEvaluator.evaluateTransactionBalance(sompiRes, 0L, network)
                             mainHandler.post {
@@ -1503,7 +1522,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignTransaction(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     title = "Submit Kaspa Transaction",
                                     action = "Broadcast Raw Transaction",
                                     tick = unitLabel,
@@ -1517,27 +1536,29 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        cryptoExecutor.execute {
-                                            val receipt = try {
-                                                kotlinx.coroutines.runBlocking {
-                                                    viewModel.walletService.submitDappTransaction(
-                                                        prepared.transaction,
-                                                        keyPair.kaspaAddress,
-                                                        network
-                                                    )
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction submission") {
+                                            cryptoExecutor.execute {
+                                                val receipt = try {
+                                                    kotlinx.coroutines.runBlocking {
+                                                        viewModel.walletService.submitDappTransaction(
+                                                            prepared.transaction,
+                                                            identity.kaspaAddress,
+                                                            network
+                                                        )
+                                                    }
+                                                } catch (error: Throwable) {
+                                                    null
                                                 }
-                                            } catch (error: Throwable) {
-                                                null
-                                            }
-                                            mainHandler.post {
-                                                if (receipt == null) {
-                                                    respond(errorCode = -32603, errorMessage = "Transaction submission failed")
-                                                } else if (!receipt.accepted) {
-                                                    respond(errorCode = -32000, errorMessage = receipt.error)
-                                                } else {
-                                                    viewModel.onSwapTransactionSigned(txJson)
-                                                    viewModel.triggerPostSwapRefresh()
-                                                    respond(receipt.transactionId)
+                                                mainHandler.post {
+                                                    if (receipt == null) {
+                                                        respond(errorCode = -32603, errorMessage = "Transaction submission failed")
+                                                    } else if (!receipt.accepted) {
+                                                        respond(errorCode = -32000, errorMessage = receipt.error)
+                                                    } else {
+                                                        viewModel.onSwapTransactionSigned(txJson)
+                                                        viewModel.triggerPostSwapRefresh()
+                                                        respond(receipt.transactionId)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1556,9 +1577,10 @@ object KaspaDappBridge {
                             respond(errorCode = 4100, errorMessage = "Connect this site first")
                             return@addWebMessageListener
                         }
-                        val keyPair = currentSigningKeyPair()
-                        if (keyPair == null) {
-                            if (account != null && CryptoUtils.isLegacyWallet(account)) {
+                        val active = account
+                        val identity = currentPublicIdentity()
+                        if (identity == null || active == null) {
+                            if (active != null && CryptoUtils.isLegacyWallet(active)) {
                                 respond(errorCode = 4100, errorMessage = "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet.")
                             } else {
                                 respond(errorCode = 4100, errorMessage = keyResolutionError ?: "No usable active Kaspa wallet")
@@ -1583,21 +1605,21 @@ object KaspaDappBridge {
                                 rawSignInputs = rawSignInputs,
                                 paramsObject = paramsObject,
                                 options = options,
-                                walletAddress = keyPair.kaspaAddress,
-                                walletPublicKeyHex = keyPair.publicKeyHex,
+                                walletAddress = identity.kaspaAddress,
+                                walletPublicKeyHex = identity.publicKeyHex,
                                 network = network
                             )
                             val prepared = try {
-                                DappPsktTransaction.prepareForSigning(txJson, signInputs, keyPair.publicKeyHex, isPolicy = true, redeemScript = resolvedRedeemScript)
+                                DappPsktTransaction.prepareForSigning(txJson, signInputs, identity.publicKeyHex, isPolicy = true, redeemScript = resolvedRedeemScript)
                             } catch (error: Throwable) {
                                 mainHandler.post {
                                     respond(errorCode = -32602, errorMessage = error.message ?: "Policy transaction review failed")
                                 }
                                 return@execute
                             }
-                            val sompiRes = fetchLiveBalanceSompi(keyPair.kaspaAddress, network)
+                            val sompiRes = fetchLiveBalanceSompi(identity.kaspaAddress, network)
                             val unitLabel = DappBalanceEvaluator.currencySymbolForNetwork(network)
-                            val walletScript = "20" + keyPair.publicKeyHex.lowercase() + "ac"
+                            val walletScript = "20" + identity.publicKeyHex.lowercase() + "ac"
                             val walletSignedInputSompi = prepared.signInputs.sumOf { req ->
                                 prepared.utxoEntries.getOrNull(req.index)?.let { entry ->
                                     val s = entry.scriptPublicKey.script.replace(" ", "").lowercase()
@@ -1612,7 +1634,7 @@ object KaspaDappBridge {
                                 viewModel.dappPromptState.value = com.example.viewmodel.DecentralViewModel.DappPromptState.SignTransaction(
                                     origin = origin,
                                     network = network,
-                                    accountAddress = keyPair.kaspaAddress,
+                                    accountAddress = identity.kaspaAddress,
                                     title = "Review KasCoven Policy Transaction",
                                     action = "Sign KasCoven Policy Vault",
                                     tick = unitLabel,
@@ -1626,23 +1648,28 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        cryptoExecutor.execute {
-                                            val signedJson = try {
-                                                DappPsktTransaction.sign(prepared, keyPair.privateKey)
-                                            } catch (error: Throwable) {
-                                                null
-                                            }
-                                            mainHandler.post {
-                                                if (signedJson == null) {
-                                                    respond(errorCode = -32603, errorMessage = "Policy signing failed")
-                                                } else {
-                                                    val reviewHash = CryptoUtils.sha256(prepared.originalJson.toString())
-                                                    viewModel.triggerPostSwapRefresh()
-                                                    val result = JSONObject()
-                                                        .put("signedTxJson", signedJson)
-                                                        .put("profile", if (txJson.contains("heartbeat", true)) "DMS_HEARTBEAT" else "VAULT_CREATE")
-                                                        .put("reviewHash", reviewHash)
-                                                    respond(result)
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled policy signature") {
+                                            cryptoExecutor.execute {
+                                                val signedJson = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        DappPsktTransaction.sign(prepared, signer)
+                                                    }
+                                                } catch (error: Throwable) {
+                                                    null
+                                                }
+                                                mainHandler.post {
+                                                    if (signedJson == null) {
+                                                        respond(errorCode = -32603, errorMessage = "Policy signing failed")
+                                                    } else {
+                                                        val reviewHash = CryptoUtils.sha256(prepared.originalJson.toString())
+                                                        viewModel.triggerPostSwapRefresh()
+                                                        val result = JSONObject()
+                                                            .put("signedTxJson", signedJson)
+                                                            .put("profile", if (txJson.contains("heartbeat", true)) "DMS_HEARTBEAT" else "VAULT_CREATE")
+                                                            .put("reviewHash", reviewHash)
+                                                        respond(result)
+                                                    }
                                                 }
                                             }
                                         }

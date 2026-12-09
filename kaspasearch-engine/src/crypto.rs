@@ -1,7 +1,8 @@
-/// Pure Rust zero-dependency implementation of SHA-256, CSPRNG, X25519, HKDF-SHA256,
-/// ChaCha20-Poly1305 AEAD, Poly1305 MAC Tags, Hex conversion, and CID generation.
-/// Complies strictly with RFC 7748, RFC 8439, RFC 5869, and FIPS 180-4.
+//! Transport, cache, and helper cryptographic primitives for Kaspa Browser
+//! (SHA-256, OS CSPRNG, X25519, HKDF-SHA256, and ChaCha20-Poly1305 AEAD).
+//! Wallet mnemonic derivation and transaction signing live in `kaspawallet-signer`.
 
+use zeroize::Zeroize;
 
 // ============================================================================
 // 1. SHA-256 Digest Engine (FIPS 180-4)
@@ -12,6 +13,12 @@ pub struct Sha256 {
     buffer: [u8; 64],
     buffer_len: usize,
     total_len: u64,
+}
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 const K: [u32; 64] = [
@@ -39,7 +46,7 @@ impl Sha256 {
     }
 
     pub fn update(&mut self, data: &[u8]) {
-        self.total_len += data.len() as u64;
+        self.total_len = self.total_len.wrapping_add(data.len() as u64);
         let mut offset = 0;
         while offset < data.len() {
             let space = 64 - self.buffer_len;
@@ -50,41 +57,42 @@ impl Sha256 {
             offset += to_copy;
 
             if self.buffer_len == 64 {
-                let block = self.buffer;
+                let mut block = self.buffer;
                 self.process_block(&block);
+                block.zeroize();
                 self.buffer_len = 0;
             }
         }
     }
 
     pub fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_len * 8;
+        let bit_len = self.total_len.wrapping_mul(8);
         self.buffer[self.buffer_len] = 0x80;
         self.buffer_len += 1;
 
         if self.buffer_len > 56 {
-            for i in self.buffer_len..64 {
-                self.buffer[i] = 0;
-            }
-            let block = self.buffer;
+            self.buffer[self.buffer_len..64].fill(0);
+            let mut block = self.buffer;
             self.process_block(&block);
-            self.buffer = [0u8; 64];
+            block.zeroize();
+            self.buffer.zeroize();
             self.buffer_len = 0;
         }
 
-        for i in self.buffer_len..56 {
-            self.buffer[i] = 0;
-        }
+        self.buffer[self.buffer_len..56].fill(0);
 
         let len_bytes = bit_len.to_be_bytes();
         self.buffer[56..64].copy_from_slice(&len_bytes);
-        let block = self.buffer;
+        let mut block = self.buffer;
         self.process_block(&block);
+        block.zeroize();
+        self.buffer.zeroize();
 
         let mut output = [0u8; 32];
         for (i, word) in self.state.iter().enumerate() {
             output[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
         }
+        self.state.zeroize();
         output
     }
 
@@ -116,7 +124,11 @@ impl Sha256 {
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
             let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
             let maj = (a & b) ^ (a & c) ^ (b & c);
             let temp2 = s0.wrapping_add(maj);
@@ -139,6 +151,7 @@ impl Sha256 {
         self.state[5] = self.state[5].wrapping_add(f);
         self.state[6] = self.state[6].wrapping_add(g);
         self.state[7] = self.state[7].wrapping_add(h);
+        w.zeroize();
     }
 }
 
@@ -163,15 +176,24 @@ pub fn sha256_bytes(input: &[u8]) -> String {
 pub fn bytes_to_hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        hex.push_str(&format!("{:02x}", b));
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", b);
     }
     hex
 }
 
 pub fn hex_to_bytes(hex: &str) -> Vec<u8> {
-    let mut clean_hex: String = hex
+    let stripped: String = hex
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches("0X")
         .chars()
-        .filter(|c| !c.is_whitespace() && *c != 'x' && *c != 'X')
+        .filter(|c| !c.is_whitespace())
+        .collect();
+
+    let mut clean_hex: String = stripped
+        .chars()
+        .take_while(|c| c.is_ascii_hexdigit())
         .collect();
 
     if clean_hex.is_empty() {
@@ -183,19 +205,32 @@ pub fn hex_to_bytes(hex: &str) -> Vec<u8> {
     }
 
     let mut bytes = Vec::with_capacity(clean_hex.len() / 2);
-    let chars: Vec<char> = clean_hex.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let d1 = chars[i].to_digit(16);
-        let d2 = chars[i + 1].to_digit(16);
-        if let (Some(v1), Some(v2)) = (d1, d2) {
-            bytes.push(((v1 << 4) | v2) as u8);
-        } else {
-            break;
-        }
-        i += 2;
+    let raw = clean_hex.as_bytes();
+    for pair in raw.chunks_exact(2) {
+        let d1 = (pair[0] as char).to_digit(16).unwrap_or(0);
+        let d2 = (pair[1] as char).to_digit(16).unwrap_or(0);
+        bytes.push(((d1 << 4) | d2) as u8);
     }
     bytes
+}
+
+pub fn hex_to_bytes_strict(hex: &str) -> Result<Vec<u8>, &'static str> {
+    let clean = hex.trim().trim_start_matches("0x").trim_start_matches("0X");
+    if clean.is_empty() || clean.len() % 2 != 0 {
+        return Err("Invalid hex string length");
+    }
+    let mut bytes = Vec::with_capacity(clean.len() / 2);
+    let raw = clean.as_bytes();
+    for pair in raw.chunks_exact(2) {
+        let Some(d1) = (pair[0] as char).to_digit(16) else {
+            return Err("Invalid hex character");
+        };
+        let Some(d2) = (pair[1] as char).to_digit(16) else {
+            return Err("Invalid hex character");
+        };
+        bytes.push(((d1 << 4) | d2) as u8);
+    }
+    Ok(bytes)
 }
 
 pub fn generate_cid(content: &str) -> String {
@@ -217,9 +252,7 @@ pub fn generate_cid(content: &str) -> String {
 // ============================================================================
 
 /// Fills output buffer from the operating system CSPRNG.
-///
-/// Fails closed if the OS entropy source is unavailable; cryptographic keys and
-/// AEAD nonces must never fall back to timestamps, process IDs, counters, or hashes.
+/// Fails closed if the OS entropy source is unavailable.
 pub fn fill_csprng_bytes(buf: &mut [u8]) {
     getrandom::getrandom(buf)
         .expect("operating-system CSPRNG unavailable; refusing insecure randomness");
@@ -227,11 +260,9 @@ pub fn fill_csprng_bytes(buf: &mut [u8]) {
 
 /// Generates a fresh 96-bit AEAD nonce directly from the operating-system CSPRNG.
 pub fn generate_nonce_96() -> [u8; 12] {
-    let mut nonce = vec![0u8; 12];
+    let mut nonce = [0u8; 12];
     fill_csprng_bytes(&mut nonce);
     nonce
-        .try_into()
-        .expect("nonce length invariant violated: expected 12 bytes")
 }
 
 // ============================================================================
@@ -245,7 +276,9 @@ pub fn generate_x25519_keypair() -> ([u8; 32], [u8; 32]) {
     fill_csprng_bytes(&mut priv_key);
     let secret = StaticSecret::from(priv_key);
     let public = PublicKey::from(&secret);
-    (priv_key, public.to_bytes())
+    let clamped = secret.to_bytes();
+    priv_key.zeroize();
+    (clamped, public.to_bytes())
 }
 
 /// Computes X25519 shared secret S = scalar * point (RFC 7748).
@@ -264,8 +297,9 @@ pub fn x25519_diffie_hellman(priv_key: &[u8; 32], pub_key: &[u8; 32]) -> [u8; 32
 pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
     let mut prepared_key = [0u8; 64];
     if key.len() > 64 {
-        let hashed = sha256_raw(key);
+        let mut hashed = sha256_raw(key);
         prepared_key[..32].copy_from_slice(&hashed);
+        hashed.zeroize();
     } else {
         prepared_key[..key.len()].copy_from_slice(key);
     }
@@ -276,35 +310,49 @@ pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
         o_pad[i] ^= prepared_key[i];
         i_pad[i] ^= prepared_key[i];
     }
+    prepared_key.zeroize();
 
     let mut inner_hasher = Sha256::new();
     inner_hasher.update(&i_pad);
     inner_hasher.update(message);
-    let inner_hash = inner_hasher.finalize();
+    let mut inner_hash = inner_hasher.finalize();
+    i_pad.zeroize();
 
     let mut outer_hasher = Sha256::new();
     outer_hasher.update(&o_pad);
     outer_hasher.update(&inner_hash);
+    o_pad.zeroize();
+    inner_hash.zeroize();
     outer_hasher.finalize()
 }
 
 pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8], length: usize) -> Vec<u8> {
-    let prk = hmac_sha256(salt, ikm);
+    assert!(
+        length <= 255 * 32,
+        "HKDF-SHA256 output length exceeds RFC 5869 limit (8160 bytes)"
+    );
+    let mut prk = hmac_sha256(salt, ikm);
     let mut okm = Vec::with_capacity(length);
-    let mut t = Vec::new();
+    let mut t = Vec::<u8>::new();
     let mut counter = 1u8;
 
     while okm.len() < length {
-        let mut msg = Vec::new();
+        let mut msg = Vec::with_capacity(t.len() + info.len() + 1);
         msg.extend_from_slice(&t);
         msg.extend_from_slice(info);
         msg.push(counter);
 
+        t.zeroize();
         t = hmac_sha256(&prk, &msg).to_vec();
+        msg.zeroize();
         let copy_len = std::cmp::min(t.len(), length - okm.len());
         okm.extend_from_slice(&t[..copy_len]);
-        counter += 1;
+        counter = counter
+            .checked_add(1)
+            .expect("HKDF counter overflow beyond 255 blocks");
     }
+    prk.zeroize();
+    t.zeroize();
     okm
 }
 
@@ -347,12 +395,10 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
 
     let mut working = state;
     for _ in 0..10 {
-        // Column rounds
         chacha20_quarter_round(&mut working, 0, 4, 8, 12);
         chacha20_quarter_round(&mut working, 1, 5, 9, 13);
         chacha20_quarter_round(&mut working, 2, 6, 10, 14);
         chacha20_quarter_round(&mut working, 3, 7, 11, 15);
-        // Diagonal rounds
         chacha20_quarter_round(&mut working, 0, 5, 10, 15);
         chacha20_quarter_round(&mut working, 1, 6, 11, 12);
         chacha20_quarter_round(&mut working, 2, 7, 8, 13);
@@ -364,24 +410,37 @@ pub fn chacha20_block(key: &[u8; 32], counter: u32, nonce: &[u8; 12]) -> [u8; 64
         let val = working[i].wrapping_add(state[i]);
         block[i * 4..(i + 1) * 4].copy_from_slice(&val.to_le_bytes());
     }
+    state.zeroize();
+    working.zeroize();
     block
 }
 
-pub fn chacha20_encrypt_decrypt(key: &[u8; 32], initial_counter: u32, nonce: &[u8; 12], input: &[u8]) -> Vec<u8> {
+pub fn chacha20_encrypt_decrypt(
+    key: &[u8; 32],
+    initial_counter: u32,
+    nonce: &[u8; 12],
+    input: &[u8],
+) -> Vec<u8> {
     let mut output = vec![0u8; input.len()];
-    let counter = initial_counter;
-
     for (i, chunk) in input.chunks(64).enumerate() {
-        let key_stream = chacha20_block(key, counter + (i as u32), nonce);
+        let block_idx = u32::try_from(i)
+            .ok()
+            .and_then(|idx| initial_counter.checked_add(idx))
+            .expect("ChaCha20 block counter overflow");
+        let mut key_stream = chacha20_block(key, block_idx, nonce);
         for j in 0..chunk.len() {
             output[i * 64 + j] = chunk[j] ^ key_stream[j];
         }
+        key_stream.zeroize();
     }
     output
 }
 
 pub fn poly1305_mac(key: &[u8; 32], message: &[u8]) -> [u8; 16] {
-    use poly1305::{Poly1305, universal_hash::{KeyInit, UniversalHash}};
+    use poly1305::{
+        universal_hash::{KeyInit, UniversalHash},
+        Poly1305,
+    };
 
     let mut mac = Poly1305::new(key.into());
     mac.update_padded(message);
@@ -394,13 +453,19 @@ pub fn chacha20_poly1305_encrypt(
     plaintext: &[u8],
     aad: &[u8],
 ) -> (Vec<u8>, [u8; 16]) {
-    use chacha20poly1305::{ChaCha20Poly1305, Nonce, aead::{Aead, KeyInit, Payload}};
+    use chacha20poly1305::{
+        aead::{Aead, KeyInit, Payload},
+        ChaCha20Poly1305, Nonce,
+    };
 
     let cipher = ChaCha20Poly1305::new(key.into());
-    let mut output = cipher.encrypt(Nonce::from_slice(nonce), Payload { msg: plaintext, aad })
+    let mut output = cipher
+        .encrypt(Nonce::from_slice(nonce), Payload { msg: plaintext, aad })
         .expect("ChaCha20-Poly1305 encryption should not fail for valid inputs");
     let tag_start = output.len() - 16;
-    let tag: [u8; 16] = output[tag_start..].try_into().expect("AEAD tag is 16 bytes");
+    let tag: [u8; 16] = output[tag_start..]
+        .try_into()
+        .expect("AEAD tag is 16 bytes");
     output.truncate(tag_start);
     (output, tag)
 }
@@ -412,13 +477,23 @@ pub fn chacha20_poly1305_decrypt(
     tag: &[u8; 16],
     aad: &[u8],
 ) -> Result<Vec<u8>, &'static str> {
-    use chacha20poly1305::{ChaCha20Poly1305, Nonce, aead::{Aead, KeyInit, Payload}};
+    use chacha20poly1305::{
+        aead::{Aead, KeyInit, Payload},
+        ChaCha20Poly1305, Nonce,
+    };
 
     let cipher = ChaCha20Poly1305::new(key.into());
     let mut authenticated = Vec::with_capacity(ciphertext.len() + tag.len());
     authenticated.extend_from_slice(ciphertext);
     authenticated.extend_from_slice(tag);
-    cipher.decrypt(Nonce::from_slice(nonce), Payload { msg: &authenticated, aad })
+    cipher
+        .decrypt(
+            Nonce::from_slice(nonce),
+            Payload {
+                msg: &authenticated,
+                aad,
+            },
+        )
         .map_err(|_| "Poly1305 Authentication Tag Verification Failed - Ciphertext Damaged or Tampered")
 }
 
@@ -433,8 +508,17 @@ mod tests {
 
         assert_eq!(first.len(), 12);
         assert_eq!(second.len(), 12);
-        // Collision probability for independent 96-bit nonces is 2^-96.
         assert_ne!(first, second, "independent AEAD nonce generations collided");
+    }
+
+    #[test]
+    fn test_hex_strict_and_lenient() {
+        assert_eq!(hex_to_bytes("0xab cd"), vec![0xab, 0xcd]);
+        assert_eq!(hex_to_bytes("f"), vec![0x0f]);
+        assert_eq!(hex_to_bytes("12x34"), vec![0x12]);
+        assert!(hex_to_bytes_strict("zz").is_err());
+        assert!(hex_to_bytes_strict("abc").is_err());
+        assert_eq!(hex_to_bytes_strict("0x0102").unwrap(), vec![0x01, 0x02]);
     }
 
     #[test]
@@ -450,7 +534,6 @@ mod tests {
 
     #[test]
     fn test_rfc7748_x25519_vector() {
-        // RFC 7748 Section 6.1 Curve25519 Test Vector
         let alice_priv_bytes = hex_to_bytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
         let mut alice_priv = [0u8; 32];
         alice_priv.copy_from_slice(&alice_priv_bytes);
@@ -476,7 +559,6 @@ mod tests {
 
     #[test]
     fn test_rfc5869_hkdf_sha256_vector() {
-        // RFC 5869 Test Case 1
         let ikm = hex_to_bytes("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
         let salt = hex_to_bytes("000102030405060708090a0b0c");
         let info = hex_to_bytes("f0f1f2f3f4f5f6f7f8f9");
@@ -489,12 +571,10 @@ mod tests {
 
     #[test]
     fn test_rfc8439_chacha20_poly1305_vector() {
-        // RFC 8439 Section 2.8.2 Test Vector
         let key_bytes = hex_to_bytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f");
         let mut key = [0u8; 32];
         key.copy_from_slice(&key_bytes);
 
-        // Fixed nonce is part of the RFC 8439 test vector only, never production.
         let nonce: [u8; 12] = hex_to_bytes("070000004041424344454647")
             .try_into()
             .expect("RFC 8439 test vector nonce must be 12 bytes");

@@ -423,7 +423,7 @@ fun getKaspaNewsDeduplicationKey(item: KaspaNewsItem): String {
         .replace(Regex("\\s+[-|–—]\\s+[A-Za-z0-9.&'\\s]{2,40}$"), "")
         .lowercase()
         .replace(Regex("[^a-z0-9]"), "")
-    val cleanUrl = com.example.network.EmbeddedRustSearchEngine.sanitizeUrl(item.url)
+    val cleanUrl = com.example.network.KaspaPrivacyEngine.sanitizeUrl(item.url)
         .lowercase()
         .substringBefore('#')
         .trimEnd('/')

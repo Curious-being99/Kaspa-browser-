@@ -5,6 +5,7 @@ import java.security.MessageDigest
 object CryptoUtils {
 
     private var isNativeLoaded = false
+    private var isSignerNativeLoaded = false
 
     init {
         try {
@@ -13,7 +14,47 @@ object CryptoUtils {
         } catch (_: Throwable) {
             isNativeLoaded = false
         }
+        try {
+            System.loadLibrary("kaspawallet_signer")
+            isSignerNativeLoaded = true
+        } catch (_: Throwable) {
+            isSignerNativeLoaded = false
+        }
     }
+
+    @JvmStatic
+    private external fun nativeDeriveKaspaPublicIdentity(
+        mnemonicBytes: ByteArray,
+        passphraseBytes: ByteArray,
+        prefix: String?
+    ): String
+
+    @JvmStatic
+    private external fun nativeOpenKaspaSigningSession(
+        mnemonicBytes: ByteArray,
+        passphraseBytes: ByteArray,
+        prefix: String?,
+        expectedPubkeyHex: String?
+    ): String
+
+    @JvmStatic
+    private external fun nativeKaspaSignSighash(
+        handle: Long,
+        sighash32: ByteArray
+    ): String
+
+    @JvmStatic
+    private external fun nativeKaspaSignPersonalMessage(
+        handle: Long,
+        messageBytes: ByteArray
+    ): String
+
+    @JvmStatic
+    private external fun nativeCloseSigningSession(
+        handle: Long
+    ): Boolean
+
+    internal fun isNativeSignerLoaded(): Boolean = isSignerNativeLoaded
 
     @JvmStatic
     private external fun nativeSha256(input: String): String
@@ -699,6 +740,7 @@ object CryptoUtils {
         val master = hmacSha512("Bitcoin seed".toByteArray(Charsets.UTF_8), seed)
         var k = java.math.BigInteger(1, master.copyOfRange(0, 32))
         var chainCode = master.copyOfRange(32, 64)
+        master.fill(0)
 
         // Path indices: 44', 111111', 0', 0, 0
         val path = longArrayOf(
@@ -709,30 +751,66 @@ object CryptoUtils {
             0L                // 0 (Address Index 0)
         )
 
-        for (idx in path) {
-            val isHardened = (idx and 0x80000000L) != 0L
-            val data = ByteArray(37)
-            if (isHardened) {
-                data[0] = 0x00
-                val kBytes = to32ByteArray(k)
-                System.arraycopy(kBytes, 0, data, 1, 32)
-            } else {
-                val pubPoint = pointMultiply(k, ECPoint.G)
-                data[0] = if (pubPoint.y.testBit(0)) 0x03.toByte() else 0x02.toByte()
-                val xBytes = to32ByteArray(pubPoint.x)
-                System.arraycopy(xBytes, 0, data, 1, 32)
-            }
-            data[33] = ((idx ushr 24) and 0xffL).toByte()
-            data[34] = ((idx ushr 16) and 0xffL).toByte()
-            data[35] = ((idx ushr 8) and 0xffL).toByte()
-            data[36] = (idx and 0xffL).toByte()
+        val data = ByteArray(37)
+        try {
+            for (idx in path) {
+                data.fill(0)
+                val isHardened = (idx and 0x80000000L) != 0L
+                if (isHardened) {
+                    data[0] = 0x00
+                    val kBytes = to32ByteArray(k)
+                    try {
+                        System.arraycopy(kBytes, 0, data, 1, 32)
+                    } finally {
+                        kBytes.fill(0)
+                    }
+                } else {
+                    val pubPoint = pointMultiply(k, ECPoint.G)
+                    data[0] = if (pubPoint.y.testBit(0)) 0x03.toByte() else 0x02.toByte()
+                    val xBytes = to32ByteArray(pubPoint.x)
+                    System.arraycopy(xBytes, 0, data, 1, 32)
+                }
+                data[33] = ((idx ushr 24) and 0xffL).toByte()
+                data[34] = ((idx ushr 16) and 0xffL).toByte()
+                data[35] = ((idx ushr 8) and 0xffL).toByte()
+                data[36] = (idx and 0xffL).toByte()
 
-            val i = hmacSha512(chainCode, data)
-            val il = java.math.BigInteger(1, i.copyOfRange(0, 32))
-            k = il.add(k).mod(SECP256K1_N)
-            chainCode = i.copyOfRange(32, 64)
+                val i = hmacSha512(chainCode, data)
+                val ilBytes = i.copyOfRange(0, 32)
+                val nextChain = i.copyOfRange(32, 64)
+                i.fill(0)
+                chainCode.fill(0)
+                chainCode = nextChain
+                try {
+                    val il = java.math.BigInteger(1, ilBytes)
+                    k = il.add(k).mod(SECP256K1_N)
+                } finally {
+                    ilBytes.fill(0)
+                }
+            }
+            return k
+        } finally {
+            data.fill(0)
+            chainCode.fill(0)
         }
-        return k
+    }
+
+    data class KaspaPublicIdentity(
+        val publicKeyBytes: ByteArray,
+        val publicKeyHex: String,
+        val kaspaAddress: String
+    )
+
+    /**
+     * Opaque signing boundary for dApp and PSKT transaction paths.
+     * Callers never inspect or retain raw private key scalars or byte arrays.
+     */
+    interface KaspaSighashSigner {
+        val publicKeyBytes: ByteArray
+        val publicKeyHex: String
+        val kaspaAddress: String
+        fun signSighash(sighash32: ByteArray): String
+        fun signPersonalMessage(messageBytes: ByteArray): String
     }
 
     data class KaspaKeyPair(
@@ -750,6 +828,206 @@ object CryptoUtils {
         }
     }
 
+    /**
+     * Derives ONLY the public identity (x-only public key & Kaspa address) and scrubs
+     * all seed/scalar material immediately before returning.
+     */
+    fun deriveKaspaPublicIdentity(
+        seedPhrase: String,
+        prefix: String = "kaspa",
+        passphrase: String = ""
+    ): KaspaPublicIdentity {
+        val decryptedSeed = getDecryptedSeed(seedPhrase)
+        if (isSignerNativeLoaded) {
+            val mBytes = decryptedSeed.toByteArray(Charsets.UTF_8)
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
+            try {
+                val res = nativeDeriveKaspaPublicIdentity(mBytes, pBytes, prefix)
+                if (res.startsWith("OK:")) {
+                    val parts = res.substring(3).split("|")
+                    if (parts.size >= 2) {
+                        val pubHex = parts[0]
+                        val addr = parts[1]
+                        val pubBytes = hexToBytes(pubHex)
+                        return KaspaPublicIdentity(
+                            publicKeyBytes = pubBytes,
+                            publicKeyHex = pubHex,
+                            kaspaAddress = addr
+                        )
+                    }
+                }
+            } catch (_: Throwable) {
+            } finally {
+                mBytes.fill(0)
+                pBytes.fill(0)
+            }
+        }
+        val kp = deriveKaspaKeyPair(decryptedSeed, prefix = prefix, passphrase = passphrase)
+        return try {
+            val pubCopy = kp.publicKeyBytes.copyOf()
+            KaspaPublicIdentity(
+                publicKeyBytes = pubCopy,
+                publicKeyHex = kp.publicKeyHex,
+                kaspaAddress = kp.kaspaAddress
+            )
+        } finally {
+            kp.wipe()
+        }
+    }
+
+    /**
+     * Executes [block] inside an ephemeral, auto-zeroizing signing scope bound to an
+     * authorized [com.example.data.AccountEntity]. Legacy insecure accounts fail closed.
+     */
+    fun <T> withEphemeralKaspaSigner(
+        account: com.example.data.AccountEntity,
+        prefix: String = "kaspa",
+        passphrase: String = "",
+        isAuthorizedMigration: Boolean = false,
+        block: (KaspaSighashSigner) -> T
+    ): T {
+        val authorizedSeed = getDecryptedSeedForSigning(account, isAuthorizedMigration = isAuthorizedMigration)
+        val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+        return withEphemeralKaspaSigner(
+            seedPhrase = authorizedSeed,
+            prefix = prefix,
+            passphrase = passphrase,
+            expectedPublicKeyHex = expectedPub.takeIf { it.matches(Regex("[0-9a-f]{64}")) },
+            isAuthorizedMigration = isAuthorizedMigration,
+            block = block
+        )
+    }
+
+    fun <T> withEphemeralKaspaSigner(
+        seedPhrase: String,
+        prefix: String = "kaspa",
+        passphrase: String = "",
+        expectedPublicKeyHex: String? = null,
+        isAuthorizedMigration: Boolean = false,
+        block: (KaspaSighashSigner) -> T
+    ): T {
+        val authorizedSeed = getDecryptedSeedForSigning(
+            seedPhrase,
+            isAuthorizedMigration = isAuthorizedMigration
+        )
+        if (isSignerNativeLoaded) {
+            val mBytes = authorizedSeed.toByteArray(Charsets.UTF_8)
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
+            var sessionHandle: Long? = null
+            var pubBytes = ByteArray(0)
+            var closed = false
+            try {
+                val res = nativeOpenKaspaSigningSession(mBytes, pBytes, prefix, expectedPublicKeyHex)
+                if (res.startsWith("OK:")) {
+                    val parts = res.substring(3).split("|")
+                    if (parts.size >= 3) {
+                        val handle = parts[0].toLong()
+                        sessionHandle = handle
+                        val pubHex = parts[1]
+                        val addr = parts[2]
+                        pubBytes = hexToBytes(pubHex)
+
+                        val signer = object : KaspaSighashSigner {
+                            override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
+                            override val publicKeyHex: String = pubHex
+                            override val kaspaAddress: String = addr
+
+                            override fun signSighash(sighash32: ByteArray): String {
+                                check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                                require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
+                                val sRes = nativeKaspaSignSighash(handle, sighash32)
+                                if (sRes.startsWith("OK:")) {
+                                    return sRes.substring(3)
+                                }
+                                throw IllegalStateException(sRes.removePrefix("ERR:"))
+                            }
+
+                            override fun signPersonalMessage(messageBytes: ByteArray): String {
+                                check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                                val sRes = nativeKaspaSignPersonalMessage(handle, messageBytes)
+                                if (sRes.startsWith("OK:")) {
+                                    return sRes.substring(3)
+                                }
+                                throw IllegalStateException(sRes.removePrefix("ERR:"))
+                            }
+                        }
+                        return block(signer)
+                    }
+                    throw IllegalStateException("Malformed native Kaspa signing session response")
+                } else if (res.startsWith("ERR:")) {
+                    val errMsg = res.removePrefix("ERR:")
+                    if (errMsg.contains("does not match the active wallet identity")) {
+                        throw IllegalArgumentException(errMsg)
+                    }
+                    throw IllegalStateException(errMsg)
+                } else {
+                    throw IllegalStateException("Unexpected native Kaspa signing session response")
+                }
+            } finally {
+                closed = true
+                mBytes.fill(0)
+                pBytes.fill(0)
+                pubBytes.fill(0)
+                sessionHandle?.let {
+                    nativeCloseSigningSession(it)
+                }
+            }
+        }
+
+        val kp = deriveKaspaKeyPair(
+            authorizedSeed,
+            prefix = prefix,
+            passphrase = passphrase,
+            isAuthorizedMigration = isAuthorizedMigration
+        )
+        var secretBytes32 = ByteArray(0)
+        var pubBytes = ByteArray(0)
+        var closed = false
+        return try {
+            secretBytes32 = to32ByteArray(kp.privateKey)
+            pubBytes = kp.publicKeyBytes.copyOf()
+            val pubHex = kp.publicKeyHex
+            val addr = kp.kaspaAddress
+            kp.wipe()
+            require(secretBytes32.any { it != 0.toByte() }) {
+                "Derived signing key is invalid"
+            }
+            if (!expectedPublicKeyHex.isNullOrBlank()) {
+                require(pubHex.equals(expectedPubKeyNormalized(expectedPublicKeyHex), ignoreCase = true)) {
+                    "Derived signing key does not match the active wallet identity"
+                }
+            }
+            val signer = object : KaspaSighashSigner {
+                override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
+                override val publicKeyHex: String = pubHex
+                override val kaspaAddress: String = addr
+                override fun signSighash(sighash32: ByteArray): String {
+                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                    require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
+                    return signSchnorr(secretBytes32, sighash32)
+                }
+                override fun signPersonalMessage(messageBytes: ByteArray): String {
+                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                    val hash = kaspaPersonalMessageHash(messageBytes)
+                    return try {
+                        signSchnorr(secretBytes32, hash)
+                    } finally {
+                        hash.fill(0)
+                    }
+                }
+            }
+            block(signer)
+        } finally {
+            closed = true
+            kp.wipe()
+            secretBytes32.fill(0)
+            pubBytes.fill(0)
+        }
+    }
+
+    private fun expectedPubKeyNormalized(hex: String): String =
+        hex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+
     fun deriveKaspaKeyPair(
         seedPhrase: String,
         prefix: String = "kaspa",
@@ -758,9 +1036,11 @@ object CryptoUtils {
     ): KaspaKeyPair {
         val decryptedSeed = getDecryptedSeed(seedPhrase)
         val seed = mnemonicToSeed(decryptedSeed, passphrase)
-        var privKey = deriveKaspaPrivateKey(seed)
-        // Zeroize intermediate seed bytes from memory
-        java.util.Arrays.fill(seed, 0.toByte())
+        var privKey = try {
+            deriveKaspaPrivateKey(seed)
+        } finally {
+            java.util.Arrays.fill(seed, 0.toByte())
+        }
 
         var pubPoint = pointMultiply(privKey, ECPoint.G)
 
@@ -785,8 +1065,11 @@ object CryptoUtils {
     fun deriveKaspaAddress(seedPhrase: String, prefix: String = "kaspa", passphrase: String = ""): String {
         val decryptedSeed = getDecryptedSeed(seedPhrase)
         val seed = mnemonicToSeed(decryptedSeed, passphrase)
-        var privKey = deriveKaspaPrivateKey(seed)
-        java.util.Arrays.fill(seed, 0.toByte())
+        var privKey = try {
+            deriveKaspaPrivateKey(seed)
+        } finally {
+            java.util.Arrays.fill(seed, 0.toByte())
+        }
 
         var pubPoint = pointMultiply(privKey, ECPoint.G)
         privKey = java.math.BigInteger.ZERO
@@ -999,6 +1282,12 @@ object CryptoUtils {
     }
 
     // BIP-340 Schnorr Signature generation strictly following Kaspa origin code (rusty-kaspa / kaspad)
+    fun signSchnorr(privateKeyBytes: ByteArray, messageHash32: ByteArray, auxRand32: ByteArray? = null): String {
+        require(privateKeyBytes.size == 32) { "Private key scalar must be 32 bytes" }
+        val scalar = java.math.BigInteger(1, privateKeyBytes)
+        return signSchnorr(scalar, messageHash32, auxRand32)
+    }
+
     fun signSchnorr(privateKey: java.math.BigInteger, messageHash32: ByteArray, auxRand32: ByteArray? = null): String {
         var d = privateKey.mod(SECP256K1_N)
         var p = pointMultiply(d, ECPoint.G)
@@ -1009,43 +1298,49 @@ object CryptoUtils {
 
         val dBytes = to32ByteArray(d)
         val pBytes = to32ByteArray(p.x)
-
-        // BIP-340 deterministic nonce generation using tagged hash
         val a = auxRand32 ?: ByteArray(32)
         val t = ByteArray(32)
-        val auxTagged = taggedHash("BIP0340/aux", a)
-        for (i in 0 until 32) {
-            t[i] = (dBytes[i].toInt() xor auxTagged[i].toInt()).toByte()
+        var auxTagged = ByteArray(0)
+        var nonceSeed = ByteArray(0)
+        var rBytes = ByteArray(0)
+        var challengeHash = ByteArray(0)
+        var sBytes = ByteArray(0)
+
+        try {
+            // BIP-340 deterministic nonce generation using tagged hash
+            auxTagged = taggedHash("BIP0340/aux", a)
+            for (i in 0 until 32) {
+                t[i] = (dBytes[i].toInt() xor auxTagged[i].toInt()).toByte()
+            }
+            nonceSeed = taggedHash("BIP0340/nonce", t + pBytes + messageHash32)
+            var k = java.math.BigInteger(1, nonceSeed).mod(SECP256K1_N)
+            if (k == java.math.BigInteger.ZERO) k = java.math.BigInteger.ONE
+
+            var rPoint = pointMultiply(k, ECPoint.G)
+            if (rPoint.y.testBit(0)) {
+                k = SECP256K1_N.subtract(k)
+                rPoint = ECPoint(rPoint.x, SECP256K1_P.subtract(rPoint.y))
+            }
+
+            rBytes = to32ByteArray(rPoint.x)
+            challengeHash = taggedHash("BIP0340/challenge", rBytes + pBytes + messageHash32)
+            val e = java.math.BigInteger(1, challengeHash).mod(SECP256K1_N)
+
+            val s = k.add(e.multiply(d)).mod(SECP256K1_N)
+            sBytes = to32ByteArray(s)
+
+            val sig64 = rBytes + sBytes
+            return sig64.joinToString("") { "%02x".format(it) }
+        } finally {
+            // Secure in-memory scrubbing/zeroization of all sensitive scalars, nonces, and tagged hashes
+            dBytes.fill(0)
+            t.fill(0)
+            auxTagged.fill(0)
+            nonceSeed.fill(0)
+            challengeHash.fill(0)
+            sBytes.fill(0)
+            rBytes.fill(0)
         }
-        val nonceSeed = taggedHash("BIP0340/nonce", t + pBytes + messageHash32)
-        var k = java.math.BigInteger(1, nonceSeed).mod(SECP256K1_N)
-        if (k == java.math.BigInteger.ZERO) k = java.math.BigInteger.ONE
-
-        var rPoint = pointMultiply(k, ECPoint.G)
-        if (rPoint.y.testBit(0)) {
-            k = SECP256K1_N.subtract(k)
-            rPoint = ECPoint(rPoint.x, SECP256K1_P.subtract(rPoint.y))
-        }
-
-        val rBytes = to32ByteArray(rPoint.x)
-
-        val challengeHash = taggedHash("BIP0340/challenge", rBytes + pBytes + messageHash32)
-        val e = java.math.BigInteger(1, challengeHash).mod(SECP256K1_N)
-
-        val s = k.add(e.multiply(d)).mod(SECP256K1_N)
-        val sBytes = to32ByteArray(s)
-
-        val sig64 = rBytes + sBytes
-        val resultHex = sig64.joinToString("") { "%02x".format(it) }
-
-        // Secure in-memory scrubbing/zeroization of sensitive private key bytes and nonces
-        java.util.Arrays.fill(dBytes, 0.toByte())
-        java.util.Arrays.fill(t, 0.toByte())
-        java.util.Arrays.fill(nonceSeed, 0.toByte())
-        java.util.Arrays.fill(sBytes, 0.toByte())
-        java.util.Arrays.fill(rBytes, 0.toByte())
-
-        return resultHex
     }
 
     // BIP-340 Schnorr Signature verification strictly following Kaspa origin code (rusty-kaspa / kaspad)
@@ -1238,33 +1533,37 @@ object CryptoUtils {
     fun deriveKeyPairFromSeed(seedPhrase: String, passphrase: String = ""): java.security.KeyPair {
         val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
         val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
-        val pubPoint = ECPoint(
-            java.math.BigInteger(1, kaspaKey.publicKeyBytes),
-            java.math.BigInteger.ZERO
-        )
-        // Standard Java KeyPair bridge using exact derived secp256k1 keys without PRNG
-        val field = java.security.spec.ECFieldFp(SECP256K1_P)
-        val curve = java.security.spec.EllipticCurve(field, java.math.BigInteger.ZERO, java.math.BigInteger.valueOf(7))
-        val gPoint = java.security.spec.ECPoint(SECP256K1_GX, SECP256K1_GY)
-        val ecSpec = java.security.spec.ECParameterSpec(curve, gPoint, SECP256K1_N, 1)
+        return try {
+            val pubPoint = ECPoint(
+                java.math.BigInteger(1, kaspaKey.publicKeyBytes),
+                java.math.BigInteger.ZERO
+            )
+            // Standard Java KeyPair bridge using exact derived secp256k1 keys without PRNG
+            val field = java.security.spec.ECFieldFp(SECP256K1_P)
+            val curve = java.security.spec.EllipticCurve(field, java.math.BigInteger.ZERO, java.math.BigInteger.valueOf(7))
+            val gPoint = java.security.spec.ECPoint(SECP256K1_GX, SECP256K1_GY)
+            val ecSpec = java.security.spec.ECParameterSpec(curve, gPoint, SECP256K1_N, 1)
 
-        val privKeySpec = java.security.spec.ECPrivateKeySpec(kaspaKey.privateKey, ecSpec)
-        val ySquared = pubPoint.x.pow(3).add(java.math.BigInteger.valueOf(7)).mod(SECP256K1_P)
-        var py = ySquared.modPow(P_PLUS_1_OVER_4, SECP256K1_P)
-        if (py.testBit(0)) py = SECP256K1_P.subtract(py)
+            val privKeySpec = java.security.spec.ECPrivateKeySpec(kaspaKey.privateKey, ecSpec)
+            val ySquared = pubPoint.x.pow(3).add(java.math.BigInteger.valueOf(7)).mod(SECP256K1_P)
+            var py = ySquared.modPow(P_PLUS_1_OVER_4, SECP256K1_P)
+            if (py.testBit(0)) py = SECP256K1_P.subtract(py)
 
-        val pubKeySpec = java.security.spec.ECPublicKeySpec(
-            java.security.spec.ECPoint(pubPoint.x, py),
-            ecSpec
-        )
-        val keyFactory = java.security.KeyFactory.getInstance("EC")
-        return java.security.KeyPair(keyFactory.generatePublic(pubKeySpec), keyFactory.generatePrivate(privKeySpec))
+            val pubKeySpec = java.security.spec.ECPublicKeySpec(
+                java.security.spec.ECPoint(pubPoint.x, py),
+                ecSpec
+            )
+            val keyFactory = java.security.KeyFactory.getInstance("EC")
+            java.security.KeyPair(keyFactory.generatePublic(pubKeySpec), keyFactory.generatePrivate(privKeySpec))
+        } finally {
+            kaspaKey.wipe()
+        }
     }
 
     fun signMessage(message: String, seedPhrase: String, passphrase: String = ""): String {
-        val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
-        val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
-        return signKaspaPersonalMessage(kaspaKey.privateKey, message.toByteArray(Charsets.UTF_8))
+        return withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
+            signer.signPersonalMessage(message.toByteArray(Charsets.UTF_8))
+        }
     }
 
     fun verifyMessage(message: String, signatureHex: String, pubKey32Bytes: ByteArray): Boolean {
@@ -1272,9 +1571,10 @@ object CryptoUtils {
     }
 
     fun signTransaction(txPayload: String, seedPhrase: String, passphrase: String = ""): String {
-        val authorizedSeed = getDecryptedSeedForSigning(seedPhrase)
-        val kaspaKey = deriveKaspaKeyPair(authorizedSeed, passphrase = passphrase)
-        return signKaspaTransaction(kaspaKey.privateKey, txPayload.toByteArray(Charsets.UTF_8))
+        val sighash = kaspaTransactionSigningHash(txPayload.toByteArray(Charsets.UTF_8))
+        return withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
+            signer.signSighash(sighash)
+        }
     }
 
     fun verifyTransaction(txPayload: String, signatureHex: String, pubKey32Bytes: ByteArray): Boolean {

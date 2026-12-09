@@ -8,23 +8,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+// Chunky, intentional graphic-panel corner radii
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    large = RoundedCornerShape(20.dp),
+    extraLarge = RoundedCornerShape(26.dp)
 )
 
 private val DarkColorScheme = darkColorScheme(
     primary = ElectricCyan,
-    onPrimary = Color(0xFF071714),
+    onPrimary = ComicInkOutline,
     primaryContainer = CyanGlow,
     onPrimaryContainer = Color.White,
     secondary = VioletBridge,
     onSecondary = Color.White,
     tertiary = EmeraldMesh,
-    onTertiary = Color.White,
+    onTertiary = ComicInkOutline,
     background = ObsidianBg,
     onBackground = TextPrimary,
     surface = SurfaceDark,
@@ -35,8 +36,8 @@ private val DarkColorScheme = darkColorScheme(
     surfaceContainer = SurfaceDark,
     surfaceContainerHigh = SurfaceCard,
     surfaceContainerHighest = SurfaceElevated,
-    outline = SurfaceCardBorder,
-    outlineVariant = Color(0xFF1D2028),
+    outline = ComicInkRim,
+    outlineVariant = SurfaceCardBorder,
     error = RedTamper,
     onError = Color.White
 )

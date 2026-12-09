@@ -78,12 +78,19 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.example.R
+import com.example.ui.components.ComicPanelCard
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.AmberCentral
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
 import com.example.ui.theme.KaspaTea
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.RedTamper
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.TextMuted
@@ -245,21 +252,35 @@ fun BiometricUnlockView(
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Clean standalone Kazium Browser logo (no surrounding circle card or border)
-                Image(
-                    painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
-                    contentDescription = "Kazium Browser logo",
+                Box(
                     modifier = Modifier
-                        .size(80.dp)
-                        .clip(CircleShape),
-                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
-                )
+                        .padding(end = 4.dp, bottom = 4.dp)
+                        .size(88.dp)
+                        .comicPanelShadow(cornerRadius = 44.dp, offsetX = 4.dp, offsetY = 4.dp)
+                        .clip(CircleShape)
+                        .background(SurfaceCard)
+                        .border(2.5.dp, ElectricCyan, CircleShape)
+                        .padding(4.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
+                        contentDescription = "Kazium Browser logo",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
                 Text(
                     text = "Kazium Locked",
-                    style = MaterialTheme.typography.headlineMedium,
+                    fontFamily = FredokaDisplayFamily,
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
                     textAlign = TextAlign.Center
@@ -279,10 +300,12 @@ fun BiometricUnlockView(
                 Spacer(modifier = Modifier.height(20.dp))
 
                 // Explicit separation policy badge
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = KaspaTea.copy(alpha = 0.09f),
-                    border = BorderStroke(0.75.dp, KaspaTea.copy(alpha = 0.30f)),
+                ComicPanelCard(
+                    containerColor = SurfaceCard,
+                    borderColor = KaspaTea,
+                    cornerRadius = 14.dp,
+                    borderWidth = 1.6.dp,
+                    shadowOffset = 2.5.dp,
                     modifier = Modifier
                         .widthIn(max = 360.dp)
                         .fillMaxWidth()
@@ -303,7 +326,7 @@ fun BiometricUnlockView(
                             text = "Browser unlock never approves payments. Wallet transactions still ask for authentication every time.",
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
-                            color = TextPrimary.copy(alpha = 0.9f)
+                            color = TextPrimary.copy(alpha = 0.92f)
                         )
                     }
                 }
@@ -410,7 +433,7 @@ fun BiometricUnlockView(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    Button(
+                    ComicPressButton(
                         onClick = {
                             if (onVerifyPassword(passwordInput)) {
                                 errorMessage = null
@@ -420,21 +443,21 @@ fun BiometricUnlockView(
                             }
                         },
                         enabled = passwordInput.isNotBlank(),
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = ObsidianBg
-                        ),
+                        containerColor = ElectricCyan,
+                        contentColor = ComicInkOutline,
+                        cornerRadius = 16.dp,
+                        shadowOffset = 3.dp,
                         contentPadding = PaddingValues(horizontal = 26.dp, vertical = 11.dp),
                         modifier = Modifier
                             .wrapContentWidth()
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 50.dp)
                             .testTag("browser_lock_password_submit")
                     ) {
                         Text(
                             text = "Unlock with Password",
+                            fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 13.5.sp
+                            fontSize = 14.sp
                         )
                     }
 
@@ -446,16 +469,18 @@ fun BiometricUnlockView(
                 // Compact, curved pill Biometric / Device Credential Unlock Button
                 val biometricModifier = Modifier
                     .wrapContentWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = 50.dp)
                     .testTag("browser_lock_biometric_button")
 
                 if (hasCustomPassword && onVerifyPassword != null) {
-                    OutlinedButton(
+                    ComicPressButton(
                         onClick = { launchSystemBiometricPrompt(isRecoveryMode = false) },
                         enabled = !isPromptActive,
-                        shape = CircleShape,
-                        border = BorderStroke(1.dp, EmeraldMesh.copy(alpha = 0.7f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = EmeraldMesh),
+                        containerColor = SurfaceCard,
+                        contentColor = EmeraldMesh,
+                        borderColor = EmeraldMesh,
+                        cornerRadius = 16.dp,
+                        shadowOffset = 3.dp,
                         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
                         modifier = biometricModifier
                     ) {
@@ -467,19 +492,19 @@ fun BiometricUnlockView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (isPromptActive) "Waiting for Biometrics…" else "Use Biometrics or PIN",
-                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = SpaceGroteskFamily,
+                            fontWeight = FontWeight.Bold,
                             fontSize = 13.5.sp
                         )
                     }
                 } else {
-                    Button(
+                    ComicPressButton(
                         onClick = { launchSystemBiometricPrompt(isRecoveryMode = false) },
                         enabled = !isPromptActive,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ElectricCyan,
-                            contentColor = ObsidianBg
-                        ),
+                        containerColor = ElectricCyan,
+                        contentColor = ComicInkOutline,
+                        cornerRadius = 16.dp,
+                        shadowOffset = 3.dp,
                         contentPadding = PaddingValues(horizontal = 26.dp, vertical = 11.dp),
                         modifier = biometricModifier
                     ) {
@@ -491,6 +516,7 @@ fun BiometricUnlockView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (isPromptActive) "Authenticating…" else "Tap to Unlock",
+                            fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp
                         )

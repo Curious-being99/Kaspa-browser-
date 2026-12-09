@@ -32,6 +32,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.ComicStickerBadge
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.*
 import com.example.viewmodel.DecentralViewModel
 import kotlinx.coroutines.delay
@@ -65,9 +68,9 @@ fun DappPromptBottomSheet(
             Box(
                 modifier = Modifier
                     .padding(top = 12.dp, bottom = 8.dp)
-                    .size(width = 40.dp, height = 4.dp)
+                    .size(width = 44.dp, height = 5.dp)
                     .clip(CircleShape)
-                    .background(SurfaceCardBorder)
+                    .background(ComicInkRim)
             )
         },
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
@@ -101,7 +104,8 @@ fun DappPromptBottomSheet(
 
                         Text(
                             text = "Connect Wallet",
-                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             textAlign = TextAlign.Center
@@ -118,10 +122,13 @@ fun DappPromptBottomSheet(
 
                         // Account Info Card
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 3.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp),
                             shape = RoundedCornerShape(16.dp),
                             color = SurfaceCard,
-                            border = BorderStroke(1.dp, SurfaceCardBorder)
+                            border = BorderStroke(1.75.dp, ComicInkRim)
                         ) {
                             Column(modifier = Modifier.padding(16.dp)) {
                                 Row(
@@ -264,10 +271,13 @@ fun DappPromptBottomSheet(
 
                         // Permissions Details
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 3.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp),
                             shape = RoundedCornerShape(16.dp),
-                            color = SurfaceCard.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, SurfaceCardBorder)
+                            color = SurfaceCard,
+                            border = BorderStroke(1.75.dp, ComicInkRim)
                         ) {
                             Column(
                                 modifier = Modifier.padding(14.dp),
@@ -331,7 +341,8 @@ fun DappPromptBottomSheet(
 
                         Text(
                             text = prompt.title.ifBlank { "Confirm Transaction" },
-                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
                             textAlign = TextAlign.Center
@@ -341,9 +352,10 @@ fun DappPromptBottomSheet(
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = prompt.action,
-                                style = MaterialTheme.typography.bodyMedium,
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 14.sp,
                                 color = KaspaTea,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -360,10 +372,13 @@ fun DappPromptBottomSheet(
 
                         // Summary Key-Value Card (guaranteed single-line right values; left labels wrap cleanly)
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 3.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp),
                             shape = RoundedCornerShape(16.dp),
                             color = SurfaceCard,
-                            border = BorderStroke(1.dp, SurfaceCardBorder)
+                            border = BorderStroke(1.75.dp, ComicInkRim)
                         ) {
                             Column(
                                 modifier = Modifier.padding(16.dp),
@@ -471,10 +486,13 @@ fun DappPromptBottomSheet(
                                 )
                             } else {
                                 Surface(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(end = 3.dp, bottom = 3.dp)
+                                        .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp),
                                     shape = RoundedCornerShape(14.dp),
                                     color = SurfaceCard,
-                                    border = BorderStroke(1.dp, SurfaceCardBorder)
+                                    border = BorderStroke(1.75.dp, ComicInkRim)
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(14.dp),
@@ -565,7 +583,8 @@ fun DappPromptBottomSheet(
 
                         Text(
                             text = "Sign Message",
-                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 23.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
                         )
@@ -580,10 +599,13 @@ fun DappPromptBottomSheet(
                         Spacer(modifier = Modifier.height(16.dp))
 
                         Surface(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(end = 3.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp),
                             shape = RoundedCornerShape(14.dp),
                             color = SurfaceCard,
-                            border = BorderStroke(1.dp, SurfaceCardBorder)
+                            border = BorderStroke(1.75.dp, ComicInkRim)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Text(
@@ -866,14 +888,12 @@ private fun PromptHeaderBadge(
 ) {
     Box(
         modifier = Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(accent.copy(alpha = 0.24f), accent.copy(alpha = 0.08f))
-                )
-            )
-            .border(1.5.dp, accent.copy(alpha = 0.55f), CircleShape),
+            .padding(end = 3.dp, bottom = 3.dp)
+            .size(54.dp)
+            .comicPanelShadow(cornerRadius = 18.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(SurfaceCard)
+            .border(2.dp, accent, RoundedCornerShape(18.dp)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -892,10 +912,13 @@ private fun OriginAndNetworkPill(
 ) {
     val cleanOrigin = origin.removePrefix("https://").removePrefix("http://").trimEnd('/')
     Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 2.dp, bottom = 2.dp)
+            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 2.dp, offsetY = 2.dp),
+        shape = RoundedCornerShape(16.dp),
         color = SurfaceCard,
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.6.dp, ComicInkRim)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1043,10 +1066,13 @@ private fun PsktOutputsCard(
     val scope = rememberCoroutineScope()
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp),
         shape = RoundedCornerShape(16.dp),
         color = SurfaceCard,
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.75.dp, ComicInkRim)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1305,20 +1331,23 @@ private fun PromptActionRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        OutlinedButton(
+        ComicPressButton(
             onClick = onReject,
+            containerColor = SurfaceCard,
+            contentColor = TextPrimary,
+            borderColor = ComicInkRim,
+            cornerRadius = 14.dp,
+            shadowOffset = 3.dp,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
-                .testTag(rejectTestTag),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, SurfaceCardBorder),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary)
+                .height(50.dp)
+                .testTag(rejectTestTag)
         ) {
             Text(
                 text = rejectLabel,
-                fontWeight = FontWeight.SemiBold,
+                fontFamily = SpaceGroteskFamily,
+                fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 maxLines = 1,
                 softWrap = false,
@@ -1326,19 +1355,23 @@ private fun PromptActionRow(
             )
         }
 
-        Button(
+        ComicPressButton(
             onClick = onApprove,
+            containerColor = KaspaTea,
+            contentColor = ComicInkOutline,
+            borderColor = ComicInkOutline,
+            cornerRadius = 14.dp,
+            shadowOffset = 3.dp,
+            contentPadding = PaddingValues(horizontal = 8.dp),
             modifier = Modifier
                 .weight(1f)
-                .height(48.dp)
-                .testTag(approveTestTag),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = KaspaTea)
+                .height(50.dp)
+                .testTag(approveTestTag)
         ) {
             Text(
                 text = approveLabel,
-                color = SurfaceDark,
+                fontFamily = SpaceGroteskFamily,
+                color = ComicInkOutline,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
                 maxLines = 1,

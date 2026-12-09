@@ -1,0 +1,996 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, Mac};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jboolean, jbyteArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::JNIEnv;
+use k256::elliptic_curve::ops::Reduce;
+use k256::elliptic_curve::point::AffineCoordinates;
+use k256::elliptic_curve::sec1::ToEncodedPoint;
+use k256::{FieldBytes, ProjectivePoint, Scalar};
+use sha2::Sha512;
+use sha3::{Digest, Keccak256};
+use unicode_normalization::UnicodeNormalization;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+type HmacSha512 = Hmac<Sha512>;
+
+const KASPA_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+const SESSION_TTL: Duration = Duration::from_secs(300);
+const MAX_ACTIVE_SESSIONS: usize = 64;
+
+#[derive(Zeroize, ZeroizeOnDrop)]
+struct SecretScalar32([u8; 32]);
+
+enum SessionKind {
+    Kaspa {
+        scalar: SecretScalar32,
+        pub_key: [u8; 32],
+        #[allow(dead_code)]
+        pub_key_hex: String,
+        #[allow(dead_code)]
+        address: String,
+    },
+    Evm {
+        scalar: SecretScalar32,
+        #[allow(dead_code)]
+        address: String,
+    },
+}
+
+struct EphemeralSession {
+    created_at: Instant,
+    kind: SessionKind,
+}
+
+static SESSIONS: OnceLock<Mutex<HashMap<i64, EphemeralSession>>> = OnceLock::new();
+
+fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_session_handle() -> Result<i64, &'static str> {
+    let mut bytes = [0u8; 8];
+    getrandom::getrandom(&mut bytes).map_err(|_| "OS CSPRNG unavailable for session handle")?;
+    let val = (i64::from_le_bytes(bytes) & i64::MAX).max(1);
+    Ok(val)
+}
+
+fn prune_expired_sessions(map: &mut HashMap<i64, EphemeralSession>) {
+    let now = Instant::now();
+    map.retain(|_, session| now.duration_since(session.created_at) <= SESSION_TTL);
+}
+
+pub fn bytes_to_hex_lower(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut out, "{:02x}", b);
+    }
+    out
+}
+
+fn hmac_sha512(key: &[u8], data: &[u8]) -> Result<Zeroizing<[u8; 64]>, &'static str> {
+    let mut mac = HmacSha512::new_from_slice(key).map_err(|_| "HMAC-SHA512 key error")?;
+    mac.update(data);
+    let result = mac.finalize().into_bytes();
+    let mut out = Zeroizing::new([0u8; 64]);
+    out.copy_from_slice(&result);
+    Ok(out)
+}
+
+fn mnemonic_to_seed(mnemonic: &str, passphrase: &str) -> Result<Zeroizing<[u8; 64]>, &'static str> {
+    let collapsed = Zeroizing::new(
+        mnemonic
+            .trim()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    if collapsed.is_empty() {
+        return Err("Wallet recovery phrase is unavailable");
+    }
+    let norm_mnemonic = Zeroizing::new(collapsed.nfkd().collect::<String>());
+    let norm_passphrase = Zeroizing::new(passphrase.nfkd().collect::<String>());
+
+    let mut salt = Zeroizing::new(Vec::with_capacity(8 + norm_passphrase.len()));
+    salt.extend_from_slice(b"mnemonic");
+    salt.extend_from_slice(norm_passphrase.as_bytes());
+
+    let mut seed = Zeroizing::new([0u8; 64]);
+    pbkdf2::pbkdf2_hmac::<Sha512>(norm_mnemonic.as_bytes(), &salt, 2048, seed.as_mut());
+    Ok(seed)
+}
+
+fn derive_secp256k1_bip32_scalar(
+    seed: &[u8; 64],
+    path: &[u32],
+) -> Result<Zeroizing<[u8; 32]>, &'static str> {
+    let master = hmac_sha512(b"Bitcoin seed", seed)?;
+    let mut k = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce_bytes(
+        FieldBytes::from_slice(&master[..32]),
+    ));
+    let mut chain_code = Zeroizing::new([0u8; 32]);
+    chain_code.copy_from_slice(&master[32..64]);
+
+    let mut data = Zeroizing::new([0u8; 37]);
+    for &idx in path {
+        data.fill(0);
+        if (idx & 0x8000_0000) != 0 {
+            let k_bytes = Zeroizing::new(k.to_bytes());
+            data[0] = 0x00;
+            data[1..33].copy_from_slice(k_bytes.as_slice());
+        } else {
+            let pub_point = (ProjectivePoint::GENERATOR * *k).to_affine();
+            let encoded = pub_point.to_encoded_point(true);
+            let encoded_bytes = encoded.as_bytes();
+            if encoded_bytes.len() != 33 {
+                return Err("Invalid compressed public key length during BIP-32 derivation");
+            }
+            data[..33].copy_from_slice(encoded_bytes);
+        }
+        data[33..37].copy_from_slice(&idx.to_be_bytes());
+
+        let i = hmac_sha512(chain_code.as_ref(), data.as_ref())?;
+        let il = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce_bytes(
+            FieldBytes::from_slice(&i[..32]),
+        ));
+        *k += *il;
+        chain_code.copy_from_slice(&i[32..64]);
+    }
+
+    if bool::from(k.is_zero()) {
+        return Err("Derived secp256k1 private scalar is zero");
+    }
+
+    let mut scalar_bytes = Zeroizing::new([0u8; 32]);
+    scalar_bytes.copy_from_slice(k.to_bytes().as_slice());
+    Ok(scalar_bytes)
+}
+
+fn kaspa_polymod(prefix: &str, payload: &[u8]) -> u64 {
+    let mut c: u64 = 1;
+    for &ch in prefix.as_bytes() {
+        let d = (ch & 0x1f) as u64;
+        let c0 = (c >> 35) as u8;
+        c = ((c & 0x07_ffff_ffff) << 5) ^ d;
+        if (c0 & 0x01) != 0 { c ^= 0x98_f2bc_8e61; }
+        if (c0 & 0x02) != 0 { c ^= 0x79_b76d_99e2; }
+        if (c0 & 0x04) != 0 { c ^= 0xf3_3e5f_b3c4; }
+        if (c0 & 0x08) != 0 { c ^= 0xae_2eab_e2a8; }
+        if (c0 & 0x10) != 0 { c ^= 0x1e_4f43_e470; }
+    }
+    let c0 = (c >> 35) as u8;
+    c = (c & 0x07_ffff_ffff) << 5;
+    if (c0 & 0x01) != 0 { c ^= 0x98_f2bc_8e61; }
+    if (c0 & 0x02) != 0 { c ^= 0x79_b76d_99e2; }
+    if (c0 & 0x04) != 0 { c ^= 0xf3_3e5f_b3c4; }
+    if (c0 & 0x08) != 0 { c ^= 0xae_2eab_e2a8; }
+    if (c0 & 0x10) != 0 { c ^= 0x1e_4f43_e470; }
+
+    for &b in payload {
+        let d = (b & 0x1f) as u64;
+        let c0 = (c >> 35) as u8;
+        c = ((c & 0x07_ffff_ffff) << 5) ^ d;
+        if (c0 & 0x01) != 0 { c ^= 0x98_f2bc_8e61; }
+        if (c0 & 0x02) != 0 { c ^= 0x79_b76d_99e2; }
+        if (c0 & 0x04) != 0 { c ^= 0xf3_3e5f_b3c4; }
+        if (c0 & 0x08) != 0 { c ^= 0xae_2eab_e2a8; }
+        if (c0 & 0x10) != 0 { c ^= 0x1e_4f43_e470; }
+    }
+    c ^ 1
+}
+
+fn convert_bits_8_to_5(data: &[u8]) -> Vec<u8> {
+    let mut acc: u32 = 0;
+    let mut bits: u32 = 0;
+    let mut out = Vec::with_capacity((data.len() * 8 + 4) / 5);
+    for &value in data {
+        acc = (acc << 8) | (value as u32);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            out.push(((acc >> bits) & 0x1f) as u8);
+        }
+    }
+    if bits > 0 {
+        out.push(((acc << (5 - bits)) & 0x1f) as u8);
+    }
+    out
+}
+
+pub fn encode_kaspa_pubkey_address(pub_key32: &[u8; 32], prefix: &str) -> String {
+    let mut version_and_payload = [0u8; 33];
+    version_and_payload[0] = 0x00;
+    version_and_payload[1..33].copy_from_slice(pub_key32);
+
+    let payload_5 = convert_bits_8_to_5(&version_and_payload);
+    let mut with_zero_checksum = vec![0u8; payload_5.len() + 8];
+    with_zero_checksum[..payload_5.len()].copy_from_slice(&payload_5);
+    let checksum = kaspa_polymod(prefix, &with_zero_checksum);
+
+    let mut encoded = String::with_capacity(prefix.len() + 1 + payload_5.len() + 8);
+    encoded.push_str(prefix);
+    encoded.push(':');
+    for b in payload_5 {
+        encoded.push(KASPA_CHARSET[(b & 0x1f) as usize] as char);
+    }
+    for i in 0..8 {
+        let idx = ((checksum >> (5 * (7 - i))) & 0x1f) as usize;
+        encoded.push(KASPA_CHARSET[idx] as char);
+    }
+    encoded
+}
+
+/// Keyed RFC 7693 Blake2b-256 implementation for Kaspa PersonalMessageSigningHash.
+pub fn blake2b_256(data: &[u8], key: &[u8]) -> Result<[u8; 32], &'static str> {
+    const IV: [u64; 8] = [
+        0x6a09_e667_f3bc_c908,
+        0xbb67_ae85_84ca_a73b,
+        0x3c6e_f372_fe94_f82b,
+        0xa54f_f53a_5f1d_36f1,
+        0x510e_527f_ade6_82d1,
+        0x9b05_688c_2b3e_6c1f,
+        0x1f83_d9ab_fb41_bd6b,
+        0x5be0_cd19_137e_2179,
+    ];
+    const SIGMA: [[usize; 16]; 12] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+        [11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4],
+        [7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8],
+        [9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13],
+        [2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9],
+        [12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11],
+        [13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10],
+        [6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5],
+        [10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0],
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        [14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3],
+    ];
+
+    if key.len() > 64 {
+        return Err("Blake2b key exceeds 64 bytes");
+    }
+
+    let mut h = IV;
+    h[0] ^= 0x0101_0000 ^ ((key.len() as u64) << 8) ^ 32;
+    let mut buf = [0u8; 128];
+    let mut buf_len = 0usize;
+    let mut t0 = 0u64;
+    let mut t1 = 0u64;
+
+    let compress = |h: &mut [u64; 8], block: &[u8; 128], t0: u64, t1: u64, is_last: bool| {
+        let mut m = [0u64; 16];
+        for i in 0..16 {
+            let chunk: [u8; 8] = block[i * 8..(i + 1) * 8].try_into().unwrap();
+            m[i] = u64::from_le_bytes(chunk);
+        }
+        let mut v = [0u64; 16];
+        v[..8].copy_from_slice(h);
+        v[8..].copy_from_slice(&IV);
+        v[12] ^= t0;
+        v[13] ^= t1;
+        if is_last {
+            v[14] ^= u64::MAX;
+        }
+        #[inline(always)]
+        fn g(v: &mut [u64; 16], a: usize, b: usize, c: usize, d: usize, x: u64, y: u64) {
+            v[a] = v[a].wrapping_add(v[b]).wrapping_add(x);
+            v[d] = (v[d] ^ v[a]).rotate_right(32);
+            v[c] = v[c].wrapping_add(v[d]);
+            v[b] = (v[b] ^ v[c]).rotate_right(24);
+            v[a] = v[a].wrapping_add(v[b]).wrapping_add(y);
+            v[d] = (v[d] ^ v[a]).rotate_right(16);
+            v[c] = v[c].wrapping_add(v[d]);
+            v[b] = (v[b] ^ v[c]).rotate_right(63);
+        }
+        for s in SIGMA {
+            g(&mut v, 0, 4, 8, 12, m[s[0]], m[s[1]]);
+            g(&mut v, 1, 5, 9, 13, m[s[2]], m[s[3]]);
+            g(&mut v, 2, 6, 10, 14, m[s[4]], m[s[5]]);
+            g(&mut v, 3, 7, 11, 15, m[s[6]], m[s[7]]);
+            g(&mut v, 0, 5, 10, 15, m[s[8]], m[s[9]]);
+            g(&mut v, 1, 6, 11, 12, m[s[10]], m[s[11]]);
+            g(&mut v, 2, 7, 8, 13, m[s[12]], m[s[13]]);
+            g(&mut v, 3, 4, 9, 14, m[s[14]], m[s[15]]);
+        }
+        for i in 0..8 {
+            h[i] ^= v[i] ^ v[i + 8];
+        }
+    };
+
+    let mut feed = |chunk: &[u8]| {
+        let mut off = 0usize;
+        while off < chunk.len() {
+            let space = 128 - buf_len;
+            if chunk.len() - off > space {
+                buf[buf_len..128].copy_from_slice(&chunk[off..off + space]);
+                let (new_t0, ov) = t0.overflowing_add(128);
+                t0 = new_t0;
+                if ov {
+                    t1 = t1.wrapping_add(1);
+                }
+                compress(&mut h, &buf, t0, t1, false);
+                buf_len = 0;
+                off += space;
+            } else {
+                let take = chunk.len() - off;
+                buf[buf_len..buf_len + take].copy_from_slice(&chunk[off..chunk.len()]);
+                buf_len += take;
+                off += take;
+            }
+        }
+    };
+
+    if !key.is_empty() {
+        let mut key_block = [0u8; 128];
+        key_block[..key.len()].copy_from_slice(key);
+        feed(&key_block);
+    }
+    feed(data);
+
+    let (new_t0, ov) = t0.overflowing_add(buf_len as u64);
+    t0 = new_t0;
+    if ov {
+        t1 = t1.wrapping_add(1);
+    }
+    buf[buf_len..128].fill(0);
+    compress(&mut h, &buf, t0, t1, true);
+
+    let mut out = [0u8; 32];
+    for i in 0..4 {
+        out[i * 8..(i + 1) * 8].copy_from_slice(&h[i].to_le_bytes());
+    }
+    Ok(out)
+}
+
+fn derive_kaspa_materials(
+    mnemonic: &str,
+    passphrase: &str,
+    prefix: &str,
+) -> Result<(SecretScalar32, [u8; 32], String, String), &'static str> {
+    if prefix.is_empty() || prefix.len() > 16 || !prefix.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err("Invalid Kaspa CashAddr prefix");
+    }
+    let seed = mnemonic_to_seed(mnemonic, passphrase)?;
+    let path = [
+        0x8000_002c,
+        0x8000_0000 | 111_111,
+        0x8000_0000,
+        0,
+        0,
+    ];
+    let scalar_bytes = derive_secp256k1_bip32_scalar(&seed, &path)?;
+    let mut scalar = Zeroizing::new(
+        <Scalar as Reduce<k256::U256>>::reduce_bytes(FieldBytes::from_slice(
+            scalar_bytes.as_slice(),
+        )),
+    );
+
+    let affine = (ProjectivePoint::GENERATOR * *scalar).to_affine();
+    if bool::from(affine.y_is_odd()) {
+        *scalar = -*scalar;
+    }
+
+    let even_bytes = Zeroizing::new(scalar.to_bytes());
+    let even_arr: [u8; 32] = even_bytes
+        .as_slice()
+        .try_into()
+        .map_err(|_| "Unexpected scalar length")?;
+    let mut even_zeroizing = Zeroizing::new(even_arr);
+
+    let signing_key = k256::schnorr::SigningKey::from_bytes(even_zeroizing.as_slice())
+        .map_err(|_| "Failed to initialize BIP-340 Schnorr signing key")?;
+    let pub_key: [u8; 32] = signing_key
+        .verifying_key()
+        .to_bytes()
+        .as_slice()
+        .try_into()
+        .map_err(|_| "Unexpected Schnorr verifying key size")?;
+
+    let pub_key_hex = bytes_to_hex_lower(&pub_key);
+    let address = encode_kaspa_pubkey_address(&pub_key, prefix);
+    let secret = SecretScalar32(*even_zeroizing);
+    even_zeroizing.zeroize();
+    Ok((secret, pub_key, pub_key_hex, address))
+}
+
+fn derive_evm_materials(
+    mnemonic: &str,
+    passphrase: &str,
+) -> Result<(SecretScalar32, String), &'static str> {
+    let seed = mnemonic_to_seed(mnemonic, passphrase)?;
+    let path = [
+        0x8000_002c,
+        0x8000_003c,
+        0x8000_0000,
+        0,
+        0,
+    ];
+    let scalar_bytes = derive_secp256k1_bip32_scalar(&seed, &path)?;
+    let signing_key = k256::ecdsa::SigningKey::from_slice(scalar_bytes.as_slice())
+        .map_err(|_| "Failed to initialize EVM secp256k1 signing key")?;
+    let verifying_key = signing_key.verifying_key();
+    let uncompressed = verifying_key.to_encoded_point(false);
+    let uncompressed_bytes = uncompressed.as_bytes();
+    if uncompressed_bytes.len() != 65 {
+        return Err("Unexpected EVM uncompressed public key length");
+    }
+    let mut hasher = Keccak256::new();
+    hasher.update(&uncompressed_bytes[1..65]);
+    let digest = hasher.finalize();
+    let address = format!("0x{}", bytes_to_hex_lower(&digest[12..32]));
+    Ok((SecretScalar32(*scalar_bytes), address))
+}
+
+pub fn derive_kaspa_public_identity(
+    mnemonic: &str,
+    passphrase: &str,
+    prefix: &str,
+) -> Result<(String, String), &'static str> {
+    let (secret, _pub_key, pub_key_hex, address) =
+        derive_kaspa_materials(mnemonic, passphrase, prefix)?;
+    drop(secret);
+    Ok((pub_key_hex, address))
+}
+
+pub fn derive_evm_address(mnemonic: &str, passphrase: &str) -> Result<String, &'static str> {
+    let (secret, address) = derive_evm_materials(mnemonic, passphrase)?;
+    drop(secret);
+    Ok(address)
+}
+
+pub fn open_kaspa_session(
+    mnemonic: &str,
+    passphrase: &str,
+    prefix: &str,
+    expected_pubkey_hex: Option<&str>,
+) -> Result<(i64, String, String), &'static str> {
+    let (secret, pub_key, pub_key_hex, address) =
+        derive_kaspa_materials(mnemonic, passphrase, prefix)?;
+    if let Some(expected) = expected_pubkey_hex {
+        let norm_expected = expected
+            .trim()
+            .trim_start_matches("0x")
+            .trim_start_matches("0X")
+            .to_ascii_lowercase();
+        if !norm_expected.is_empty() && norm_expected != pub_key_hex {
+            drop(secret);
+            return Err("Derived signing key does not match the active wallet identity");
+        }
+    }
+
+    let handle = next_session_handle()?;
+    let mut store = session_store()
+        .lock()
+        .map_err(|_| "Native signing store lock poisoned")?;
+    prune_expired_sessions(&mut store);
+    if store.len() >= MAX_ACTIVE_SESSIONS {
+        drop(secret);
+        return Err("Too many concurrent native signing sessions");
+    }
+    store.insert(
+        handle,
+        EphemeralSession {
+            created_at: Instant::now(),
+            kind: SessionKind::Kaspa {
+                scalar: secret,
+                pub_key,
+                pub_key_hex: pub_key_hex.clone(),
+                address: address.clone(),
+            },
+        },
+    );
+    Ok((handle, pub_key_hex, address))
+}
+
+pub fn open_evm_session(
+    mnemonic: &str,
+    passphrase: &str,
+    expected_address: Option<&str>,
+) -> Result<(i64, String), &'static str> {
+    let (secret, address) = derive_evm_materials(mnemonic, passphrase)?;
+    if let Some(expected) = expected_address {
+        let trimmed = expected.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&address) {
+            drop(secret);
+            return Err("Derived EVM signing address does not match the active wallet");
+        }
+    }
+
+    let handle = next_session_handle()?;
+    let mut store = session_store()
+        .lock()
+        .map_err(|_| "Native signing store lock poisoned")?;
+    prune_expired_sessions(&mut store);
+    if store.len() >= MAX_ACTIVE_SESSIONS {
+        drop(secret);
+        return Err("Too many concurrent native signing sessions");
+    }
+    store.insert(
+        handle,
+        EphemeralSession {
+            created_at: Instant::now(),
+            kind: SessionKind::Evm {
+                scalar: secret,
+                address: address.clone(),
+            },
+        },
+    );
+    Ok((handle, address))
+}
+
+pub fn kaspa_sign_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'static str> {
+    if sighash32.len() != 32 {
+        return Err("Schnorr sighash must be exactly 32 bytes");
+    }
+    let store = session_store()
+        .lock()
+        .map_err(|_| "Native signing store lock poisoned")?;
+    let session = store
+        .get(&handle)
+        .ok_or("Ephemeral signing session has already been closed and scrubbed")?;
+    if Instant::now().duration_since(session.created_at) > SESSION_TTL {
+        return Err("Ephemeral signing session has expired");
+    }
+    let (scalar, pub_key) = match &session.kind {
+        SessionKind::Kaspa { scalar, pub_key, .. } => (&scalar.0, pub_key),
+        SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
+    };
+
+    let signing_key = k256::schnorr::SigningKey::from_bytes(scalar)
+        .map_err(|_| "Failed to reconstruct BIP-340 signing key")?;
+    let mut aux_rand = Zeroizing::new([0u8; 32]);
+    getrandom::getrandom(aux_rand.as_mut()).map_err(|_| "OS CSPRNG unavailable for BIP-340 nonce")?;
+    let signature = signing_key
+        .sign_raw(sighash32, &*aux_rand)
+        .map_err(|_| "BIP-340 Schnorr signing failed")?;
+    signing_key
+        .verifying_key()
+        .verify_raw(sighash32, &signature)
+        .map_err(|_| "Local BIP-340 Schnorr self-verification failed")?;
+
+    let sig_bytes = signature.to_bytes();
+    if signing_key.verifying_key().to_bytes().as_slice() != pub_key {
+        return Err("Schnorr verifying key invariant mismatch");
+    }
+    Ok(bytes_to_hex_lower(&sig_bytes))
+}
+
+pub fn kaspa_sign_personal_message(handle: i64, message: &[u8]) -> Result<String, &'static str> {
+    if message.len() > 1_048_576 {
+        return Err("Personal message exceeds maximum length");
+    }
+    let hash = Zeroizing::new(blake2b_256(message, b"PersonalMessageSigningHash")?);
+    kaspa_sign_sighash(handle, hash.as_ref())
+}
+
+pub fn evm_sign_raw_hash(handle: i64, hash32: &[u8]) -> Result<[u8; 65], &'static str> {
+    if hash32.len() != 32 {
+        return Err("EVM prehash must be exactly 32 bytes");
+    }
+    let store = session_store()
+        .lock()
+        .map_err(|_| "Native signing store lock poisoned")?;
+    let session = store
+        .get(&handle)
+        .ok_or("Ephemeral EVM signing session has already been closed")?;
+    if Instant::now().duration_since(session.created_at) > SESSION_TTL {
+        return Err("Ephemeral EVM signing session has expired");
+    }
+    let scalar = match &session.kind {
+        SessionKind::Evm { scalar, .. } => &scalar.0,
+        SessionKind::Kaspa { .. } => return Err("Handle does not refer to an EVM signing session"),
+    };
+
+    let signing_key = k256::ecdsa::SigningKey::from_slice(scalar)
+        .map_err(|_| "Failed to reconstruct EVM signing key")?;
+    let (signature, rec_id): (k256::ecdsa::Signature, k256::ecdsa::RecoveryId) = signing_key
+        .sign_prehash_recoverable(hash32)
+        .map_err(|_| "EVM secp256k1 signing failed")?;
+
+    let mut out = [0u8; 65];
+    let sig_bytes = signature.to_bytes();
+    out[..64].copy_from_slice(sig_bytes.as_slice());
+    out[64] = 27u8.saturating_add(rec_id.to_byte());
+    Ok(out)
+}
+
+pub fn evm_sign_prefixed_message(handle: i64, message: &[u8]) -> Result<[u8; 65], &'static str> {
+    if message.len() > 1_048_576 {
+        return Err("Prefixed message exceeds maximum length");
+    }
+    let mut hasher = Keccak256::new();
+    let header = format!("\x19Ethereum Signed Message:\n{}", message.len());
+    hasher.update(header.as_bytes());
+    hasher.update(message);
+    let mut digest = Zeroizing::new([0u8; 32]);
+    digest.copy_from_slice(&hasher.finalize());
+    evm_sign_raw_hash(handle, digest.as_ref())
+}
+
+pub fn close_session(handle: i64) -> bool {
+    if let Ok(mut store) = session_store().lock() {
+        prune_expired_sessions(&mut store);
+        store.remove(&handle).is_some()
+    } else {
+        false
+    }
+}
+
+// ============================================================================
+// JNI Exports (CryptoUtils & EvmWalletEngine)
+// ============================================================================
+
+    fn read_zeroizing_utf8_bytes(env: &JNIEnv, input: &JByteArray) -> Result<Zeroizing<String>, &'static str> {
+        if input.is_null() {
+            return Err("Sensitive JNI byte array argument was null");
+        }
+        let mut raw = Zeroizing::new(
+            env.convert_byte_array(input)
+                .map_err(|_| "Failed to read sensitive UTF-8 byte buffer from JNI")?,
+        );
+        let owned = String::from_utf8(std::mem::take(&mut *raw))
+            .map_err(|_| "Invalid UTF-8 encoding in sensitive byte buffer")?;
+        Ok(Zeroizing::new(owned))
+    }
+
+    fn jni_result_string(env: &mut JNIEnv, res: Result<String, &str>) -> jstring {
+        let text = match res {
+            Ok(payload) => format!("OK:{}", payload),
+            Err(msg) => format!("ERR:{}", msg),
+        };
+        env.new_string(text)
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut())
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDeriveKaspaPublicIdentity(
+        mut env: JNIEnv,
+        _class: JClass,
+        mnemonic_bytes: JByteArray,
+        passphrase_bytes: JByteArray,
+        prefix: JString,
+    ) -> jstring {
+        let mnemonic = match read_zeroizing_utf8_bytes(&env, &mnemonic_bytes) {
+            Ok(m) => m,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let passphrase = match read_zeroizing_utf8_bytes(&env, &passphrase_bytes) {
+            Ok(p) => p,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let prefix_str: String = if prefix.is_null() {
+            "kaspa".to_string()
+        } else {
+            env.get_string(&prefix)
+                .map(|s| s.into())
+                .unwrap_or_else(|_| "kaspa".to_string())
+        };
+
+        let res = derive_kaspa_public_identity(&mnemonic, &passphrase, &prefix_str)
+            .map(|(pub_hex, addr)| format!("{}|{}", pub_hex, addr));
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeOpenKaspaSigningSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        mnemonic_bytes: JByteArray,
+        passphrase_bytes: JByteArray,
+        prefix: JString,
+        expected_pubkey_hex: JString,
+    ) -> jstring {
+        let mnemonic = match read_zeroizing_utf8_bytes(&env, &mnemonic_bytes) {
+            Ok(m) => m,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let passphrase = match read_zeroizing_utf8_bytes(&env, &passphrase_bytes) {
+            Ok(p) => p,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let prefix_str: String = if prefix.is_null() {
+            "kaspa".to_string()
+        } else {
+            env.get_string(&prefix)
+                .map(|s| s.into())
+                .unwrap_or_else(|_| "kaspa".to_string())
+        };
+        let expected_opt: Option<String> = if expected_pubkey_hex.is_null() {
+            None
+        } else {
+            env.get_string(&expected_pubkey_hex).ok().map(|s| s.into())
+        };
+
+        let res = open_kaspa_session(&mnemonic, &passphrase, &prefix_str, expected_opt.as_deref())
+            .map(|(handle, pub_hex, addr)| format!("{}|{}|{}", handle, pub_hex, addr));
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignSighash(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        sighash32: JByteArray,
+    ) -> jstring {
+        if sighash32.is_null() {
+            return jni_result_string(&mut env, Err("Sighash byte array cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&sighash32) {
+            Ok(b) => b,
+            Err(_) => return jni_result_string(&mut env, Err("Failed to read sighash bytes")),
+        };
+        let res = kaspa_sign_sighash(handle as i64, &bytes);
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignPersonalMessage(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        message_bytes: JByteArray,
+    ) -> jstring {
+        if message_bytes.is_null() {
+            return jni_result_string(&mut env, Err("Message byte array cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&message_bytes) {
+            Ok(b) => b,
+            Err(_) => return jni_result_string(&mut env, Err("Failed to read message bytes")),
+        };
+        let res = kaspa_sign_personal_message(handle as i64, &bytes);
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jboolean {
+        if close_session(handle as i64) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeDeriveEvmAddress(
+        mut env: JNIEnv,
+        _class: JClass,
+        mnemonic_bytes: JByteArray,
+        passphrase_bytes: JByteArray,
+    ) -> jstring {
+        let mnemonic = match read_zeroizing_utf8_bytes(&env, &mnemonic_bytes) {
+            Ok(m) => m,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let passphrase = match read_zeroizing_utf8_bytes(&env, &passphrase_bytes) {
+            Ok(p) => p,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+
+        let res = derive_evm_address(&mnemonic, &passphrase);
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeOpenEvmSigningSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        mnemonic_bytes: JByteArray,
+        passphrase_bytes: JByteArray,
+        expected_address: JString,
+    ) -> jstring {
+        let mnemonic = match read_zeroizing_utf8_bytes(&env, &mnemonic_bytes) {
+            Ok(m) => m,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let passphrase = match read_zeroizing_utf8_bytes(&env, &passphrase_bytes) {
+            Ok(p) => p,
+            Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let expected_opt: Option<String> = if expected_address.is_null() {
+            None
+        } else {
+            env.get_string(&expected_address).ok().map(|s| s.into())
+        };
+
+        let res = open_evm_session(&mnemonic, &passphrase, expected_opt.as_deref())
+            .map(|(handle, addr)| format!("{}|{}", handle, addr));
+        jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignPrefixedMessage(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        message_bytes: JByteArray,
+    ) -> jbyteArray {
+        if message_bytes.is_null() {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", "Message byte array cannot be null");
+            return std::ptr::null_mut();
+        }
+        let bytes = match env.convert_byte_array(&message_bytes) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = env.throw_new("java/lang/IllegalArgumentException", "Failed to read message bytes");
+                return std::ptr::null_mut();
+            }
+        };
+        match evm_sign_prefixed_message(handle as i64, &bytes) {
+            Ok(sig) => env
+                .byte_array_from_slice(&sig)
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            Err(msg) => {
+                let _ = env.throw_new("java/lang/IllegalStateException", msg);
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignRawHash(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        hash32: JByteArray,
+    ) -> jbyteArray {
+        if hash32.is_null() {
+            let _ = env.throw_new("java/lang/IllegalArgumentException", "Hash byte array cannot be null");
+            return std::ptr::null_mut();
+        }
+        let bytes = match env.convert_byte_array(&hash32) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = env.throw_new("java/lang/IllegalArgumentException", "Failed to read hash bytes");
+                return std::ptr::null_mut();
+            }
+        };
+        match evm_sign_raw_hash(handle as i64, &bytes) {
+            Ok(sig) => env
+                .byte_array_from_slice(&sig)
+                .map(|a| a.into_raw())
+                .unwrap_or(std::ptr::null_mut()),
+            Err(msg) => {
+                let _ = env.throw_new("java/lang/IllegalStateException", msg);
+                std::ptr::null_mut()
+            }
+        }
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeCloseEvmSigningSession(
+        _env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jboolean {
+        if close_session(handle as i64) {
+            JNI_TRUE
+        } else {
+            JNI_FALSE
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use k256::schnorr::VerifyingKey;
+
+        const BIP39_TEST_MNEMONIC: &str =
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+        fn decode_hex_test(s: &str) -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        }
+
+        #[test]
+        fn test_blake2b_256_vectors_match_rfc7693() {
+            // Unkeyed BLAKE2b-256("abc") canonical RFC 7693 / reference vector
+            let digest_abc = blake2b_256(b"abc", b"").unwrap();
+            assert_eq!(
+                bytes_to_hex_lower(&digest_abc),
+                "bddd813c634239723171ef3fee98579b94964e3bb1cb3e427262c8c068d52319"
+            );
+
+            // Empty message with PersonalMessageSigningHash key still processes full key block cleanly
+            let empty_personal = blake2b_256(b"", b"PersonalMessageSigningHash").unwrap();
+            assert_ne!(empty_personal, [0u8; 32]);
+        }
+
+        #[test]
+        fn test_secret_scalar_zeroizes_on_drop() {
+            let mut secret = SecretScalar32([0x5a; 32]);
+            secret.zeroize();
+            assert_eq!(secret.0, [0u8; 32]);
+        }
+
+        #[test]
+        fn test_kaspa_native_session_signs_and_zeroizes_on_close() {
+            let (pub_hex, addr) = derive_kaspa_public_identity(BIP39_TEST_MNEMONIC, "", "kaspa").unwrap();
+            assert_eq!(pub_hex.len(), 64);
+            assert!(addr.starts_with("kaspa:q"));
+
+            assert!(derive_kaspa_public_identity(BIP39_TEST_MNEMONIC, "", "BAD!").is_err());
+
+            let (handle, session_pub_hex, session_addr) =
+                open_kaspa_session(BIP39_TEST_MNEMONIC, "", "kaspa", Some(&pub_hex)).unwrap();
+            assert_eq!(session_pub_hex, pub_hex);
+            assert_eq!(session_addr, addr);
+
+            let sighash = [0x42u8; 32];
+            let sig_hex = kaspa_sign_sighash(handle, &sighash).unwrap();
+            assert_eq!(sig_hex.len(), 128);
+
+            let sig_bytes = decode_hex_test(&sig_hex);
+            let pub_bytes = decode_hex_test(&pub_hex);
+            let vk = VerifyingKey::from_bytes(&pub_bytes).unwrap();
+            let sig = k256::schnorr::Signature::try_from(sig_bytes.as_slice()).unwrap();
+            vk.verify_raw(&sighash, &sig).unwrap();
+
+            let personal_sig =
+                kaspa_sign_personal_message(handle, b"Kaspa Browser Native Signer").unwrap();
+            let personal_hash =
+                blake2b_256(b"Kaspa Browser Native Signer", b"PersonalMessageSigningHash").unwrap();
+            let personal_sig_bytes = decode_hex_test(&personal_sig);
+            let p_sig = k256::schnorr::Signature::try_from(personal_sig_bytes.as_slice()).unwrap();
+            vk.verify_raw(&personal_hash, &p_sig).unwrap();
+
+            assert!(close_session(handle));
+            assert!(!close_session(handle));
+            assert!(kaspa_sign_sighash(handle, &sighash).is_err());
+            assert!(kaspa_sign_personal_message(handle, b"retry").is_err());
+        }
+
+        #[test]
+        fn test_evm_native_session_signs_recovers_and_closes() {
+            let addr = derive_evm_address(BIP39_TEST_MNEMONIC, "").unwrap();
+            assert_eq!(addr, "0x9858effd232b4033e47d90003d41ec34ecaeda94");
+
+            assert!(open_evm_session(
+                BIP39_TEST_MNEMONIC,
+                "",
+                Some("0x1111111111111111111111111111111111111111")
+            )
+            .is_err());
+
+            let (handle, session_addr) =
+                open_evm_session(BIP39_TEST_MNEMONIC, "", Some(&addr)).unwrap();
+            assert_eq!(session_addr, addr);
+
+            let sig65 = evm_sign_prefixed_message(handle, b"EVM Native Vault").unwrap();
+            assert!(sig65[64] == 27 || sig65[64] == 28);
+
+            let mut hasher = Keccak256::new();
+            hasher.update(b"\x19Ethereum Signed Message:\n16EVM Native Vault");
+            let digest = hasher.finalize();
+
+            let rec_id = k256::ecdsa::RecoveryId::try_from(sig65[64] - 27).unwrap();
+            let sig = k256::ecdsa::Signature::from_slice(&sig65[..64]).unwrap();
+            let recovered_vk =
+                k256::ecdsa::VerifyingKey::recover_from_prehash(&digest, &sig, rec_id).unwrap();
+            let recovered_uncompressed = recovered_vk.to_encoded_point(false);
+            let mut addr_hasher = Keccak256::new();
+            addr_hasher.update(&recovered_uncompressed.as_bytes()[1..65]);
+            let addr_digest = addr_hasher.finalize();
+            assert_eq!(
+                format!("0x{}", bytes_to_hex_lower(&addr_digest[12..32])),
+                addr
+            );
+
+            assert!(close_session(handle));
+            assert!(evm_sign_prefixed_message(handle, b"after close").is_err());
+        }
+    }

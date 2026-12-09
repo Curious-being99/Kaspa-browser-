@@ -100,15 +100,22 @@ import androidx.compose.ui.unit.sp
 import com.example.data.TrafficAuditEntity
 import com.example.model.AppUpdateInfo
 import com.example.model.UpdateStatus
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.AmberCentral
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KaspaTea
 import com.example.ui.theme.ObsidianBg
 import com.example.R
 import androidx.compose.ui.res.painterResource
 import com.example.ui.theme.RedTamper
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
@@ -118,7 +125,6 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletBridge
 import com.example.viewmodel.DecentralViewModel
-import androidx.compose.material.icons.filled.Sensors
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -246,45 +252,57 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianBg.copy(alpha = 0.35f))
-            
+            .padding(horizontal = 12.dp)
     ) {
         item {
             Spacer(modifier = Modifier.height(12.dp))
 
             // Screen Header
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { viewModel.setTab(com.example.viewmodel.AppTab.BROWSER_GATEWAY) }) {
+                    ComicIconBadgeButton(
+                        onClick = { viewModel.setTab(com.example.viewmodel.AppTab.BROWSER_GATEWAY) },
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 40.dp,
+                        cornerRadius = 12.dp
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Browser",
-                            tint = TextPrimary
+                            tint = TextPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
                     Column {
                         Text(
                             text = "Settings & Privacy",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary
-                            )
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
                         )
                     }
                 }
 
-                IconButton(
+                ComicIconBadgeButton(
                     onClick = { viewModel.clearAuditLogs() },
+                    containerColor = SurfaceCard,
+                    borderColor = ComicInkRim,
+                    sizeDp = 40.dp,
+                    cornerRadius = 12.dp,
                     modifier = Modifier.testTag("clear_audits_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.DeleteSweep,
                         contentDescription = "Clear Logs",
-                        tint = TextSecondary
+                        tint = TextSecondary,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
@@ -295,16 +313,23 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             BrowserStorageDiagnosticsCard(context)
             Spacer(modifier = Modifier.height(14.dp))
 
-            // 0. KASPA PRIVACY RELAY (COMPACT & SLEEK NATIVE M3 CARD)
+            // 0. KASPA PRIVACY RELAY
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 16.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
                     .testTag("kaspa_privacy_relay_card"),
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(16.dp),
                 border = androidx.compose.foundation.BorderStroke(
-                    1.dp,
-                    if (isPrivacyRelayEnabled) ElectricCyan.copy(alpha = 0.5f) else SurfaceCardBorder
+                    1.8.dp,
+                    if (isPrivacyRelayEnabled) ElectricCyan.copy(alpha = 0.75f) else ComicInkRim
                 )
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -665,19 +690,25 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
                     .testTag("privacy_settings_card"),
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder)
-                )
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Kaspa Privacy Engine Settings",
+                        fontFamily = SpaceGroteskFamily,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        fontSize = 13.sp
+                        fontSize = 14.5.sp
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
@@ -1101,13 +1132,19 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
                     .testTag("settings_password_vault_card"),
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(
-                        if (breachedCredentials.isNotEmpty()) RedTamper.copy(alpha = 0.6f) else SurfaceCardBorder
-                    )
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(
+                    1.8.dp,
+                    if (breachedCredentials.isNotEmpty()) RedTamper.copy(alpha = 0.8f) else ComicInkRim
                 )
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -1121,9 +1158,10 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Passwords, Passkeys & Alerts",
+                                fontFamily = SpaceGroteskFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
-                                fontSize = 13.sp
+                                fontSize = 14.sp
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1262,12 +1300,17 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
                     .testTag("browser_engine_diagnostics_card"),
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder)
-                )
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -1280,9 +1323,10 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Kazview Diagnostics",
+                                fontFamily = SpaceGroteskFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
-                                fontSize = 13.sp
+                                fontSize = 14.sp
                             )
                         }
                         TextButton(onClick = { com.example.engine.BrowserEngineManager.refreshEngineStatus(context) }) {
@@ -1341,12 +1385,17 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .comicPanelShadow(
+                            cornerRadius = 18.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = ComicInkOutline
+                        )
                         .testTag("blocked_trackers_log_card"),
                     colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                    shape = RoundedCornerShape(16.dp),
-                    border = CardDefaults.outlinedCardBorder().copy(
-                        brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder)
-                    )
+                    shape = RoundedCornerShape(18.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Row(
@@ -1396,19 +1445,25 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
                     .testTag("audit_summary_card"),
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder)
-                )
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim)
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
                         text = "Gateway Resolution Stats",
+                        fontFamily = SpaceGroteskFamily,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary,
-                        fontSize = 13.sp
+                        fontSize = 14.sp
                     )
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1505,11 +1560,17 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             // REAL-TIME DOWNLOADS MONITOR CARD
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder)
-                ),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1517,7 +1578,8 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Downloads",
-                            fontSize = 14.sp,
+                            fontFamily = SpaceGroteskFamily,
+                            fontSize = 14.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary
                         )
@@ -1720,11 +1782,17 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
             // About Section
             Card(
                 colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-                shape = RoundedCornerShape(16.dp),
-                border = CardDefaults.outlinedCardBorder().copy(
-                    brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder.copy(alpha = 0.6f))
-                ),
-                modifier = Modifier.fillMaxWidth()
+                shape = RoundedCornerShape(18.dp),
+                border = androidx.compose.foundation.BorderStroke(1.8.dp, ComicInkRim),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(
+                        cornerRadius = 18.dp,
+                        offsetX = 3.dp,
+                        offsetY = 3.dp,
+                        shadowColor = ComicInkOutline
+                    )
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
@@ -1734,17 +1802,19 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
                     ) {
                         Text(
                             text = "About Kazium",
+                            fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
                             color = TextPrimary,
-                            fontSize = 14.sp
+                            fontSize = 14.5.sp
                         )
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = ElectricCyan.copy(alpha = 0.12f),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.3f))
+                            color = ElectricCyan.copy(alpha = 0.14f),
+                            border = androidx.compose.foundation.BorderStroke(1.2.dp, ElectricCyan.copy(alpha = 0.55f))
                         ) {
                             Text(
                                 text = "v${com.example.BuildConfig.VERSION_NAME}",
+                                fontFamily = JetBrainsMonoFamily,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = ElectricCyan,
@@ -1766,48 +1836,82 @@ fun TrafficAuditScreen(viewModel: DecentralViewModel, modifier: Modifier = Modif
 
             // Filter Bar
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Request Trail (${filteredAudits.size})",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = TextPrimary
-                    )
+                    fontFamily = SpaceGroteskFamily,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = TextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
+                ) {
                     FilterChip(
                         selected = filterMode == "ALL",
                         onClick = { filterMode = "ALL" },
-                        label = { Text("All", fontSize = 11.sp) },
+                        label = { Text("All", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = TextPrimary
                         ),
-                        modifier = Modifier.height(30.dp)
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filterMode == "ALL",
+                            borderColor = ComicInkRim,
+                            selectedBorderColor = ElectricCyan,
+                            borderWidth = 1.4.dp,
+                            selectedBorderWidth = 1.6.dp
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = 34.dp)
                     )
                     FilterChip(
                         selected = filterMode == "P2P",
                         onClick = { filterMode = "P2P" },
-                        label = { Text("P2P", fontSize = 11.sp) },
+                        label = { Text("P2P", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = ElectricCyan
                         ),
-                        modifier = Modifier.height(30.dp)
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filterMode == "P2P",
+                            borderColor = ComicInkRim,
+                            selectedBorderColor = ElectricCyan,
+                            borderWidth = 1.4.dp,
+                            selectedBorderWidth = 1.6.dp
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = 34.dp)
                     )
                     FilterChip(
                         selected = filterMode == "ALERTS",
                         onClick = { filterMode = "ALERTS" },
-                        label = { Text("Alerts", fontSize = 11.sp) },
+                        label = { Text("Alerts", fontSize = 11.sp, fontWeight = FontWeight.Bold) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SurfaceElevated,
                             selectedLabelColor = RedTamper
                         ),
-                        modifier = Modifier.height(30.dp)
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = filterMode == "ALERTS",
+                            borderColor = ComicInkRim,
+                            selectedBorderColor = RedTamper,
+                            borderWidth = 1.4.dp,
+                            selectedBorderWidth = 1.6.dp
+                        ),
+                        modifier = Modifier.defaultMinSize(minHeight = 34.dp)
                     )
                 }
             }
@@ -1886,13 +1990,19 @@ fun RealTrafficAuditItemCard(audit: TrafficAuditEntity) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 2.dp, bottom = 2.dp)
+            .comicPanelShadow(
+                cornerRadius = 14.dp,
+                offsetX = 2.dp,
+                offsetY = 2.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("audit_item_${audit.id}"),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
         shape = RoundedCornerShape(14.dp),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(
-                if (isActualTamper) RedTamper.copy(alpha = 0.5f) else SurfaceCardBorder
-            )
+        border = androidx.compose.foundation.BorderStroke(
+            1.6.dp,
+            if (isActualTamper) RedTamper.copy(alpha = 0.8f) else ComicInkRim
         )
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -1934,8 +2044,10 @@ fun RealTrafficAuditItemCard(audit: TrafficAuditEntity) {
                         fontWeight = FontWeight.SemiBold,
                         color = TextPrimary,
                         fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1
+                        fontFamily = JetBrainsMonoFamily,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp)
                     )
                 }
 
@@ -2065,18 +2177,24 @@ fun KaspaUpdateZoneCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 18.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("update_zone_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        shape = RoundedCornerShape(16.dp),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(
-                when (updateStatus) {
-                    is UpdateStatus.Available -> KaspaTea.copy(alpha = 0.6f)
-                    is UpdateStatus.ReadyToInstall -> EmeraldMesh.copy(alpha = 0.6f)
-                    is UpdateStatus.Downloading -> ElectricCyan.copy(alpha = 0.6f)
-                    else -> SurfaceCardBorder.copy(alpha = 0.6f)
-                }
-            )
+        shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(
+            1.8.dp,
+            when (updateStatus) {
+                is UpdateStatus.Available -> KaspaTea.copy(alpha = 0.85f)
+                is UpdateStatus.ReadyToInstall -> EmeraldMesh.copy(alpha = 0.85f)
+                is UpdateStatus.Downloading -> ElectricCyan.copy(alpha = 0.85f)
+                else -> ComicInkRim
+            }
         )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {

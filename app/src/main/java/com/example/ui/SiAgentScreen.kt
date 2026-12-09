@@ -120,11 +120,18 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.components.ComicIconBadgeButton
 import com.example.ui.components.KaspaQrCodeView
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KaspaTea
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
@@ -955,16 +962,19 @@ fun SiAgentScreen(
 
                     Box(
                         modifier = Modifier
-                            .size(28.dp)
-                            .background(KaspaTea.copy(alpha = 0.15f), CircleShape)
-                            .border(1.dp, KaspaTea.copy(alpha = 0.5f), CircleShape),
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .size(32.dp)
+                            .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(SurfaceCard)
+                            .border(1.6.dp, KaspaTea, RoundedCornerShape(10.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.SmartToy,
                             contentDescription = "Si Agent",
                             tint = KaspaTea,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
 
@@ -976,10 +986,10 @@ fun SiAgentScreen(
                     ) {
                         Text(
                             text = "Si Agent",
-                            fontSize = 14.sp,
+                            fontFamily = FredokaDisplayFamily,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = TextPrimary,
-                            fontFamily = FontFamily.SansSerif
+                            color = TextPrimary
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
@@ -990,9 +1000,9 @@ fun SiAgentScreen(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = "Kazium · ${activeMode.label}",
-                            fontSize = 11.sp,
-                            color = EmeraldMesh,
-                            fontFamily = FontFamily.SansSerif
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.5.sp,
+                            color = EmeraldMesh
                         )
                     }
 
@@ -1039,13 +1049,13 @@ fun SiAgentScreen(
             // ADAPTIVE MODE SELECTOR STRIP
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = SurfaceDark.copy(alpha = 0.88f),
-                border = BorderStroke(0.5.dp, SurfaceCardBorder)
+                color = SurfaceDark,
+                border = BorderStroke(1.5.dp, ComicInkOutline)
             ) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     items(SiAgentMode.entries) { mode ->
@@ -1055,13 +1065,16 @@ fun SiAgentScreen(
                                 activeMode = mode
                                 KaziumKnowledgeBase.saveMode(context, mode)
                             },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (selected) KaspaTea.copy(alpha = 0.18f) else SurfaceCard.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) ElectricCyan else SurfaceCard,
                             border = BorderStroke(
-                                1.dp,
-                                if (selected) KaspaTea.copy(alpha = 0.7f) else SurfaceCardBorder
+                                1.5.dp,
+                                if (selected) ComicInkOutline else ComicInkRim
                             ),
-                            modifier = Modifier.testTag("si_agent_mode_${mode.id}")
+                            modifier = Modifier
+                                .padding(end = 2.dp, bottom = 2.dp)
+                                .comicPanelShadow(cornerRadius = 12.dp, offsetX = 2.dp, offsetY = 2.dp)
+                                .testTag("si_agent_mode_${mode.id}")
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -1072,14 +1085,15 @@ fun SiAgentScreen(
                                     Box(
                                         modifier = Modifier
                                             .size(6.dp)
-                                            .background(KaspaTea, CircleShape)
+                                            .background(ComicInkOutline, CircleShape)
                                     )
                                 }
                                 Text(
                                     text = mode.label,
+                                    fontFamily = SpaceGroteskFamily,
                                     fontSize = 11.5.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) KaspaTea else TextSecondary
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) ComicInkOutline else TextSecondary
                                 )
                             }
                         }
@@ -1255,10 +1269,10 @@ fun SiAgentScreen(
                 }
             }
 
-            // BOTTOM FOOTER CONTAINER (Slim Telegram-Style Input Bar)
+            // BOTTOM FOOTER CONTAINER (Cel-Shaded Comic Input Bar)
             Surface(
                 color = SurfaceDark,
-                border = androidx.compose.foundation.BorderStroke(width = 0.5.dp, color = SurfaceCardBorder),
+                border = androidx.compose.foundation.BorderStroke(width = 1.5.dp, color = ComicInkOutline),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
@@ -1266,19 +1280,21 @@ fun SiAgentScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     // COMMAND / TOGGLE BUTTON
                     Surface(
-                        shape = CircleShape,
-                        color = if (isSlashMode) KaspaTea.copy(alpha = 0.25f) else SurfaceCard,
+                        shape = RoundedCornerShape(11.dp),
+                        color = if (isSlashMode) ElectricCyan else SurfaceCard,
                         border = androidx.compose.foundation.BorderStroke(
-                            1.dp,
-                            if (isSlashMode) KaspaTea else SurfaceCardBorder
+                            1.6.dp,
+                            if (isSlashMode) ComicInkOutline else ComicInkRim
                         ),
                         modifier = Modifier
-                            .size(32.dp)
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 11.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .size(34.dp)
                             .clickable {
                                 showCommandPicker = !showCommandPicker
                                 if (showCommandPicker && inputText.isEmpty()) {
@@ -1289,10 +1305,10 @@ fun SiAgentScreen(
                         Box(contentAlignment = Alignment.Center) {
                             Text(
                                 text = "/",
+                                fontFamily = JetBrainsMonoFamily,
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isSlashMode) KaspaTea else ElectricCyan,
-                                fontFamily = FontFamily.SansSerif
+                                color = if (isSlashMode) ComicInkOutline else ElectricCyan
                             )
                         }
                     }
@@ -1303,7 +1319,7 @@ fun SiAgentScreen(
                     IconButton(
                         onClick = { filePickerLauncher.launch("*/*") },
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(34.dp)
                             .testTag("si_agent_attach_file_button")
                     ) {
                         Icon(
@@ -1316,20 +1332,22 @@ fun SiAgentScreen(
 
                     Spacer(modifier = Modifier.width(4.dp))
 
-                    // INPUT TEXT FIELD (Slim Pill)
+                    // INPUT TEXT FIELD (Chunky Comic Pill)
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .background(SurfaceCard, RoundedCornerShape(18.dp))
-                            .border(0.5.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .background(SurfaceCard, RoundedCornerShape(16.dp))
+                            .border(1.6.dp, ComicInkRim, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
                         if (inputText.isEmpty() && selectedFileName == null) {
                             Text(
                                 text = "Message or /command...",
                                 color = TextMuted,
                                 fontSize = 13.sp,
-                                fontFamily = FontFamily.SansSerif
+                                fontFamily = SpaceGroteskFamily
                             )
                         }
                         BasicTextField(
@@ -1361,7 +1379,7 @@ fun SiAgentScreen(
                         )
                     }
 
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     // SEND BUTTON
                     val canSend = inputText.isNotBlank() || selectedFileUri != null
@@ -1373,17 +1391,25 @@ fun SiAgentScreen(
                         },
                         enabled = canSend,
                         modifier = Modifier
-                            .size(34.dp)
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 12.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(
-                                color = if (canSend) KaspaTea else KaspaTea.copy(alpha = 0.2f),
-                                shape = CircleShape
+                                color = if (canSend) ElectricCyan else SurfaceCard,
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .border(
+                                1.6.dp,
+                                if (canSend) ComicInkOutline else ComicInkRim,
+                                RoundedCornerShape(12.dp)
                             )
                             .testTag("si_agent_send_button")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send",
-                            tint = if (canSend) Color.Black else TextMuted,
+                            tint = if (canSend) ComicInkOutline else TextMuted,
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -1728,31 +1754,41 @@ fun ChatBubble(
         if (!isUser) {
             Box(
                 modifier = Modifier
-                    .size(22.dp)
-                    .background(KaspaTea.copy(alpha = 0.15f), CircleShape)
-                    .border(0.5.dp, KaspaTea.copy(alpha = 0.4f), CircleShape),
+                    .padding(end = 2.dp, bottom = 2.dp)
+                    .size(26.dp)
+                    .comicPanelShadow(cornerRadius = 8.dp, offsetX = 1.5.dp, offsetY = 1.5.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(SurfaceCard)
+                    .border(1.4.dp, KaspaTea, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Default.SmartToy,
                     contentDescription = null,
                     tint = KaspaTea,
-                    modifier = Modifier.size(13.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
             Spacer(modifier = Modifier.width(6.dp))
         }
 
+        val bubbleShape = RoundedCornerShape(
+            topStart = 14.dp,
+            topEnd = 14.dp,
+            bottomStart = if (isUser) 14.dp else 4.dp,
+            bottomEnd = if (isUser) 4.dp else 14.dp
+        )
         Surface(
-            shape = RoundedCornerShape(
-                topStart = 10.dp,
-                topEnd = 10.dp,
-                bottomStart = if (isUser) 10.dp else 2.dp,
-                bottomEnd = if (isUser) 2.dp else 10.dp
-            ),
+            shape = bubbleShape,
             color = if (isUser) SurfaceDark else SurfaceCard,
-            border = androidx.compose.foundation.BorderStroke(0.5.dp, SurfaceCardBorder),
-            modifier = Modifier.widthIn(min = 40.dp, max = 340.dp)
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.6.dp,
+                color = if (isUser) ElectricCyan.copy(alpha = 0.72f) else ComicInkRim
+            ),
+            modifier = Modifier
+                .padding(end = 2.5.dp, bottom = 2.5.dp)
+                .comicPanelShadow(cornerRadius = 14.dp, offsetX = 2.5.dp, offsetY = 2.5.dp)
+                .widthIn(min = 40.dp, max = 340.dp)
         ) {
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                 if (message.attachedFileName != null) {

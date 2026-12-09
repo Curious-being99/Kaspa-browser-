@@ -1,11 +1,18 @@
+//! Client-side heuristic URL inspection guard for Kaspa Browser.
+//!
+//! Performs offline lexical checks for known cryptojacking domains, common brand typosquats,
+//! confusable Unicode homograph spoofing, and high-entropy domain labels. This module is a
+//! best-effort heuristic warning helper, not a replacement for TLS verification or network firewalls.
+
+use crate::privacy::PrivacyGuard;
 use serde::{Deserialize, Serialize};
 
-/// Detailed threat assessment result for a given URL or domain.
+/// Detailed heuristic verdict for a given URL or domain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SecurityVerdict {
     pub is_safe: bool,
     pub threat_type: Option<String>,
-    pub risk_score: u8, // 0 (safest) to 100 (critical threat)
+    pub risk_score: u8,
     pub matched_target: Option<String>,
     pub reason: String,
 }
@@ -32,7 +39,7 @@ impl SecurityVerdict {
     }
 }
 
-/// Popular protected brand domains frequently targeted by homograph and typosquatting attacks.
+/// Protected brand domains frequently targeted by homograph and typosquatting attacks.
 const PROTECTED_BRANDS: &[&str] = &[
     "google.com",
     "accounts.google.com",
@@ -49,7 +56,7 @@ const PROTECTED_BRANDS: &[&str] = &[
     "cloudflare.com",
 ];
 
-/// Known in-browser cryptojacking and coin-mining domains
+/// Known browser-based cryptojacking and coin-mining domains.
 const CRYPTOJACKING_DOMAINS: &[&str] = &[
     "coinhive.com",
     "coin-hive.com",
@@ -64,7 +71,7 @@ const CRYPTOJACKING_DOMAINS: &[&str] = &[
     "coin-have.com",
 ];
 
-/// Known typosquats and fake login phishing domains
+/// Known typosquats and fake login phishing domains.
 const COMMON_TYPOSQUAT_PATTERNS: &[(&str, &str)] = &[
     ("goolge.com", "google.com"),
     ("gooogle.com", "google.com"),
@@ -81,48 +88,46 @@ const COMMON_TYPOSQUAT_PATTERNS: &[(&str, &str)] = &[
     ("metamask-login.com", "metamask.io"),
 ];
 
-/// Zero-allocation, on-device security guard evaluating phishing, homographs, and malicious URLs
 pub struct SecurityGuard;
 
 impl SecurityGuard {
-    /// Evaluates a URL against homograph attacks, typosquatting, cryptojackers, and DGA entropy.
+    /// Evaluates a URL against cryptojacking blocklists, typosquat patterns,
+    /// Unicode confusable homographs, and high-entropy domain labels.
     pub fn inspect_url(url: &str) -> SecurityVerdict {
-        if url.trim().is_empty() {
+        let trimmed = url.trim();
+        if trimmed.is_empty() {
             return SecurityVerdict::safe("Empty URL");
         }
 
-        let lower = url.to_lowercase();
+        let lower = trimmed.to_ascii_lowercase();
 
-        // 1. Never inspect or block internal safe pseudo-schemes
-        if lower.starts_with("data:") || lower.starts_with("blob:") || lower.starts_with("about:") {
-            return SecurityVerdict::safe("Internal pseudo-scheme");
-        }
-
-        // 2. Never block decentralized Kaspa schemes or local development
-        if lower.starts_with("kaspa:")
+        if lower.starts_with("data:")
+            || lower.starts_with("blob:")
+            || lower.starts_with("about:")
+            || lower.starts_with("kaspa:")
             || lower.starts_with("dnet:")
             || lower.starts_with("ipfs:")
             || lower.starts_with("hyper:")
-            || lower.contains("127.0.0.1")
-            || lower.contains("localhost")
         {
-            return SecurityVerdict::safe("Decentralized or local network");
+            return SecurityVerdict::safe("Browser or URI scheme exempt from host inspection");
         }
 
-        // Extract host
-        let host = match Self::extract_host(url) {
+        let host = match Self::extract_host(trimmed) {
             Some(h) => h,
             None => return SecurityVerdict::safe("No host extracted"),
         };
+        let raw_unicode_host = Self::extract_raw_unicode_host(trimmed).unwrap_or_else(|| host.clone());
 
-        // 3. Absolute Protected Whitelist (Google Accounts, YouTube video streams, Kaspa)
+        if PrivacyGuard::is_loopback_or_private_host(&host) {
+            return SecurityVerdict::safe("Local or private network endpoint");
+        }
+
         if Self::is_exempt_infrastructure(&host) {
             return SecurityVerdict::safe("Essential infrastructure or verified domain");
         }
 
-        // 4. Check Known Cryptojacking Domains
         for &bad in CRYPTOJACKING_DOMAINS {
-            if host == bad || host.ends_with(&format!(".{}", bad)) {
+            if Self::host_matches_domain(&host, bad) {
                 return SecurityVerdict::threat(
                     "MALICIOUS_CRYPTOJACKING",
                     95,
@@ -132,9 +137,8 @@ impl SecurityGuard {
             }
         }
 
-        // 5. Check Direct Typosquat Patterns
         for &(typo, target) in COMMON_TYPOSQUAT_PATTERNS {
-            if host == typo || host.ends_with(&format!(".{}", typo)) {
+            if Self::host_matches_domain(&host, typo) {
                 return SecurityVerdict::threat(
                     "TYPOSQUATTING",
                     90,
@@ -144,12 +148,15 @@ impl SecurityGuard {
             }
         }
 
-        // 6. Check Homograph (Internationalized Domain / Cyrillic / Greek Confusables) Phishing
-        if let Some(verdict) = Self::detect_homograph_attack(&host) {
+        if let Some(verdict) = Self::detect_homograph_attack(&raw_unicode_host) {
             return verdict;
         }
+        if raw_unicode_host != host {
+            if let Some(verdict) = Self::detect_homograph_attack(&host) {
+                return verdict;
+            }
+        }
 
-        // 7. Check DGA (Domain Generation Algorithm) & High-Entropy Anomaly
         if let Some(verdict) = Self::detect_dga_entropy(&host) {
             return verdict;
         }
@@ -157,65 +164,73 @@ impl SecurityGuard {
         SecurityVerdict::safe("No malicious indicators found")
     }
 
-    /// Fast host extraction without regex or allocation
     pub fn extract_host(url: &str) -> Option<String> {
-        let scheme_end = url.find("://");
-        let start = match scheme_end {
-            Some(idx) => idx + 3,
-            None => 0,
+        PrivacyGuard::extract_host_fast(url)
+    }
+
+    fn extract_raw_unicode_host(url: &str) -> Option<String> {
+        let trimmed = url.trim();
+        let after_scheme = match trimmed.find("://") {
+            Some(idx) => &trimmed[idx + 3..],
+            None => trimmed,
         };
-        if start >= url.len() {
+        if after_scheme.is_empty() {
             return None;
         }
-
-        let slice = &url[start..];
-        let mut end = slice.len();
-        for (i, b) in slice.bytes().enumerate() {
-            if b == b'/' || b == b'?' || b == b'#' {
-                end = i;
-                break;
-            }
-        }
-
-        let host_slice = &slice[..end];
-        let colon = host_slice.find(':');
-        let final_host = match colon {
-            Some(c_idx) => &host_slice[..c_idx],
-            None => host_slice,
+        let authority_end = after_scheme
+            .find(|c| c == '/' || c == '?' || c == '#')
+            .unwrap_or(after_scheme.len());
+        let authority = &after_scheme[..authority_end];
+        let host_port = match authority.rfind('@') {
+            Some(at) => &authority[at + 1..],
+            None => authority,
         };
-
-        if final_host.is_empty() {
+        let host = if let Some(stripped) = host_port.strip_prefix('[') {
+            match stripped.find(']') {
+                Some(close) => &stripped[..close],
+                None => return None,
+            }
+        } else {
+            match host_port.find(':') {
+                Some(colon) => &host_port[..colon],
+                None => host_port,
+            }
+        };
+        let clean = host.trim().trim_end_matches('.');
+        if clean.is_empty() {
             None
         } else {
-            Some(final_host.to_string())
+            Some(clean.to_lowercase())
         }
     }
 
-    /// Identifies homograph confusable characters that mimic ASCII Latin characters
+    fn host_matches_domain(host: &str, domain: &str) -> bool {
+        host == domain || host.ends_with(&format!(".{}", domain))
+    }
+
     fn detect_homograph_attack(host: &str) -> Option<SecurityVerdict> {
         let is_punycode = host.contains("xn--");
 
-        // Skeletonize: map confusable Unicode characters to standard ASCII equivalents
         let mut skeleton = String::with_capacity(host.len());
         let mut contains_confusables = false;
 
         for c in host.chars() {
             let mapped = match c {
                 // Cyrillic Lookalikes
-                '\u{0430}' => { contains_confusables = true; 'a' } // Cyrillic Small Letter A
-                '\u{0441}' => { contains_confusables = true; 'c' } // Cyrillic Small Letter Es
-                '\u{0435}' => { contains_confusables = true; 'e' } // Cyrillic Small Letter Ie
-                '\u{0456}' => { contains_confusables = true; 'i' } // Cyrillic Small Letter Byelorussian-Ukrainian I
-                '\u{0458}' => { contains_confusables = true; 'j' } // Cyrillic Small Letter Je
-                '\u{043E}' => { contains_confusables = true; 'o' } // Cyrillic Small Letter O
-                '\u{0440}' => { contains_confusables = true; 'p' } // Cyrillic Small Letter Er
-                '\u{0455}' => { contains_confusables = true; 's' } // Cyrillic Small Letter Dze
-                '\u{0443}' => { contains_confusables = true; 'y' } // Cyrillic Small Letter U
-                '\u{0445}' => { contains_confusables = true; 'x' } // Cyrillic Small Letter Ha
+                '\u{0430}' => { contains_confusables = true; 'a' }
+                '\u{0441}' => { contains_confusables = true; 'c' }
+                '\u{0435}' => { contains_confusables = true; 'e' }
+                '\u{0456}' => { contains_confusables = true; 'i' }
+                '\u{0458}' => { contains_confusables = true; 'j' }
+                '\u{043E}' => { contains_confusables = true; 'o' }
+                '\u{0440}' => { contains_confusables = true; 'p' }
+                '\u{0455}' => { contains_confusables = true; 's' }
+                '\u{0443}' => { contains_confusables = true; 'y' }
+                '\u{0445}' => { contains_confusables = true; 'x' }
                 // Greek Lookalikes
-                '\u{03BF}' => { contains_confusables = true; 'o' } // Greek Small Letter Omicron
-                '\u{03BD}' => { contains_confusables = true; 'v' } // Greek Small Letter Nu
-                '\u{03C1}' => { contains_confusables = true; 'p' } // Greek Small Letter Rho
+                '\u{03BF}' => { contains_confusables = true; 'o' }
+                '\u{03BD}' => { contains_confusables = true; 'v' }
+                '\u{03C1}' => { contains_confusables = true; 'p' }
                 other => other,
             };
             skeleton.push(mapped);
@@ -223,9 +238,10 @@ impl SecurityGuard {
 
         let skeleton_lower = skeleton.to_lowercase();
 
-        // Check if the skeleton matches any protected brand
         for &brand in PROTECTED_BRANDS {
-            if (contains_confusables || is_punycode) && (skeleton_lower == brand || skeleton_lower.ends_with(&format!(".{}", brand))) {
+            if (contains_confusables || is_punycode)
+                && Self::host_matches_domain(&skeleton_lower, brand)
+            {
                 return Some(SecurityVerdict::threat(
                     "PHISHING_HOMOGRAPH",
                     98,
@@ -238,17 +254,12 @@ impl SecurityGuard {
         None
     }
 
-    /// Evaluates Shannon entropy and vowel-consonant ratios to detect automated DGAs
     fn detect_dga_entropy(host: &str) -> Option<SecurityVerdict> {
-        // Strip TLD (e.g. .com, .xyz, .biz)
         let main_label = host.split('.').next().unwrap_or(host);
-
-        // Ignore short labels
         if main_label.len() < 12 {
             return None;
         }
 
-        // Count character frequencies for Shannon entropy
         let mut counts = [0u32; 256];
         let bytes = main_label.as_bytes();
         for &b in bytes {
@@ -264,10 +275,9 @@ impl SecurityGuard {
             }
         }
 
-        // High entropy threshold (> 3.8 bits/char on main label with low vowels)
         let vowel_count = bytes
             .iter()
-            .filter(|&&b| b == b'a' || b == b'e' || b == b'i' || b == b'o' || b == b'u')
+            .filter(|&&b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u'))
             .count();
         let vowel_ratio = vowel_count as f64 / len_f;
 
@@ -283,10 +293,8 @@ impl SecurityGuard {
         None
     }
 
-    /// Hardcoded infrastructure exemptions that must NEVER be flagged
     fn is_exempt_infrastructure(host: &str) -> bool {
-        let h = host.to_lowercase();
-        // Google & YouTube Accounts and Services
+        let h = host.to_ascii_lowercase();
         if h == "accounts.google.com"
             || h == "myaccount.google.com"
             || h == "google.com"
@@ -304,19 +312,17 @@ impl SecurityGuard {
             return true;
         }
 
-        // Kaspa Ecosystem
-        if h == "kaspa.org" || h.ends_with(".kaspa.org") || h == "kas.pa" || h.ends_with(".kas.pa") {
+        if Self::host_matches_domain(&h, "kaspa.org")
+            || Self::host_matches_domain(&h, "kas.pa")
+            || Self::host_matches_domain(&h, "kaspa.stream")
+        {
             return true;
         }
 
-        // Web Standards and CDN Infrastructure
-        if h == "wikipedia.org"
-            || h.ends_with(".wikipedia.org")
-            || h == "cloudflare.com"
-            || h.ends_with(".cloudflare.com")
-            || h == "github.com"
-            || h.ends_with(".github.com")
-            || h == "w3.org"
+        if Self::host_matches_domain(&h, "wikipedia.org")
+            || Self::host_matches_domain(&h, "cloudflare.com")
+            || Self::host_matches_domain(&h, "github.com")
+            || Self::host_matches_domain(&h, "w3.org")
         {
             return true;
         }
@@ -342,15 +348,23 @@ mod tests {
     }
 
     #[test]
-    fn test_cryptojacking_detection() {
+    fn test_cryptojacking_and_bypass_resilience() {
         let v = SecurityGuard::inspect_url("https://coinhive.com/lib/coinhive.min.js");
         assert!(!v.is_safe);
         assert_eq!(v.threat_type, Some("MALICIOUS_CRYPTOJACKING".to_string()));
+
+        // Query string containing localhost must NOT exempt a malicious host
+        let bypass_query = SecurityGuard::inspect_url("https://coinhive.com/lib?redirect=http://localhost:8080");
+        assert!(!bypass_query.is_safe);
+
+        // Userinfo containing trusted brand must NOT fool host extractor
+        let bypass_userinfo = SecurityGuard::inspect_url("https://kaspa.org@goolge.com/login");
+        assert!(!bypass_userinfo.is_safe);
+        assert_eq!(bypass_userinfo.threat_type, Some("TYPOSQUATTING".to_string()));
     }
 
     #[test]
     fn test_homograph_attack_detection() {
-        // Cyrillic 'о' in google.com: "g\u{043E}\u{043E}gle.com"
         let malicious_homograph = format!("https://g\u{043E}\u{043E}gle.com/login");
         let v = SecurityGuard::inspect_url(&malicious_homograph);
         assert!(!v.is_safe);

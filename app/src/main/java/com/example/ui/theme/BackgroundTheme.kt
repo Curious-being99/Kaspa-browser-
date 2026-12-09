@@ -8,10 +8,9 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,11 +23,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -45,61 +43,61 @@ enum class PhotoTheme(
     EMERALD_KASPA(
         id = "emerald_kaspa",
         displayName = "Emerald Kaspa",
-        description = "Deep teal crystal backdrop",
+        description = "Deep teal comic crystal backdrop",
         drawableRes = R.drawable.img_theme_emerald_kaspa,
-        primaryAccent = Color(0xFF63C3B5)
+        primaryAccent = Color(0xFF49EACB)
     ),
     OBSIDIAN_GALAXY(
         id = "obsidian_galaxy",
         displayName = "Obsidian Night",
-        description = "Subtle deep starfield horizon",
+        description = "Midnight ink starfield horizon",
         drawableRes = R.drawable.img_theme_obsidian_galaxy,
-        primaryAccent = Color(0xFF56B4E9)
+        primaryAccent = Color(0xFF5694FF)
     ),
     AURORA_TEALS(
         id = "aurora_teals",
         displayName = "Aurora Dusk",
-        description = "Northern twilight over dark peaks",
+        description = "Northern twilight over inked peaks",
         drawableRes = R.drawable.img_theme_aurora_teals,
-        primaryAccent = Color(0xFF4FB8A8)
+        primaryAccent = Color(0xFF3CE3B4)
     ),
     KASPA_LATTICE(
         id = "kaspa_lattice",
         displayName = "Kaspa Lattice",
-        description = "Minimalist geometric weave",
+        description = "Geometric cel-shaded weave",
         drawableRes = R.drawable.img_theme_kaspa_lattice,
-        primaryAccent = Color(0xFF49A89A)
+        primaryAccent = Color(0xFF49EACB)
     ),
     CYBER_SUNSET(
         id = "cyber_sunset",
         displayName = "Warm Horizon",
-        description = "Amber dusk silhouette",
+        description = "Comic amber dusk silhouette",
         drawableRes = R.drawable.img_theme_cyber_sunset,
-        primaryAccent = Color(0xFFE07A3D)
+        primaryAccent = Color(0xFFFFB830)
     ),
     COSMIC_OCEAN(
         id = "cosmic_ocean",
         displayName = "Deep Ocean",
-        description = "Midnight pelagic gradient",
+        description = "Electric violet midnight surge",
         drawableRes = R.drawable.img_theme_cosmic_ocean,
-        primaryAccent = Color(0xFF7C83E8)
+        primaryAccent = Color(0xFF8B7CFF)
     ),
     CYBER_MATRIX(
         id = "cyber_matrix",
-        displayName = "Graphite Matte",
-        description = "Clean dark charcoal canvas",
+        displayName = "Graphite Ink",
+        description = "Pure matte ink halftone canvas",
         drawableRes = null,
-        primaryAccent = Color(0xFF63C3B5)
+        primaryAccent = Color(0xFF49EACB)
     );
 
     val cardBgColor: Color
-        get() = Color(0xFF12141B).copy(alpha = 0.86f)
+        get() = SurfaceCard.copy(alpha = 0.94f)
 
     val cardBorderColor: Color
-        get() = Color.White.copy(alpha = 0.08f)
+        get() = ComicInkRim
 
     val topBarBgColor: Color
-        get() = Color(0xFF0A0B0E).copy(alpha = 0.88f)
+        get() = SurfaceDark.copy(alpha = 0.95f)
 
     companion object {
         fun fromId(id: String?): PhotoTheme {
@@ -147,7 +145,7 @@ fun PhotoBackgroundWrapper(
         Box(modifier = modifier.fillMaxSize()) {
             Crossfade(
                 targetState = currentTheme,
-                animationSpec = tween(durationMillis = 600),
+                animationSpec = tween(durationMillis = 500),
                 label = "photo_background_crossfade"
             ) { theme ->
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -159,36 +157,59 @@ fun PhotoBackgroundWrapper(
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
-                        // Procedural fallback gradient for Cyber Matrix
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .background(
                                     Brush.verticalGradient(
                                         colors = listOf(
-                                            Color(0xFF0C0D10),
-                                            Color(0xFF141824),
-                                            Color(0xFF0A0C12)
+                                            ObsidianBg,
+                                            SurfaceDark,
+                                            ObsidianBg
                                         )
                                     )
                                 )
                         )
                     }
 
-                    // Subtle dark scrim preserving wallpaper clarity while keeping text legible
+                    // Inked halftone scrim preserving wallpaper depth while giving comic panels crisp pop
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        Color(0xFF0A0B0E).copy(alpha = 0.42f),
-                                        Color(0xFF0A0B0E).copy(alpha = 0.72f),
-                                        Color(0xFF0A0B0E).copy(alpha = 0.90f)
+                                        ObsidianBg.copy(alpha = 0.44f),
+                                        ObsidianBg.copy(alpha = 0.72f),
+                                        ObsidianBg.copy(alpha = 0.90f)
                                     )
                                 )
                             )
                     )
+
+                    // Subtle Ben-Day halftone comic dot field near upper & lower edges
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val step = 20.dp.toPx()
+                        val dotColor = theme.primaryAccent.copy(alpha = 0.055f)
+                        var y = step * 0.5f
+                        var row = 0
+                        while (y < size.height) {
+                            val inBand = y < size.height * 0.28f || y > size.height * 0.72f
+                            if (inBand) {
+                                var x = if (row % 2 == 0) step * 0.5f else step
+                                while (x < size.width) {
+                                    drawCircle(
+                                        color = dotColor,
+                                        radius = 1.35.dp.toPx(),
+                                        center = Offset(x, y)
+                                    )
+                                    x += step
+                                }
+                            }
+                            y += step
+                            row++
+                        }
+                    }
                 }
             }
 
@@ -219,8 +240,9 @@ fun PhotoThemeSelectorDialog(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "Photo Background Themes",
-                    fontSize = 17.sp,
+                    text = "Comic Wallpaper Themes",
+                    fontFamily = FredokaDisplayFamily,
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
@@ -232,7 +254,7 @@ fun PhotoThemeSelectorDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Choose a photo wallpaper theme or enable auto-rotate to switch automatically.",
+                    text = "Choose a backdrop theme or enable auto-rotate to switch automatically.",
                     fontSize = 12.sp,
                     color = TextSecondary
                 )
@@ -240,9 +262,9 @@ fun PhotoThemeSelectorDialog(
                 // Auto Rotate Toggle Box
                 Surface(
                     onClick = { onToggleAutoRotate(!isAutoRotate) },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = SurfaceDark,
-                    border = BorderStroke(1.dp, if (isAutoRotate) currentTheme.primaryAccent else SurfaceCardBorder),
+                    border = BorderStroke(1.8.dp, if (isAutoRotate) currentTheme.primaryAccent else ComicInkRim),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -264,7 +286,7 @@ fun PhotoThemeSelectorDialog(
                                 Text(
                                     text = "Auto-Rotate Photo Themes",
                                     fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     color = TextPrimary
                                 )
                                 Text(
@@ -278,7 +300,7 @@ fun PhotoThemeSelectorDialog(
                             checked = isAutoRotate,
                             onCheckedChange = { onToggleAutoRotate(it) },
                             colors = SwitchDefaults.colors(
-                                checkedThumbColor = SurfaceDark,
+                                checkedThumbColor = ComicInkOutline,
                                 checkedTrackColor = currentTheme.primaryAccent
                             )
                         )
@@ -287,14 +309,16 @@ fun PhotoThemeSelectorDialog(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                // Theme Options List
                 PhotoTheme.entries.forEach { theme ->
                     val isSelected = theme == currentTheme
                     Surface(
                         onClick = { onSelectTheme(theme) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) SurfaceDark else SurfaceCard,
-                        border = BorderStroke(1.dp, if (isSelected) theme.primaryAccent else SurfaceCardBorder),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) SurfaceElevated else SurfaceCard,
+                        border = BorderStroke(
+                            if (isSelected) 2.dp else 1.5.dp,
+                            if (isSelected) theme.primaryAccent else ComicInkRim
+                        ),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -316,7 +340,7 @@ fun PhotoThemeSelectorDialog(
                                     Text(
                                         text = theme.displayName,
                                         fontSize = 13.sp,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                                         color = TextPrimary
                                     )
                                     Text(
@@ -340,11 +364,18 @@ fun PhotoThemeSelectorDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismissRequest) {
-                Text("Done", color = currentTheme.primaryAccent, fontWeight = FontWeight.Bold)
+            Button(
+                onClick = onDismissRequest,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = currentTheme.primaryAccent,
+                    contentColor = ComicInkOutline
+                ),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Done", fontWeight = FontWeight.Bold)
             }
         },
-        containerColor = ObsidianBg,
-        shape = RoundedCornerShape(16.dp)
+        containerColor = SurfaceCard,
+        shape = RoundedCornerShape(18.dp)
     )
 }

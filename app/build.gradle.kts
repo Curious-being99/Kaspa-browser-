@@ -3,6 +3,7 @@ import org.gradle.api.provider.ValueSourceParameters
 import org.gradle.process.ExecOperations
 import javax.inject.Inject
 import java.io.ByteArrayOutputStream
+import java.io.File
 
 plugins {
   alias(libs.plugins.android.application)
@@ -250,8 +251,15 @@ dependencies {
   "ksp"(libs.moshi.kotlin.codegen)
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    // Let Robolectric resolve its Android SDK artifact through the normal
-    // Gradle/Maven dependency cache. A machine-specific offline path breaks CI.
+    val existingLibPath = systemProperties["java.library.path"] as? String ?: ""
+    val testJniDir = file("src/test/jniLibs/linux-x86_64").absolutePath
+    val combinedPath = if (existingLibPath.isNotBlank()) {
+        "$testJniDir${File.pathSeparator}$existingLibPath"
+    } else {
+        testJniDir
+    }
+    systemProperty("java.library.path", combinedPath)
+
     testLogging {
         events("failed")
         exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL

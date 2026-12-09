@@ -54,9 +54,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.engine.BrowserEngineManager
 import com.example.network.WebViewAssetLruCache
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.KaspaTea
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
@@ -134,10 +139,17 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 16.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("browser_storage_diagnostics_card"),
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.8.dp, ComicInkRim)
     ) {
         Column(
             modifier = Modifier
@@ -152,8 +164,8 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
             ) {
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .background(ElectricCyan.copy(alpha = 0.12f), CircleShape),
+                        .size(34.dp)
+                        .background(ElectricCyan.copy(alpha = 0.14f), RoundedCornerShape(10.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -167,7 +179,8 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Storage Diagnostics",
-                        fontSize = 14.sp,
+                        fontFamily = SpaceGroteskFamily,
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
@@ -226,9 +239,9 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                     enabled = !measuring,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp),
-                    shape = RoundedCornerShape(8.dp),
-                    border = BorderStroke(1.dp, SurfaceCardBorder),
+                        .heightIn(min = 42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, ComicInkRim),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                 ) {
                     Icon(
@@ -240,8 +253,9 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Refresh",
+                        fontFamily = SpaceGroteskFamily,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Bold,
                         color = if (!measuring) TextPrimary else TextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -252,8 +266,9 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                     onClick = { showConfirm = true },
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp),
-                    shape = RoundedCornerShape(8.dp),
+                        .heightIn(min = 42.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, ComicInkOutline),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = KaspaTea,
                         contentColor = SurfaceDark
@@ -364,7 +379,7 @@ private fun StorageLine(label: String, bytes: Long, statusHint: String? = null) 
                 text = formatBytes(bytes),
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace,
+                fontFamily = JetBrainsMonoFamily,
                 color = TextPrimary
             )
             if (statusHint != null) {

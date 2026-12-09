@@ -2,21 +2,31 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Refined Obsidian Carbon & Kaspa Teal Palette
-val ObsidianBg = Color(0xFF0A0B0E)
-val SurfaceDark = Color(0xFF121318)
-val SurfaceCard = Color(0xFF171920)
-val SurfaceCardBorder = Color(0xFF262933)
-val SurfaceElevated = Color(0xFF1E212B)
+// Cel-Shaded Midnight Comic-Ink & Kaspa Mint Palette
+// Preserves semantic token names app-wide while elevating contrast, punch, and ink framing.
+val ObsidianBg = Color(0xFF0C101C)       // Deep Midnight Ink Backdrop
+val SurfaceDark = Color(0xFF13192A)      // Inked Panel Frame
+val SurfaceCard = Color(0xFF192136)      // Comic Slate Panel Fill
+val SurfaceCardBorder = Color(0xFF2D3956) // Crisp Slate-Ink Inner Border
+val SurfaceElevated = Color(0xFF212B44)  // Pop-Out Comic Card Surface
 
-val KaspaTea = Color(0xFF63C3B5)
-val ElectricCyan = Color(0xFF63C3B5)
-val CyanGlow = Color(0xFF3E9488)
-val EmeraldMesh = Color(0xFF5BB9AA)
-val VioletBridge = Color(0xFF7C83E8)
-val AmberCentral = Color(0xFFE5A43B)
-val RedTamper = Color(0xFFE05252)
+// Cel-Shaded Ink & Hard-Shadow Tokens
+val ComicInkOutline = Color(0xFF05070D)  // True Heavy Comic Ink Outline
+val ComicInkRim = Color(0xFF39486D)      // Crisp Outer Panel Edge Highlight
+val ComicMintRim = Color(0xFF7BFFEA)     // Cel-Shaded Mint Highlight Rim
+val ComicHighlightStrip = Color(0x22FFFFFF) // Top Cel-Shaded Specular Strip
 
-val TextPrimary = Color(0xFFF1F3F5)
-val TextSecondary = Color(0xFFA0A6B2)
-val TextMuted = Color(0xFF6E7582)
+// Punchy Cel-Shaded Accent Palette
+val KaspaTea = Color(0xFF49EACB)         // Vivid Kaspa Mint
+val ElectricCyan = Color(0xFF49EACB)     // Vivid Kaspa Mint Primary
+val CyanGlow = Color(0xFF1E9B87)         // Deep Mint Shadow
+val EmeraldMesh = Color(0xFF3CE3B4)      // Punchy Jade Mesh
+val VioletBridge = Color(0xFF8B7CFF)     // Electric Comic Violet
+val AmberCentral = Color(0xFFFFB830)     // Warm Comic Gold/Amber
+val RedTamper = Color(0xFFFF5A6E)        // Bold Coral/Crimson Alert
+val CobaltPop = Color(0xFF5694FF)        // Electric Comic Cobalt
+
+// High-Legibility Inked Text Tokens
+val TextPrimary = Color(0xFFF6F8FF)      // Crisp Comic Paper White
+val TextSecondary = Color(0xFFB3BED6)    // Soft Cool Slate
+val TextMuted = Color(0xFF7B87A3)        // Muted Ink Caption

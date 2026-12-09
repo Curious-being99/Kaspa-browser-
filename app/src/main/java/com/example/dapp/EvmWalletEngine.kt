@@ -42,6 +42,49 @@ internal object EvmWalletEngine {
         .callTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
         .build()
 
+    private var isSignerNativeLoaded = false
+
+    init {
+        try {
+            System.loadLibrary("kaspawallet_signer")
+            isSignerNativeLoaded = true
+        } catch (_: Throwable) {
+            isSignerNativeLoaded = false
+        }
+    }
+
+    @JvmStatic
+    private external fun nativeDeriveEvmAddress(
+        mnemonicBytes: ByteArray,
+        passphraseBytes: ByteArray
+    ): String
+
+    @JvmStatic
+    private external fun nativeOpenEvmSigningSession(
+        mnemonicBytes: ByteArray,
+        passphraseBytes: ByteArray,
+        expectedAddress: String?
+    ): String
+
+    @JvmStatic
+    private external fun nativeEvmSignPrefixedMessage(
+        handle: Long,
+        messageBytes: ByteArray
+    ): ByteArray
+
+    @JvmStatic
+    private external fun nativeEvmSignRawHash(
+        handle: Long,
+        hash32: ByteArray
+    ): ByteArray
+
+    @JvmStatic
+    private external fun nativeCloseEvmSigningSession(
+        handle: Long
+    ): Boolean
+
+    internal fun isNativeSignerLoaded(): Boolean = isSignerNativeLoaded
+
     fun network(chainId: Long): Network = networks.firstOrNull { it.chainId == chainId }
         ?: throw IllegalArgumentException("Unsupported EVM chain ID")
 
@@ -50,6 +93,190 @@ internal object EvmWalletEngine {
         catch (_: Exception) { throw IllegalArgumentException("Invalid EVM chain ID") }
         return network(id)
     }
+
+    /**
+     * Opaque EVM signing capability boundary. Callers cannot extract ECKeyPair/Credentials or reuse
+     * the signer once [withEphemeralEvmSigner] exits.
+     */
+    internal interface EvmSigner {
+        val address: String
+        fun signPrefixedMessage(message: ByteArray): String
+        fun signTypedData(typedDataJson: String): String
+        fun signRawHash(hash32: ByteArray): String
+        fun signTransaction(rawTx: RawTransaction, chainId: Long): ByteArray
+    }
+
+    private fun deriveEvmKeyPair(
+        mnemonic: String,
+        passphrase: String
+    ): Bip32ECKeyPair {
+        val seed = CryptoUtils.mnemonicToSeed(mnemonic, passphrase)
+        return try {
+            val master = Bip32ECKeyPair.generateKeyPair(seed)
+            val path = intArrayOf(
+                44 or Int.MIN_VALUE,
+                60 or Int.MIN_VALUE,
+                Int.MIN_VALUE,
+                0,
+                0
+            )
+            Bip32ECKeyPair.deriveKeyPair(master, path)
+        } finally {
+            java.util.Arrays.fill(seed, 0.toByte())
+        }
+    }
+
+    fun <T> withEphemeralEvmSigner(
+        seedPhrase: String,
+        passphrase: String = "",
+        account: com.example.data.AccountEntity? = null,
+        expectedAddress: String? = null,
+        block: (EvmSigner) -> T
+    ): T {
+        val mnemonic = (if (account != null) {
+            CryptoUtils.getDecryptedSeedForSigning(account)
+        } else {
+            CryptoUtils.getDecryptedSeedForSigning(seedPhrase)
+        }).trim().replace("\\s+".toRegex(), " ").lowercase(Locale.ROOT)
+        require(mnemonic.isNotBlank()) { "Wallet recovery phrase is unavailable" }
+        require(passphrase.length <= 256) { "BIP-39 passphrase is too long" }
+
+        if (isSignerNativeLoaded) {
+            val mBytes = mnemonic.toByteArray(Charsets.UTF_8)
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
+            var sessionHandle: Long? = null
+            var closed = false
+            try {
+                val res = nativeOpenEvmSigningSession(mBytes, pBytes, expectedAddress)
+                if (res.startsWith("OK:")) {
+                    val parts = res.substring(3).split("|")
+                    if (parts.size >= 2) {
+                        val handle = parts[0].toLong()
+                        sessionHandle = handle
+                        val derivedAddress = parts[1].lowercase(Locale.ROOT)
+
+                        val signer = object : EvmSigner {
+                            override val address: String = derivedAddress
+
+                            override fun signPrefixedMessage(message: ByteArray): String {
+                                check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                                val rawSig = nativeEvmSignPrefixedMessage(handle, message)
+                                return format65ByteSignature(rawSig)
+                            }
+
+                            override fun signTypedData(typedDataJson: String): String {
+                                check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                                val hash32 = org.web3j.crypto.StructuredDataEncoder(typedDataJson).hashStructuredData()
+                                return signRawHash(hash32)
+                            }
+
+                            override fun signRawHash(hash32: ByteArray): String {
+                                check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                                require(hash32.size == 32) { "Hash to sign must be exactly 32 bytes" }
+                                val rawSig = nativeEvmSignRawHash(handle, hash32)
+                                return format65ByteSignature(rawSig)
+                            }
+
+                            override fun signTransaction(rawTx: RawTransaction, chainId: Long): ByteArray {
+                                check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                                val isLegacy = rawTx.type.isLegacy
+                                val txBytesWithoutSig = when {
+                                    rawTx.type.isEip4844 -> TransactionEncoder.encode4844(rawTx)
+                                    isLegacy -> TransactionEncoder.encode(rawTx, chainId)
+                                    else -> TransactionEncoder.encode(rawTx)
+                                }
+                                val txHash = org.web3j.crypto.Hash.sha3(txBytesWithoutSig)
+                                val rawSig = nativeEvmSignRawHash(handle, txHash)
+                                require(rawSig.size == 65) { "EVM signature must be 65 bytes (r, s, v)" }
+                                val r = rawSig.copyOfRange(0, 32)
+                                val s = rawSig.copyOfRange(32, 64)
+                                val baseSig = Sign.SignatureData(rawSig[64], r, s)
+                                val finalSig = if (isLegacy) {
+                                    TransactionEncoder.createEip155SignatureData(baseSig, chainId)
+                                } else {
+                                    baseSig
+                                }
+                                return TransactionEncoder.encode(rawTx, finalSig)
+                            }
+                        }
+                        return block(signer)
+                    }
+                    throw IllegalStateException("Malformed native EVM signing session response")
+                } else if (res.startsWith("ERR:")) {
+                    val errMsg = res.removePrefix("ERR:")
+                    if (errMsg.contains("does not match the active wallet")) {
+                        throw IllegalArgumentException(errMsg)
+                    }
+                    throw IllegalStateException(errMsg)
+                } else {
+                    throw IllegalStateException("Unexpected native EVM signing session response")
+                }
+            } finally {
+                closed = true
+                mBytes.fill(0)
+                pBytes.fill(0)
+                sessionHandle?.let {
+                    nativeCloseEvmSigningSession(it)
+                }
+            }
+        }
+
+        var credentials: Credentials? = Credentials.create(deriveEvmKeyPair(mnemonic, passphrase))
+        var closed = false
+        return try {
+            val activeCredentials = credentials!!
+            val derivedAddress = activeCredentials.address.lowercase(Locale.ROOT)
+            if (!expectedAddress.isNullOrBlank()) {
+                require(derivedAddress.equals(expectedAddress.trim(), ignoreCase = true)) {
+                    "Derived EVM signing address does not match the active wallet"
+                }
+            }
+            val signer = object : EvmSigner {
+                override val address: String = derivedAddress
+
+                override fun signPrefixedMessage(message: ByteArray): String {
+                    check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                    val signed = Sign.signPrefixedMessage(message, activeCredentials.ecKeyPair)
+                    return encodeSignatureHex(signed)
+                }
+
+                override fun signTypedData(typedDataJson: String): String {
+                    check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                    val signed = Sign.signTypedData(typedDataJson, activeCredentials.ecKeyPair)
+                    return encodeSignatureHex(signed)
+                }
+
+                override fun signRawHash(hash32: ByteArray): String {
+                    check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                    require(hash32.size == 32) { "Hash to sign must be exactly 32 bytes" }
+                    val signed = Sign.signMessage(hash32, activeCredentials.ecKeyPair, false)
+                    return encodeSignatureHex(signed)
+                }
+
+                override fun signTransaction(rawTx: RawTransaction, chainId: Long): ByteArray {
+                    check(!closed) { "Ephemeral EVM signing session has already been closed" }
+                    return TransactionEncoder.signMessage(rawTx, chainId, activeCredentials)
+                }
+            }
+            block(signer)
+        } finally {
+            closed = true
+            credentials = null
+        }
+    }
+
+    private fun format65ByteSignature(sig65: ByteArray): String {
+        require(sig65.size == 65) { "EVM signature must be 65 bytes (r, s, v)" }
+        val rHex = sig65.copyOfRange(0, 32).joinToString("") { "%02x".format(it) }
+        val sHex = sig65.copyOfRange(32, 64).joinToString("") { "%02x".format(it) }
+        val vHex = "%02x".format(sig65[64])
+        return "0x$rHex$sHex$vHex"
+    }
+
+    private fun encodeSignatureHex(signature: Sign.SignatureData): String =
+        "0x" + Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.r), 64) +
+            Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.s), 64) +
+            String.format(Locale.ROOT, "%02x", signature.v[0].toInt() and 0xff)
 
     fun credentials(seedPhrase: String, passphrase: String = ""): Credentials =
         credentialsForSigning(seedPhrase, passphrase)
@@ -66,21 +293,7 @@ internal object EvmWalletEngine {
         }).trim().replace("\\s+".toRegex(), " ").lowercase(Locale.ROOT)
         require(mnemonic.isNotBlank()) { "Wallet recovery phrase is unavailable" }
         require(passphrase.length <= 256) { "BIP-39 passphrase is too long" }
-        val seed = CryptoUtils.mnemonicToSeed(mnemonic, passphrase)
-        val derived = try {
-            val master = Bip32ECKeyPair.generateKeyPair(seed)
-            val path = intArrayOf(
-                44 or Int.MIN_VALUE,
-                60 or Int.MIN_VALUE,
-                Int.MIN_VALUE,
-                0,
-                0
-            )
-            Bip32ECKeyPair.deriveKeyPair(master, path)
-        } finally {
-            java.util.Arrays.fill(seed, 0.toByte())
-        }
-        return Credentials.create(derived)
+        return Credentials.create(deriveEvmKeyPair(mnemonic, passphrase))
     }
 
     fun isStandardMnemonic(seedPhrase: String): Boolean {
@@ -100,106 +313,119 @@ internal object EvmWalletEngine {
             .trim().replace("\\s+".toRegex(), " ").lowercase(Locale.ROOT)
         require(mnemonic.isNotBlank()) { "Wallet recovery phrase is unavailable" }
         require(passphrase.length <= 256) { "BIP-39 passphrase is too long" }
-        val seed = CryptoUtils.mnemonicToSeed(mnemonic, passphrase)
-        val derived = try {
-            val master = Bip32ECKeyPair.generateKeyPair(seed)
-            val path = intArrayOf(
-                44 or Int.MIN_VALUE,
-                60 or Int.MIN_VALUE,
-                Int.MIN_VALUE,
-                0,
-                0
-            )
-            Bip32ECKeyPair.deriveKeyPair(master, path)
-        } finally {
-            java.util.Arrays.fill(seed, 0.toByte())
+        if (isSignerNativeLoaded) {
+            val mBytes = mnemonic.toByteArray(Charsets.UTF_8)
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
+            try {
+                val res = nativeDeriveEvmAddress(mBytes, pBytes)
+                if (res.startsWith("OK:")) {
+                    return res.substring(3).lowercase(Locale.ROOT)
+                }
+            } catch (_: Throwable) {
+            } finally {
+                mBytes.fill(0)
+                pBytes.fill(0)
+            }
         }
-        return Credentials.create(derived).address.lowercase(Locale.ROOT)
+        val derived = deriveEvmKeyPair(mnemonic, passphrase)
+        return "0x" + org.web3j.crypto.Keys.getAddress(derived.publicKey).lowercase(Locale.ROOT)
     }
 
     fun signPersonalMessage(seedPhrase: String, message: String, passphrase: String = "", account: com.example.data.AccountEntity? = null): String {
         require(message.length <= 8192) { "Message is too long" }
-        val signed = Sign.signPrefixedMessage(message.toByteArray(Charsets.UTF_8), credentialsForSigning(seedPhrase, passphrase, account).ecKeyPair)
-        return "0x" + Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signed.r), 64) +
-            Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signed.s), 64) +
-            String.format(Locale.ROOT, "%02x", signed.v[0].toInt() and 0xff)
+        return withEphemeralEvmSigner(seedPhrase, passphrase, account) { signer ->
+            signer.signPrefixedMessage(message.toByteArray(Charsets.UTF_8))
+        }
     }
 
     fun signPersonalMessageHex(seedPhrase: String, messageHex: String, passphrase: String = "", account: com.example.data.AccountEntity? = null): String {
         require(messageHex.matches(Regex("0x(?:[0-9a-fA-F]{2}){0,8192}"))) { "Invalid personal_sign message encoding" }
         val message = Numeric.hexStringToByteArray(messageHex)
-        val signature = Sign.signPrefixedMessage(message, credentialsForSigning(seedPhrase, passphrase, account).ecKeyPair)
-        return "0x" + Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.r), 64) +
-            Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.s), 64) +
-            String.format(Locale.ROOT, "%02x", signature.v[0].toInt() and 0xff)
+        return withEphemeralEvmSigner(seedPhrase, passphrase, account) { signer ->
+            signer.signPrefixedMessage(message)
+        }
     }
 
     fun signTypedData(seedPhrase: String, typedDataJson: String, passphrase: String = "", account: com.example.data.AccountEntity? = null): String {
         require(typedDataJson.length in 1..32768) { "Typed-data request is empty or too large" }
-        val signature = Sign.signTypedData(typedDataJson, credentialsForSigning(seedPhrase, passphrase, account).ecKeyPair)
-        return "0x" + Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.r), 64) +
-            Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.s), 64) +
-            String.format(Locale.ROOT, "%02x", signature.v[0].toInt() and 0xff)
+        return withEphemeralEvmSigner(seedPhrase, passphrase, account) { signer ->
+            signer.signTypedData(typedDataJson)
+        }
     }
 
     fun signEthMessage(seedPhrase: String, messageHex: String, passphrase: String = "", account: com.example.data.AccountEntity? = null): String {
         require(messageHex.matches(Regex("0x(?:[0-9a-fA-F]{2}){1,8192}"))) { "Invalid eth_sign message encoding" }
         val message = Numeric.hexStringToByteArray(messageHex)
         val hash = org.web3j.crypto.Hash.sha3(message)
-        val signature = Sign.signMessage(hash, credentialsForSigning(seedPhrase, passphrase, account).ecKeyPair, false)
-        return "0x" + Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.r), 64) +
-            Numeric.toHexStringNoPrefixZeroPadded(BigInteger(1, signature.s), 64) +
-            String.format(Locale.ROOT, "%02x", signature.v[0].toInt() and 0xff)
+        return try {
+            withEphemeralEvmSigner(seedPhrase, passphrase, account) { signer ->
+                signer.signRawHash(hash)
+            }
+        } finally {
+            hash.fill(0)
+        }
     }
 
     fun signTransaction(seedPhrase: String, network: Network, tx: JSONObject, passphrase: String = "", account: com.example.data.AccountEntity? = null): String {
-        val credentials = credentialsForSigning(seedPhrase, passphrase, account)
-        val from = tx.optString("from", "").lowercase(Locale.ROOT)
-        require(from.isBlank() || from == credentials.address.lowercase(Locale.ROOT)) {
+        val signingSeed = if (account != null) {
+            CryptoUtils.getDecryptedSeedForSigning(account)
+        } else {
+            CryptoUtils.getDecryptedSeedForSigning(seedPhrase)
+        }
+        val derivedAddress = address(signingSeed, passphrase)
+        val from = if (tx.has("from") && !tx.isNull("from")) tx.optString("from", "").lowercase(Locale.ROOT) else ""
+        require(from.isBlank() || from == derivedAddress) {
             "Transaction sender does not match the active EVM account"
         }
-        if (tx.has("chainId")) {
-            val requestedChain = tx.optString("chainId")
-            val requestedId = if (requestedChain.startsWith("0x", true)) {
-                BigInteger(requestedChain.substring(2), 16).toLong()
-            } else {
-                requestedChain.toLong()
-            }
+        if (hasNonBlankField(tx, "chainId")) {
+            val requestedId = parseQuantity(tx.optString("chainId")).toLong()
             require(requestedId == network.chainId) { "Transaction chain ID does not match the selected network" }
         }
         val to = tx.optString("to", "")
         require(to.matches(Regex("0x[0-9a-fA-F]{40}"))) { "Only standard EVM destination addresses are supported" }
         val nonce = quantity(tx, "nonce")
-        val gasLimit = quantity(tx, "gas")
+        val gasLimit = if (hasNonBlankField(tx, "gas")) quantity(tx, "gas") else quantity(tx, "gasLimit")
         val value = optionalQuantity(tx, "value")
-        val data = tx.optString("data", tx.optString("input", "0x"))
+        val rawData = when {
+            tx.has("data") && !tx.isNull("data") -> tx.optString("data")
+            tx.has("input") && !tx.isNull("input") -> tx.optString("input")
+            else -> "0x"
+        }
+        val data = if (rawData.isEmpty()) "0x" else rawData
         require(data.matches(Regex("0x(?:[0-9a-fA-F]{2})*"))) { "Invalid transaction data" }
         require(gasLimit > BigInteger.ZERO) { "Transaction gas limit must be positive" }
-        val hasEip1559Fees = tx.has("maxFeePerGas") || tx.has("maxPriorityFeePerGas")
-        if (tx.has("type")) {
+        val hasEip1559Fees = hasNonBlankField(tx, "maxFeePerGas") || hasNonBlankField(tx, "maxPriorityFeePerGas")
+        if (hasNonBlankField(tx, "type")) {
             val transactionType = optionalQuantity(tx, "type").toInt()
             require(
                 if (hasEip1559Fees) transactionType == 2 else transactionType == 0
             ) { "Only legacy type-0 and EIP-1559 type-2 transactions are supported" }
         }
         val raw = if (hasEip1559Fees) {
-            require(tx.has("maxFeePerGas") && tx.has("maxPriorityFeePerGas")) {
+            require(hasNonBlankField(tx, "maxFeePerGas") && hasNonBlankField(tx, "maxPriorityFeePerGas")) {
                 "Both EIP-1559 fee fields are required"
             }
             val maxFee = quantity(tx, "maxFeePerGas")
             val priority = quantity(tx, "maxPriorityFeePerGas")
             require(maxFee >= priority && priority >= BigInteger.ZERO) { "Invalid EIP-1559 fee values" }
-            require(!tx.has("type") || optionalQuantity(tx, "type").toInt() == 2) {
+            require(!hasNonBlankField(tx, "type") || optionalQuantity(tx, "type").toInt() == 2) {
                 "Only EIP-1559 type-2 transactions are supported"
             }
             RawTransaction.createTransaction(
                 network.chainId, nonce, gasLimit, to, value, data, priority, maxFee
             )
         } else {
-            require(tx.has("gasPrice")) { "Transaction must include gasPrice or EIP-1559 fee fields" }
+            require(hasNonBlankField(tx, "gasPrice")) { "Transaction must include gasPrice or EIP-1559 fee fields" }
             RawTransaction.createTransaction(nonce, quantity(tx, "gasPrice"), gasLimit, to, value, data)
         }
-        val signed = TransactionEncoder.signMessage(raw, network.chainId, credentials)
+        val signed = withEphemeralEvmSigner(
+            seedPhrase = signingSeed,
+            passphrase = passphrase,
+            account = account,
+            expectedAddress = derivedAddress
+        ) { signer ->
+            signer.signTransaction(raw, network.chainId)
+        }
         return Numeric.toHexString(signed)
     }
 
@@ -214,10 +440,15 @@ internal object EvmWalletEngine {
         val targetTo = toAddress.trim()
         require(targetTo.matches(Regex("0x[0-9a-fA-F]{40}"))) { "Invalid recipient EVM address" }
         require(amountTokens > 0) { "Amount must be greater than 0" }
-        val credentials = credentialsForSigning(seedPhrase, passphrase, account)
+        val signingSeed = if (account != null) {
+            CryptoUtils.getDecryptedSeedForSigning(account)
+        } else {
+            CryptoUtils.getDecryptedSeedForSigning(seedPhrase)
+        }
+        val senderAddress = address(signingSeed, passphrase)
 
-        // 1. Fetch current transaction count (nonce)
-        val nonceResp = rpc(network, "eth_getTransactionCount", org.json.JSONArray().put(credentials.address).put("pending"))
+        // 1. Fetch current transaction count (nonce) before opening any signing scope
+        val nonceResp = rpc(network, "eth_getTransactionCount", org.json.JSONArray().put(senderAddress).put("pending"))
         val nonceHex = nonceResp.optString("result", "0x0").removePrefix("0x")
         val nonce = if (nonceHex.isBlank()) BigInteger.ZERO else BigInteger(nonceHex, 16)
 
@@ -242,7 +473,14 @@ internal object EvmWalletEngine {
             targetTo,
             valueWei
         )
-        val signedMessage = TransactionEncoder.signMessage(rawTx, network.chainId, credentials)
+        val signedMessage = withEphemeralEvmSigner(
+            seedPhrase = signingSeed,
+            passphrase = passphrase,
+            account = account,
+            expectedAddress = senderAddress
+        ) { signer ->
+            signer.signTransaction(rawTx, network.chainId)
+        }
         val hexValue = Numeric.toHexString(signedMessage)
 
         // 3. Broadcast to network RPC
@@ -292,17 +530,21 @@ internal object EvmWalletEngine {
         }
     }
 
+    private fun hasNonBlankField(tx: JSONObject, key: String): Boolean =
+        tx.has(key) && !tx.isNull(key) && tx.optString(key).trim().isNotEmpty()
+
     private fun quantity(tx: JSONObject, key: String): BigInteger {
-        require(tx.has(key)) { "Missing transaction field: $key" }
-        return parseQuantity(tx.optString(key))
+        require(hasNonBlankField(tx, key)) { "Missing transaction field: $key" }
+        return parseQuantity(tx.optString(key).trim())
     }
 
     private fun optionalQuantity(tx: JSONObject, key: String, default: BigInteger = BigInteger.ZERO): BigInteger =
-        if (tx.has(key)) parseQuantity(tx.optString(key)) else default
+        if (hasNonBlankField(tx, key)) parseQuantity(tx.optString(key).trim()) else default
 
     private fun parseQuantity(value: String): BigInteger {
-        require(value.matches(Regex("0x[0-9a-fA-F]+|[0-9]+"))) { "Invalid EVM quantity" }
-        return if (value.startsWith("0x", true)) BigInteger(value.substring(2), 16) else BigInteger(value)
+        val trimmed = value.trim()
+        require(trimmed.matches(Regex("0x[0-9a-fA-F]+|[0-9]+"))) { "Invalid EVM quantity" }
+        return if (trimmed.startsWith("0x", true)) BigInteger(trimmed.substring(2), 16) else BigInteger(trimmed)
     }
 
     private fun String.toRequestBody(mediaType: okhttp3.MediaType) =

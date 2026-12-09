@@ -23,6 +23,9 @@ object KaspaPrivacyEngine {
     }
 
     @JvmStatic
+    private external fun nativeSanitizeUrl(rawUrl: String): String
+
+    @JvmStatic
     private external fun nativeIsTrackerOrAd(url: String): Boolean
 
     @JvmStatic
@@ -237,6 +240,36 @@ object KaspaPrivacyEngine {
             } catch (_: Throwable) {}
         }
         return UBlockEngine.isGoogleAccountOrAuthUrl(url)
+    }
+
+    /**
+     * Strips tracking parameters (UTM, Facebook, Google, etc.) from target URL.
+     * Uses native Rust engine when available with robust fallback.
+     */
+    fun sanitizeUrl(rawUrl: String): String {
+        if (rawUrl.isBlank()) return rawUrl
+        if (isNativeLoaded) {
+            try {
+                val sanitized = nativeSanitizeUrl(rawUrl)
+                if (sanitized.isNotBlank()) return sanitized
+            } catch (_: Throwable) {}
+        }
+        return try {
+            val uri = URI(rawUrl)
+            val query = uri.rawQuery ?: return rawUrl
+            val trackingParams = setOf(
+                "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+                "fbclid", "gclid", "gbraid", "wbraid", "msclkid", "mc_eid", "ref", "trk"
+            )
+            val filtered = query.split("&").filter { param ->
+                val key = param.substringBefore("=")
+                key !in trackingParams
+            }.joinToString("&")
+            val newQuery = if (filtered.isEmpty()) null else filtered
+            URI(uri.scheme, uri.authority, uri.rawPath, newQuery, uri.rawFragment).toString()
+        } catch (_: Throwable) {
+            rawUrl
+        }
     }
 
     /**

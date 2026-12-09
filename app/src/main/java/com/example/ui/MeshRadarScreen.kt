@@ -84,10 +84,18 @@ import androidx.compose.ui.unit.sp
 import com.example.data.PeerEntity
 import com.example.model.NetworkMetrics
 import com.example.network.NsdDiscoveryState
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicStickerBadge
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.AmberCentral
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
+import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
@@ -173,22 +181,27 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { viewModel.setTab(AppTab.BROWSER_GATEWAY) },
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 40.dp,
+                        cornerRadius = 12.dp,
                         modifier = Modifier.minimumInteractiveComponentSize()
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Back to Browser",
-                            tint = TextPrimary
+                            tint = TextPrimary,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Box(
                                 modifier = Modifier
-                                    .size(8.dp)
+                                    .size(9.dp)
                                     .clip(CircleShape)
                                     .background(
                                         when {
@@ -200,11 +213,11 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Decentralized Mesh Node",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = TextPrimary
-                                ),
+                                text = "Mesh Radar",
+                                fontFamily = FredokaDisplayFamily,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -215,16 +228,25 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                             } else {
                                 "Background-Priority Engine · KZM2 Encrypted"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(color = TextSecondary),
+                            fontFamily = JetBrainsMonoFamily,
+                            fontSize = 10.sp,
+                            color = TextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ComicIconBadgeButton(
                         onClick = { viewModel.refreshPeerLatencies() },
+                        containerColor = SurfaceCard,
+                        borderColor = ElectricCyan,
+                        sizeDp = 40.dp,
+                        cornerRadius = 12.dp,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("refresh_peers_button")
@@ -232,11 +254,16 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Probe Peer Reachability",
-                            tint = ElectricCyan
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
-                    IconButton(
+                    ComicIconBadgeButton(
                         onClick = { viewModel.toggleDaemon() },
+                        containerColor = if (metrics.isDaemonRunning) EmeraldMesh.copy(alpha = 0.16f) else AmberCentral.copy(alpha = 0.16f),
+                        borderColor = if (metrics.isDaemonRunning) EmeraldMesh else AmberCentral,
+                        sizeDp = 40.dp,
+                        cornerRadius = 12.dp,
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .testTag("toggle_daemon_button")
@@ -244,7 +271,8 @@ fun MeshRadarScreen(viewModel: DecentralViewModel, modifier: Modifier = Modifier
                         Icon(
                             imageVector = Icons.Default.PowerSettingsNew,
                             contentDescription = if (metrics.isDaemonRunning) "Stop Mesh Node" else "Start Mesh Node",
-                            tint = if (metrics.isDaemonRunning) EmeraldMesh else AmberCentral
+                            tint = if (metrics.isDaemonRunning) EmeraldMesh else AmberCentral,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -503,10 +531,20 @@ fun RealDaemonStatusCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 18.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("node_telemetry_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            1.8.dp,
+            if (isNodeActive) EmeraldMesh.copy(alpha = 0.75f) else ComicInkRim
+        )
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             Row(
@@ -523,13 +561,13 @@ fun RealDaemonStatusCard(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
                             .background(
                                 when {
-                                    isNodeActive -> EmeraldMesh.copy(alpha = 0.15f)
-                                    metrics.isDaemonRunning -> ElectricCyan.copy(alpha = 0.15f)
-                                    else -> AmberCentral.copy(alpha = 0.15f)
+                                    isNodeActive -> EmeraldMesh.copy(alpha = 0.18f)
+                                    metrics.isDaemonRunning -> ElectricCyan.copy(alpha = 0.18f)
+                                    else -> AmberCentral.copy(alpha = 0.18f)
                                 }
                             ),
                         contentAlignment = Alignment.Center
@@ -550,20 +588,24 @@ fun RealDaemonStatusCard(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = "Local Mesh Node",
+                                fontFamily = SpaceGroteskFamily,
                                 fontWeight = FontWeight.Bold,
                                 color = TextPrimary,
-                                fontSize = 14.sp
+                                fontSize = 15.sp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text(
+                            ComicStickerBadge(
                                 text = when {
                                     isNodeActive -> "ONLINE"
-                                    metrics.isDaemonRunning -> "BOUND (0 PEERS / LAN)"
+                                    metrics.isDaemonRunning -> "BOUND"
                                     else -> "STOPPED"
                                 },
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = when {
+                                accentColor = when {
+                                    isNodeActive -> EmeraldMesh
+                                    metrics.isDaemonRunning -> ElectricCyan
+                                    else -> AmberCentral
+                                },
+                                textColor = when {
                                     isNodeActive -> EmeraldMesh
                                     metrics.isDaemonRunning -> ElectricCyan
                                     else -> AmberCentral
@@ -819,15 +861,22 @@ fun MeshInternetConnectionCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 18.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("mesh_internet_connection_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
-            1.dp,
+            1.8.dp,
             if (metrics.allowInternetConnections || metrics.allowExitRelay || metrics.useExitPeerForBrowser) {
-                EmeraldMesh.copy(alpha = 0.45f)
+                EmeraldMesh.copy(alpha = 0.7f)
             } else {
-                SurfaceCardBorder
+                ComicInkRim
             }
         )
     ) {
@@ -847,8 +896,9 @@ fun MeshInternetConnectionCard(
                         } else {
                             "Nearby Network Internet Sharing"
                         },
+                        fontFamily = SpaceGroteskFamily,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp,
+                        fontSize = 15.sp,
                         color = TextPrimary
                     )
                     Text(
@@ -1378,10 +1428,17 @@ fun RealMetricTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+            .padding(end = 2.dp, bottom = 2.dp)
+            .comicPanelShadow(
+                cornerRadius = 14.dp,
+                offsetX = 2.dp,
+                offsetY = 2.dp,
+                shadowColor = ComicInkOutline
+            ),
+        shape = RoundedCornerShape(14.dp),
         color = SurfaceCard,
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        border = BorderStroke(1.6.dp, ComicInkRim)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -1394,15 +1451,16 @@ fun RealMetricTile(
             ) {
                 Text(
                     text = label,
+                    fontFamily = SpaceGroteskFamily,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = FontWeight.Bold,
                     color = TextSecondary
                 )
                 Box(
                     modifier = Modifier
                         .size(26.dp)
-                        .clip(CircleShape)
-                        .background(color.copy(alpha = 0.15f)),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(color.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -1416,7 +1474,8 @@ fun RealMetricTile(
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = value,
-                fontSize = 18.sp,
+                fontFamily = FredokaDisplayFamily,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary,
                 maxLines = 1,
@@ -1455,15 +1514,22 @@ fun RealPeerItemCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 16.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("peer_card_${peer.peerId}"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         border = BorderStroke(
-            1.dp,
+            1.75.dp,
             when {
-                peer.identityKeyChanged -> alertRed.copy(alpha = 0.7f)
-                isActiveExit -> ElectricCyan.copy(alpha = 0.65f)
-                else -> SurfaceCardBorder
+                peer.identityKeyChanged -> alertRed.copy(alpha = 0.8f)
+                isActiveExit -> ElectricCyan.copy(alpha = 0.8f)
+                else -> ComicInkRim
             }
         )
     ) {
@@ -1785,10 +1851,17 @@ fun NsdDiscoveryCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(
+                cornerRadius = 18.dp,
+                offsetX = 3.dp,
+                offsetY = 3.dp,
+                shadowColor = ComicInkOutline
+            )
             .testTag("nsd_discovery_card"),
         colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, SurfaceCardBorder)
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.8.dp, ComicInkRim)
     ) {
         Column(
             modifier = Modifier
@@ -1806,9 +1879,9 @@ fun NsdDiscoveryCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(EmeraldMesh.copy(alpha = 0.15f)),
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(EmeraldMesh.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
@@ -1822,8 +1895,9 @@ fun NsdDiscoveryCard(
                     Column {
                         Text(
                             text = "mDNS / NSD Local Discovery",
+                            fontFamily = SpaceGroteskFamily,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             color = TextPrimary
                         )
                         Text(

@@ -115,9 +115,6 @@ pub const ESSENTIAL_WEB_DOMAINS: &[&str] = &[
     "googleusercontent.com",
     "recaptcha.net",
     "www.recaptcha.net",
-    "googletagmanager.com",
-    "googletagservices.com",
-    "google-analytics.com",
     "fonts.googleapis.com",
     "fonts.gstatic.com",
     "cdnjs.cloudflare.com",
@@ -140,6 +137,9 @@ pub const ESSENTIAL_WEB_DOMAINS: &[&str] = &[
     "w3.org",
     "kaspa.org",
     "kas.pa",
+    "kaspa.stream",
+    "kaspanet.io",
+    "kns.domains",
     "youtube.com",
     "m.youtube.com",
     "www.youtube.com",
@@ -282,7 +282,7 @@ impl PrivacyGuard {
         clean
     }
 
-    /// Fast host extraction without memory allocations
+    /// Fast host extraction without memory allocations, handling userinfo and IPv6 brackets
     pub fn extract_host_fast(url: &str) -> Option<String> {
         let scheme_end = url.find("://");
         let start = match scheme_end {
@@ -302,18 +302,86 @@ impl PrivacyGuard {
             }
         }
 
-        let host_slice = &slice[..end];
-        let colon = host_slice.find(':');
-        let final_host = match colon {
-            Some(c_idx) => &host_slice[..c_idx],
-            None => host_slice,
+        let authority = &slice[..end];
+        let host_port = match authority.rfind('@') {
+            Some(at) => &authority[at + 1..],
+            None => authority,
         };
 
-        if final_host.is_empty() {
+        let host = if let Some(stripped) = host_port.strip_prefix('[') {
+            match stripped.find(']') {
+                Some(close) => &stripped[..close],
+                None => return None,
+            }
+        } else {
+            match host_port.find(':') {
+                Some(c_idx) => &host_port[..c_idx],
+                None => host_port,
+            }
+        };
+
+        let clean = host.trim().trim_end_matches('.');
+        if clean.is_empty() {
             None
         } else {
-            Some(final_host.to_lowercase())
+            Some(clean.to_lowercase())
         }
+    }
+
+    /// Checks if a host is loopback, RFC1918 private, link-local, or local domain name.
+    pub fn is_loopback_or_private_host(host: &str) -> bool {
+        let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']').to_lowercase();
+        if trimmed.is_empty() {
+            return true;
+        }
+
+        if trimmed == "localhost"
+            || trimmed.ends_with(".localhost")
+            || trimmed.ends_with(".local")
+            || trimmed.ends_with(".internal")
+            || trimmed.ends_with(".lan")
+            || trimmed.ends_with(".home.arpa")
+        {
+            return true;
+        }
+
+        if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+            match ip {
+                std::net::IpAddr::V4(ipv4) => {
+                    ipv4.is_loopback()
+                        || ipv4.is_private()
+                        || ipv4.is_link_local()
+                        || ipv4.is_broadcast()
+                        || ipv4.is_documentation()
+                        || ipv4.is_unspecified()
+                }
+                std::net::IpAddr::V6(ipv6) => {
+                    ipv6.is_loopback()
+                        || ipv6.is_unspecified()
+                        || (ipv6.octets()[0] & 0xfe == 0xfc)
+                        || (ipv6.octets()[0] == 0xfe && (ipv6.octets()[1] & 0xc0) == 0x80)
+                }
+            }
+        } else {
+            false
+        }
+    }
+
+    /// Validates whether a URL has a public HTTP/HTTPS scheme and is not targeted at private/loopback infrastructure.
+    pub fn is_public_http_url(url_str: &str) -> bool {
+        if let Ok(parsed) = Url::parse(url_str) {
+            let scheme = parsed.scheme();
+            if scheme != "http" && scheme != "https" {
+                return false;
+            }
+            if let Some(host) = parsed.host_str() {
+                if host.is_empty() {
+                    return false;
+                }
+                return !Self::is_loopback_or_private_host(host);
+            }
+        }
+        false
     }
 
     /// Checks if a host belongs to Google Account login, profile, authentication or identity services.
@@ -614,5 +682,27 @@ mod tests {
         assert!(PrivacyGuard::is_tracker_or_ad("https://google-analytics.com/analytics.js"));
         assert!(!PrivacyGuard::is_tracker_or_ad("https://accounts.google.com/signin"));
         assert!(!PrivacyGuard::is_tracker_or_ad("https://kaspa.org/index.html"));
+    }
+
+    #[test]
+    fn test_is_loopback_or_private_host() {
+        assert!(PrivacyGuard::is_loopback_or_private_host("localhost"));
+        assert!(PrivacyGuard::is_loopback_or_private_host("127.0.0.1"));
+        assert!(PrivacyGuard::is_loopback_or_private_host("192.168.1.1"));
+        assert!(PrivacyGuard::is_loopback_or_private_host("10.0.0.1"));
+        assert!(PrivacyGuard::is_loopback_or_private_host("::1"));
+        assert!(PrivacyGuard::is_loopback_or_private_host("my-service.local"));
+        assert!(!PrivacyGuard::is_loopback_or_private_host("kaspa.org"));
+        assert!(!PrivacyGuard::is_loopback_or_private_host("1.1.1.1"));
+    }
+
+    #[test]
+    fn test_is_public_http_url() {
+        assert!(PrivacyGuard::is_public_http_url("https://kaspa.org/whitepaper"));
+        assert!(PrivacyGuard::is_public_http_url("http://example.com"));
+        assert!(!PrivacyGuard::is_public_http_url("http://localhost:8080"));
+        assert!(!PrivacyGuard::is_public_http_url("http://127.0.0.1:3000/api"));
+        assert!(!PrivacyGuard::is_public_http_url("ftp://kaspa.org"));
+        assert!(!PrivacyGuard::is_public_http_url("javascript:alert(1)"));
     }
 }

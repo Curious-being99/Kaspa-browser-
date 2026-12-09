@@ -742,16 +742,43 @@ object KaspaTransactionEngine {
     fun signTransaction(
         tx: KaspaTransaction,
         utxoEntries: List<KaspaUtxoEntry>,
-        privateKey: BigInteger
+        signer: CryptoUtils.KaspaSighashSigner
     ): KaspaTransaction {
         require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
 
         for (i in tx.inputs.indices) {
             val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-            val sig64Hex = CryptoUtils.signSchnorr(privateKey, sighash)
+            val sig64Hex = signer.signSighash(sighash)
+            require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, signer.publicKeyBytes)) {
+                "Input $i signature failed local Schnorr verification"
+            }
             // Kaspa P2PK Schnorr signature script format:
             // 0x41 (OP_DATA_65) + 64-byte Schnorr sig (128 hex chars) + 0x01 (SIGHASH_ALL)
             tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
+        }
+
+        tx.mass = calculateMass(tx)
+        return tx
+    }
+
+    fun signTransaction(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>,
+        privateKey: BigInteger
+    ): KaspaTransaction {
+        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
+
+        val secretBytes32 = CryptoUtils.to32ByteArray(privateKey)
+        try {
+            for (i in tx.inputs.indices) {
+                val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
+                val sig64Hex = CryptoUtils.signSchnorr(secretBytes32, sighash)
+                // Kaspa P2PK Schnorr signature script format:
+                // 0x41 (OP_DATA_65) + 64-byte Schnorr sig (128 hex chars) + 0x01 (SIGHASH_ALL)
+                tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
+            }
+        } finally {
+            secretBytes32.fill(0)
         }
 
         tx.mass = calculateMass(tx)
@@ -765,16 +792,43 @@ object KaspaTransactionEngine {
     fun signUserInputsOnly(
         tx: KaspaTransaction,
         utxoEntries: List<KaspaUtxoEntry>,
-        privateKey: BigInteger
+        signer: CryptoUtils.KaspaSighashSigner
     ): KaspaTransaction {
         require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
 
         for (i in tx.inputs.indices) {
             if (tx.inputs[i].signatureScript.isEmpty()) {
                 val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-                val sig64Hex = CryptoUtils.signSchnorr(privateKey, sighash)
+                val sig64Hex = signer.signSighash(sighash)
+                require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, signer.publicKeyBytes)) {
+                    "Input $i signature failed local Schnorr verification"
+                }
                 tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
             }
+        }
+
+        tx.mass = calculateMass(tx)
+        return tx
+    }
+
+    fun signUserInputsOnly(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>,
+        privateKey: BigInteger
+    ): KaspaTransaction {
+        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
+
+        val secretBytes32 = CryptoUtils.to32ByteArray(privateKey)
+        try {
+            for (i in tx.inputs.indices) {
+                if (tx.inputs[i].signatureScript.isEmpty()) {
+                    val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
+                    val sig64Hex = CryptoUtils.signSchnorr(secretBytes32, sighash)
+                    tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
+                }
+            }
+        } finally {
+            secretBytes32.fill(0)
         }
 
         tx.mass = calculateMass(tx)

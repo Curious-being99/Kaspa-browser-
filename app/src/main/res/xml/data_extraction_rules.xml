@@ -1,27 +1,71 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
-        <!-- Exclude sensitive wallet database and credentials from automatic cloud backups -->
+        <!-- Exclude local Room database containing encrypted wallet seeds, credentials, 2FA secrets, peer keys, and traffic audits -->
         <exclude domain="database" path="decentralnet_db"/>
         <exclude domain="database" path="decentralnet_db-shm"/>
         <exclude domain="database" path="decentralnet_db-wal"/>
         <exclude domain="database" path="decentralnet_db-journal"/>
+
+        <!-- Exclude wallet security locks, passphrases, node keys, dApp permissions, and credential stores -->
+        <exclude domain="sharedpref" path="kaspa_wallet_security.xml"/>
+        <exclude domain="sharedpref" path="evm_passphrase_vault.xml"/>
         <exclude domain="sharedpref" path="kaspa_node_prefs.xml"/>
         <exclude domain="sharedpref" path="app_prefs.xml"/>
+        <exclude domain="sharedpref" path="dapp_wallet_permissions.xml"/>
+        <exclude domain="sharedpref" path="evm_dapp_permissions.xml"/>
+        <exclude domain="sharedpref" path="evm_wallet_network.xml"/>
+        <exclude domain="sharedpref" path="evm_dapp_chains.xml"/>
+        <exclude domain="sharedpref" path="kcc20_tracked_contracts_prefs.xml"/>
+        <exclude domain="sharedpref" path="krc20_pinned_tokens_prefs.xml"/>
+        <exclude domain="sharedpref" path="kazium_authenticator_2fa_vault.xml"/>
+        <exclude domain="sharedpref" path="kazium_browser_app_lock.xml"/>
+        <exclude domain="sharedpref" path="kazium_password_csprng_state.xml"/>
+        <exclude domain="sharedpref" path="kaspa_browser_settings.xml"/>
+        <exclude domain="sharedpref" path="kaspa_password_alerts.xml"/>
+        <exclude domain="sharedpref" path="kaspa_peer_key_pins.xml"/>
+        <exclude domain="sharedpref" path="si_agent_groq.xml"/>
         <exclude domain="sharedpref" path="browser_installed_pwas.xml"/>
+        <exclude domain="sharedpref" path="kaspa_proxy_prefs.xml"/>
+        <exclude domain="sharedpref" path="kazium_si_agent_prefs.xml"/>
+        <exclude domain="sharedpref" path="si_agent_learned_knowledge.xml"/>
+        <exclude domain="sharedpref" path="si_agent_conversation_memory.xml"/>
+
         <!-- Exclude WebView cookies, local storage, and website cache from cloud backup -->
         <exclude domain="root" path="app_webview"/>
         <exclude domain="file" path="app_webview"/>
     </cloud-backup>
     <device-transfer>
-        <!-- Exclude database and settings from device-to-device transfers to prevent key leakage -->
+        <!-- Exclude local Room database from device-to-device transfer -->
         <exclude domain="database" path="decentralnet_db"/>
         <exclude domain="database" path="decentralnet_db-shm"/>
         <exclude domain="database" path="decentralnet_db-wal"/>
         <exclude domain="database" path="decentralnet_db-journal"/>
+
+        <!-- Exclude wallet security locks, passphrases, node keys, dApp permissions, and credential stores from device transfer -->
+        <exclude domain="sharedpref" path="kaspa_wallet_security.xml"/>
+        <exclude domain="sharedpref" path="evm_passphrase_vault.xml"/>
         <exclude domain="sharedpref" path="kaspa_node_prefs.xml"/>
         <exclude domain="sharedpref" path="app_prefs.xml"/>
+        <exclude domain="sharedpref" path="dapp_wallet_permissions.xml"/>
+        <exclude domain="sharedpref" path="evm_dapp_permissions.xml"/>
+        <exclude domain="sharedpref" path="evm_wallet_network.xml"/>
+        <exclude domain="sharedpref" path="evm_dapp_chains.xml"/>
+        <exclude domain="sharedpref" path="kcc20_tracked_contracts_prefs.xml"/>
+        <exclude domain="sharedpref" path="krc20_pinned_tokens_prefs.xml"/>
+        <exclude domain="sharedpref" path="kazium_authenticator_2fa_vault.xml"/>
+        <exclude domain="sharedpref" path="kazium_browser_app_lock.xml"/>
+        <exclude domain="sharedpref" path="kazium_password_csprng_state.xml"/>
+        <exclude domain="sharedpref" path="kaspa_browser_settings.xml"/>
+        <exclude domain="sharedpref" path="kaspa_password_alerts.xml"/>
+        <exclude domain="sharedpref" path="kaspa_peer_key_pins.xml"/>
+        <exclude domain="sharedpref" path="si_agent_groq.xml"/>
         <exclude domain="sharedpref" path="browser_installed_pwas.xml"/>
+        <exclude domain="sharedpref" path="kaspa_proxy_prefs.xml"/>
+        <exclude domain="sharedpref" path="kazium_si_agent_prefs.xml"/>
+        <exclude domain="sharedpref" path="si_agent_learned_knowledge.xml"/>
+        <exclude domain="sharedpref" path="si_agent_conversation_memory.xml"/>
+
         <!-- Exclude WebView cookies, local storage, and website cache from device transfer -->
         <exclude domain="root" path="app_webview"/>
         <exclude domain="file" path="app_webview"/>

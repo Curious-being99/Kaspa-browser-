@@ -23,7 +23,7 @@ import com.example.MainActivity
 import com.example.data.KaspaNewsItem
 import com.example.data.fetchLatestKaspaFeeds
 import com.example.data.getKaspaNewsDeduplicationKey
-import com.example.network.EmbeddedRustSearchEngine
+import com.example.network.KaspaPrivacyEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -284,7 +284,7 @@ class KaspaNewsNotificationWorker(
         }
 
         internal fun normalizeUrlKey(rawUrl: String): String {
-            return EmbeddedRustSearchEngine.sanitizeUrl(rawUrl)
+            return KaspaPrivacyEngine.sanitizeUrl(rawUrl)
                 .trim()
                 .substringBefore('#')
                 .trimEnd('/')

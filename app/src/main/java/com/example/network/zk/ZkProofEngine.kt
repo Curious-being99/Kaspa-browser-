@@ -88,11 +88,15 @@ object ZkProofEngine {
 
         // 2. Prover picks random ephemeral scalar v in [1, n-1]
         var v: BigInteger
-        do {
-            val vBytes = ByteArray(32)
-            secureRandom.nextBytes(vBytes)
-            v = BigInteger(1, vBytes).mod(n)
-        } while (v <= BigInteger.ZERO)
+        val vBytes = ByteArray(32)
+        try {
+            do {
+                secureRandom.nextBytes(vBytes)
+                v = BigInteger(1, vBytes).mod(n)
+            } while (v <= BigInteger.ZERO)
+        } finally {
+            vBytes.fill(0)
+        }
 
         // 3. Prover computes commitment point R = v · G
         val commitmentR = CryptoUtils.pointMultiply(v, CryptoUtils.ECPoint.G)

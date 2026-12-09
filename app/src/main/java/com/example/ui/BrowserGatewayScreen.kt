@@ -241,12 +241,22 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.material3.minimumInteractiveComponentSize
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicPanelCard
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.ComicStickerBadge
+import com.example.ui.components.comicPanelShadow
 import com.example.ui.theme.AmberCentral
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldMesh
+import com.example.ui.theme.FredokaDisplayFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianBg
+import com.example.ui.theme.PlusJakartaSansFamily
 import com.example.ui.theme.RedTamper
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
@@ -1503,17 +1513,17 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("browser_address_bar"),
-                color = topBarSurfaceColor,
-                tonalElevation = 6.dp,
-                shadowElevation = 4.dp
+                color = if (browserTheme == "oled_obsidian" || browserTheme == "pure_white") topBarSurfaceColor else SurfaceDark,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp
             ) {
-                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)) {
+                Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     if (isInputFocused) {
-                    // FOCUSED SEARCH HEADER (Industry Standard Chrome/Safari/Brave UX)
+                    // FOCUSED SEARCH HEADER (Cel-Shaded Comic Omnibox)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .height(50.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(
@@ -1538,15 +1548,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         Spacer(modifier = Modifier.width(4.dp))
 
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = SurfaceCard,
-                            border = if (isKaspaAddress) {
-                                androidx.compose.foundation.BorderStroke(1.25.dp, KaspaTea)
-                            } else {
-                                androidx.compose.foundation.BorderStroke(0.85.dp, ElectricCyan.copy(alpha = 0.65f))
-                            },
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = 1.8.dp,
+                                color = if (isKaspaAddress) KaspaTea else ElectricCyan
+                            ),
                             modifier = Modifier
                                 .weight(1f)
+                                .padding(end = 2.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 16.dp, offsetX = 2.dp, offsetY = 3.dp)
                                 .height(44.dp)
                         ) {
                             Row(
@@ -1731,11 +1742,12 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 4.dp, start = 40.dp, end = 4.dp, bottom = 2.dp)
+                                    .padding(top = 4.dp, start = 40.dp, end = 6.dp, bottom = 4.dp)
+                                    .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
                                     .testTag("kaspa_address_detected_banner"),
                                 shape = RoundedCornerShape(10.dp),
                                 color = SurfaceElevated,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, KaspaTea.copy(alpha = 0.6f))
+                                border = androidx.compose.foundation.BorderStroke(1.5.dp, KaspaTea)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1757,15 +1769,17 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "Valid ${valResult.networkName} • ${valResult.addressType}",
+                                            fontFamily = SpaceGroteskFamily,
                                             color = KaspaTea,
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                     Text(
                                         text = if (valResult.checksumValid) "Checksum Verified ✓" else "Format Valid ✓",
+                                        fontFamily = JetBrainsMonoFamily,
                                         color = EmeraldMesh,
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
@@ -1779,7 +1793,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp),
+                            .height(50.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (currentResource != null) {
@@ -1823,16 +1837,17 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                         // Main URL Pill Container
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = SurfaceCard,
-                            border = if (isKaspaAddress) {
-                                androidx.compose.foundation.BorderStroke(1.dp, KaspaTea.copy(alpha = 0.75f))
-                            } else {
-                                androidx.compose.foundation.BorderStroke(0.75.dp, Color.White.copy(alpha = 0.09f))
-                            },
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = 1.75.dp,
+                                color = if (isKaspaAddress) KaspaTea else ComicInkRim
+                            ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp)
+                                .padding(end = 2.dp, bottom = 3.dp)
+                                .comicPanelShadow(cornerRadius = 16.dp, offsetX = 2.dp, offsetY = 3.dp)
+                                .height(43.dp)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     isInputFocused = true
@@ -2067,34 +2082,26 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                         Spacer(modifier = Modifier.width(4.dp))
 
-                        Surface(
-                            shape = CircleShape,
-                            color = SurfaceCard,
-                            border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder),
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .clickable {
-                                    viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
-                                }
-                                .testTag("quick_wallet_button")
+                        ComicIconBadgeButton(
+                            onClick = {
+                                viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
+                            },
+                            containerColor = SurfaceCard,
+                            borderColor = KaspaTea,
+                            cornerRadius = 11.dp,
+                            sizeDp = 34.dp,
+                            modifier = Modifier.testTag("quick_wallet_button")
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.AccountBalanceWallet,
-                                    contentDescription = "Open Wallet",
-                                    tint = KaspaTea,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.AccountBalanceWallet,
+                                contentDescription = "Open Wallet",
+                                tint = KaspaTea,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
 
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(2.dp))
 
-
-
-                        Spacer(modifier = Modifier.width(4.dp))
-                        
                         Box(contentAlignment = Alignment.TopEnd) {
                             if (currentResource != null) {
                                 IconButton(
@@ -2121,7 +2128,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 maxMenuHeight = 740.dp,
                                 offset = androidx.compose.ui.unit.DpOffset(x = 0.dp, y = 4.dp),
                                 scrollState = browserMenuScrollState,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder),
+                                border = androidx.compose.foundation.BorderStroke(1.75.dp, ComicInkRim),
                                 modifier = Modifier.testTag("three_dots_menu_popup")
                             ) {
                                 if (urlInput.isNotEmpty()) {
@@ -5982,32 +5989,45 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { showTabSwitcher = false }) {
+                    ComicIconBadgeButton(
+                        onClick = { showTabSwitcher = false },
+                        containerColor = SurfaceCard,
+                        borderColor = ComicInkRim,
+                        sizeDp = 38.dp
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Close",
-                            tint = TextPrimary
+                            tint = TextPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                     Text(
                         text = "${maxOf(1, tabs.size)} open tabs",
-                        fontSize = 18.sp,
+                        fontFamily = FredokaDisplayFamily,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
-                    IconButton(onClick = {
-                        viewModel.createNewTab()
-                        showTabSwitcher = false
-                    }) {
+                    ComicIconBadgeButton(
+                        onClick = {
+                            viewModel.createNewTab()
+                            showTabSwitcher = false
+                        },
+                        containerColor = ElectricCyan,
+                        borderColor = ComicInkOutline,
+                        sizeDp = 38.dp
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "New Tab",
-                            tint = ElectricCyan
+                            tint = ComicInkOutline,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                HorizontalDivider(color = SurfaceCardBorder, thickness = 1.dp)
+                HorizontalDivider(color = ComicInkOutline, thickness = 2.dp)
 
                 // Grid of open tabs
                 LazyVerticalGrid(
@@ -6021,21 +6041,20 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 ) {
                     items(tabs) { tab ->
                         val isActive = tab.id == activeTabId
-                        Surface(
+                        ComicPanelCard(
+                            onClick = {
+                                viewModel.setActiveTab(tab.id)
+                                showTabSwitcher = false
+                            },
+                            containerColor = if (isActive) SurfaceCard else SurfaceDark,
+                            borderColor = if (isActive) ElectricCyan else ComicInkRim,
+                            cornerRadius = 14.dp,
+                            borderWidth = 2.dp,
+                            shadowOffset = 3.dp,
+                            accentStripeColor = if (isActive) ElectricCyan else SurfaceCardBorder,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(130.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (isActive) 2.dp else 1.dp,
-                                    color = if (isActive) ElectricCyan else SurfaceCardBorder,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    viewModel.setActiveTab(tab.id)
-                                    showTabSwitcher = false
-                                },
-                            color = if (isActive) SurfaceCard else SurfaceDark
+                                .height(134.dp)
                         ) {
                             Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
                                 Column(
@@ -6043,31 +6062,41 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     verticalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                        // Tab Page Title
                                         Text(
                                             text = tab.title,
+                                            fontFamily = SpaceGroteskFamily,
                                             color = TextPrimary,
-                                            fontSize = 13.sp,
+                                            fontSize = 13.5.sp,
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        // Tab URL
                                         Text(
                                             text = if (tab.url.isEmpty()) "Home screen" else tab.url,
+                                            fontFamily = JetBrainsMonoFamily,
                                             color = TextMuted,
-                                            fontSize = 11.sp,
+                                            fontSize = 10.5.sp,
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    
-                                    // Close Tab Button (Bottom-Right aligned inside the card)
+
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (isActive) {
+                                            ComicStickerBadge(
+                                                text = "ACTIVE",
+                                                accentColor = ElectricCyan,
+                                                containerColor = ElectricCyan.copy(alpha = 0.16f),
+                                                textColor = ElectricCyan
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.width(1.dp))
+                                        }
                                         IconButton(
                                             onClick = { viewModel.closeTab(tab.id) },
                                             modifier = Modifier.size(28.dp)
@@ -6089,30 +6118,31 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 // Bottom New Tab CTA bar
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    color = SurfaceDark,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
+                    color = SurfaceDark
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Button(
-                            onClick = {
-                                viewModel.createNewTab()
-                                showTabSwitcher = false
-                            },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = ElectricCyan,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        HorizontalDivider(color = ComicInkOutline, thickness = 2.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalArrangement = Arrangement.Center
                         ) {
-                            Icon(imageVector = Icons.Default.Add, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("New Tab", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            ComicPressButton(
+                                onClick = {
+                                    viewModel.createNewTab()
+                                    showTabSwitcher = false
+                                },
+                                containerColor = ElectricCyan,
+                                contentColor = ComicInkOutline,
+                                cornerRadius = 14.dp,
+                                shadowOffset = 3.dp,
+                                modifier = Modifier.fillMaxWidth().height(50.dp)
+                            ) {
+                                Icon(imageVector = Icons.Default.Add, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("New Tab", fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
                         }
                     }
                 }
@@ -7102,28 +7132,35 @@ fun SpeedDialCircleItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .then(clickModifier)
-            .width(54.dp)
+            .width(56.dp)
             .padding(vertical = 2.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(36.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.White.copy(alpha = 0.04f))
-                .border(0.65.dp, Color.White.copy(alpha = 0.09f), RoundedCornerShape(10.dp)),
+                .size(39.dp)
+                .comicPanelShadow(
+                    cornerRadius = 12.dp,
+                    offsetX = 2.dp,
+                    offsetY = 2.dp,
+                    shadowColor = ComicInkOutline
+                )
+                .clip(RoundedCornerShape(12.dp))
+                .background(SurfaceDark)
+                .border(1.6.dp, iconColor.copy(alpha = 0.65f), RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center
         ) {
             iconContent()
         }
-        Spacer(modifier = Modifier.height(4.dp))
+        Spacer(modifier = Modifier.height(5.dp))
         Text(
             text = label,
+            fontFamily = SpaceGroteskFamily,
             fontSize = 9.5.sp,
             letterSpacing = 0.1.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = TextPrimary.copy(alpha = 0.88f),
-            fontWeight = FontWeight.Medium
+            color = TextPrimary,
+            fontWeight = FontWeight.Bold
         )
         if (!sublabel.isNullOrBlank()) {
             Text(
@@ -7145,13 +7182,14 @@ fun DiscoverFeedCard(
     category: String,
     onClick: () -> Unit
 ) {
-    Card(
+    ComicPanelCard(
         onClick = onClick,
-        colors = CardDefaults.cardColors(containerColor = SurfaceDark),
-        border = CardDefaults.outlinedCardBorder().copy(
-            brush = androidx.compose.ui.graphics.SolidColor(SurfaceCardBorder.copy(alpha = 0.6f))
-        ),
-        shape = RoundedCornerShape(16.dp),
+        containerColor = SurfaceCard,
+        borderColor = ComicInkRim,
+        cornerRadius = 16.dp,
+        borderWidth = 1.75.dp,
+        shadowOffset = 3.dp,
+        accentStripeColor = ElectricCyan,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -7160,27 +7198,27 @@ fun DiscoverFeedCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = category,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = ElectricCyan,
-                    letterSpacing = 1.sp
+                ComicStickerBadge(
+                    text = category.uppercase(),
+                    accentColor = ElectricCyan,
+                    containerColor = SurfaceDark,
+                    textColor = ElectricCyan
                 )
                 Icon(
                     imageVector = Icons.Default.OpenInBrowser,
                     contentDescription = null,
-                    tint = TextMuted,
-                    modifier = Modifier.size(14.dp)
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(16.dp)
                 )
             }
             Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = title,
-                fontSize = 14.sp,
+                fontFamily = SpaceGroteskFamily,
+                fontSize = 14.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary,
-                lineHeight = 18.sp
+                lineHeight = 19.sp
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -8143,7 +8181,7 @@ fun KaspaNewsSection(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val categories = listOf(
@@ -8156,22 +8194,20 @@ fun KaspaNewsSection(
                 categories.forEach { (catKey, catLabel) ->
                     val isSelected = if (catKey == "All") selectedFilter == null else selectedFilter == catKey
                     Surface(
-                        shape = RoundedCornerShape(8.dp),
+                        shape = RoundedCornerShape(10.dp),
                         color = if (isSelected) {
-                            colorScheme.primary.copy(alpha = 0.16f)
+                            ElectricCyan
                         } else {
-                            colorScheme.surfaceContainer.copy(alpha = 0.85f)
+                            SurfaceCard
                         },
                         border = androidx.compose.foundation.BorderStroke(
-                            width = if (isSelected) 0.9.dp else 0.75.dp,
-                            color = if (isSelected) {
-                                colorScheme.primary.copy(alpha = 0.60f)
-                            } else {
-                                colorScheme.onSurface.copy(alpha = 0.10f)
-                            }
+                            width = 1.5.dp,
+                            color = if (isSelected) ComicInkOutline else ComicInkRim
                         ),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .padding(end = 2.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .clickable {
                                 selectedFilter = if (catKey == "All" || selectedFilter == catKey) null else catKey
                             }
@@ -8179,15 +8215,15 @@ fun KaspaNewsSection(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         ) {
                             when (catKey) {
                                 "Reddit" -> {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_reddit_logo),
                                         contentDescription = null,
-                                        tint = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(9.5.dp)
+                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                        modifier = Modifier.size(10.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                 }
@@ -8195,8 +8231,8 @@ fun KaspaNewsSection(
                                     Icon(
                                         painter = painterResource(R.drawable.ic_github_logo),
                                         contentDescription = null,
-                                        tint = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(9.5.dp)
+                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                        modifier = Modifier.size(10.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                 }
@@ -8204,18 +8240,19 @@ fun KaspaNewsSection(
                                     Icon(
                                         painter = painterResource(R.drawable.ic_youtube_logo),
                                         contentDescription = null,
-                                        tint = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(9.5.dp)
+                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                        modifier = Modifier.size(10.dp)
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                 }
                             }
                             Text(
                                 text = catLabel,
-                                fontSize = 10.sp,
-                                letterSpacing = 0.1.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
+                                fontFamily = SpaceGroteskFamily,
+                                fontSize = 10.5.sp,
+                                letterSpacing = 0.2.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) ComicInkOutline else TextSecondary,
                                 maxLines = 1
                             )
                         }
@@ -8226,40 +8263,38 @@ fun KaspaNewsSection(
             Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
-                    .width(0.75.dp)
-                    .height(16.dp)
-                    .background(colorScheme.onSurface.copy(alpha = 0.12f))
+                    .width(1.5.dp)
+                    .height(18.dp)
+                    .background(ComicInkRim)
             )
             Spacer(modifier = Modifier.width(4.dp))
 
             // Working feed refresh button anchored inline with category controls
             Surface(
                 onClick = { viewModel?.refreshNewsFeeds() },
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
                 color = if (isNewsRefreshing) {
-                    colorScheme.primary.copy(alpha = 0.16f)
+                    ElectricCyan
                 } else {
-                    colorScheme.surfaceContainer.copy(alpha = 0.85f)
+                    SurfaceCard
                 },
                 border = androidx.compose.foundation.BorderStroke(
-                    width = 0.75.dp,
-                    color = if (isNewsRefreshing) {
-                        colorScheme.primary.copy(alpha = 0.55f)
-                    } else {
-                        colorScheme.onSurface.copy(alpha = 0.10f)
-                    }
+                    width = 1.5.dp,
+                    color = if (isNewsRefreshing) ComicInkOutline else ComicInkRim
                 ),
                 modifier = Modifier
-                    .size(width = 30.dp, height = 28.dp)
+                    .padding(end = 2.dp, bottom = 2.dp)
+                    .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
+                    .size(width = 32.dp, height = 28.dp)
                     .testTag("news_feed_refresh_button")
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
                         contentDescription = stringResource(R.string.news_refresh_feeds),
-                        tint = if (isNewsRefreshing) colorScheme.primary else colorScheme.onSurfaceVariant,
+                        tint = if (isNewsRefreshing) ComicInkOutline else ElectricCyan,
                         modifier = Modifier
-                            .size(14.dp)
+                            .size(15.dp)
                             .graphicsLayer { rotationZ = refreshRotation }
                     )
                 }
@@ -8310,16 +8345,15 @@ fun KaspaNewsSection(
 
         if (filteredItems.isEmpty()) {
             Card(
-                colors = CardDefaults.cardColors(containerColor = colorScheme.surfaceContainer.copy(alpha = 0.88f)),
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
                 elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = androidx.compose.foundation.BorderStroke(
-                    0.75.dp,
-                    colorScheme.onSurface.copy(alpha = 0.12f)
-                ),
-                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.6.dp, ComicInkRim),
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp)
+                    .padding(end = 3.dp, bottom = 3.dp)
+                    .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
             ) {
                 Box(
                     modifier = Modifier
@@ -8334,8 +8368,8 @@ fun KaspaNewsSection(
                             stringResource(R.string.news_empty_category)
                         },
                         fontFamily = JetBrainsMonoFamily,
-                        color = colorScheme.onSurfaceVariant,
-                        fontSize = 11.sp,
+                        color = TextSecondary,
+                        fontSize = 11.5.sp,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
@@ -8379,26 +8413,25 @@ fun KaspaNewsSection(
 
             if (filteredItems.size > visibleItemCount) {
                 Spacer(modifier = Modifier.height(12.dp))
-                OutlinedButton(
+                ComicPressButton(
                     onClick = { visibleItemCount += 15 },
-                    shape = RoundedCornerShape(10.dp),
-                    border = androidx.compose.foundation.BorderStroke(0.75.dp, colorScheme.onSurface.copy(alpha = 0.14f)),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                        contentColor = colorScheme.onSurface
-                    ),
+                    containerColor = SurfaceCard,
+                    contentColor = ElectricCyan,
+                    borderColor = ComicInkRim,
+                    cornerRadius = 12.dp,
+                    shadowOffset = 2.5.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp)
-                        .height(40.dp)
+                        .height(44.dp)
                 ) {
                     Text(
                         text = stringResource(R.string.news_more_stories, filteredItems.size - visibleItemCount),
-                        fontFamily = JetBrainsMonoFamily,
-                        fontSize = 10.5.sp,
-                        letterSpacing = 0.8.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.primary
+                        fontFamily = SpaceGroteskFamily,
+                        fontSize = 12.sp,
+                        letterSpacing = 0.6.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = ElectricCyan
                     )
                 }
             }
@@ -8540,16 +8573,18 @@ private fun LeadEditorialNewsCard(
     val showRemoteHero = !item.imageUrl.isNullOrBlank() && !heroLoadFailed
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
-        shadowElevation = 5.dp,
+        shape = RoundedCornerShape(16.dp),
+        color = SurfaceCard,
+        shadowElevation = 0.dp,
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = brandColor.copy(alpha = 0.36f)
+            width = 1.8.dp,
+            color = brandColor.copy(alpha = 0.72f)
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 16.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable { onNavigate(item.url) }
             .testTag("news_lead_story_card")
     ) {
@@ -8745,16 +8780,18 @@ private fun PhotoFeatureNewsCard(
     var imageFailed by remember(item.imageUrl) { mutableStateOf(false) }
 
     Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = colorScheme.surfaceContainer.copy(alpha = 0.96f),
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(15.dp),
+        color = SurfaceCard,
+        shadowElevation = 0.dp,
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = colorScheme.onSurface.copy(alpha = 0.14f)
+            width = 1.75.dp,
+            color = ComicInkRim
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 15.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(15.dp))
             .clickable { onNavigate(item.url) }
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -8875,16 +8912,18 @@ fun NewsFeedCard(item: KaspaNewsItem, onNavigate: (String) -> Unit) {
     val showRemoteThumb = !item.imageUrl.isNullOrBlank() && !thumbLoadFailed
 
     Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = colorScheme.surfaceContainer.copy(alpha = 0.96f),
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(15.dp),
+        color = SurfaceCard,
+        shadowElevation = 0.dp,
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = colorScheme.onSurface.copy(alpha = 0.14f)
+            width = 1.75.dp,
+            color = ComicInkRim
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 15.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(15.dp))
             .clickable { onNavigate(item.url) }
     ) {
         Column(
@@ -9053,16 +9092,18 @@ fun YouTubeVideoCard(
     val isRecent = remember(item.epochMillis) { (System.currentTimeMillis() - item.epochMillis) < 60_000 }
 
     Surface(
-        shape = RoundedCornerShape(13.dp),
-        color = colorScheme.surfaceContainer.copy(alpha = 0.96f),
-        shadowElevation = 4.dp,
+        shape = RoundedCornerShape(15.dp),
+        color = SurfaceCard,
+        shadowElevation = 0.dp,
         border = androidx.compose.foundation.BorderStroke(
-            width = 1.dp,
-            color = if (isFeatured) brandColor.copy(alpha = 0.34f) else colorScheme.onSurface.copy(alpha = 0.14f)
+            width = 1.75.dp,
+            color = if (isFeatured) brandColor.copy(alpha = 0.72f) else ComicInkRim
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .padding(end = 3.dp, bottom = 3.dp)
+            .comicPanelShadow(cornerRadius = 15.dp, offsetX = 3.dp, offsetY = 3.dp)
+            .clip(RoundedCornerShape(15.dp))
             .testTag("news_video_card")
     ) {
         Column(
@@ -9435,10 +9476,10 @@ fun FindInPageBar(
     Surface(
         modifier = Modifier.fillMaxWidth(),
         color = SurfaceDark,
-        tonalElevation = 8.dp
+        border = androidx.compose.foundation.BorderStroke(1.5.dp, ComicInkOutline)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onClose) {
@@ -9449,8 +9490,9 @@ fun FindInPageBar(
                 onValueChange = onQueryChange,
                 modifier = Modifier
                     .weight(1f)
-                    .background(SurfaceCard, RoundedCornerShape(4.dp))
-                    .padding(8.dp),
+                    .background(SurfaceCard, RoundedCornerShape(10.dp))
+                    .border(1.5.dp, ComicInkRim, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
                 cursorBrush = SolidColor(ElectricCyan),
                 singleLine = true,
@@ -9473,14 +9515,14 @@ fun ThemeOptionCard(
     isSelected: Boolean,
     onClick: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = if (isSelected) SurfaceCard else SurfaceDark,
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, if (isSelected) ElectricCyan else SurfaceCardBorder),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+    ComicPanelCard(
+        onClick = onClick,
+        containerColor = if (isSelected) SurfaceElevated else SurfaceDark,
+        borderColor = if (isSelected) ElectricCyan else ComicInkRim,
+        cornerRadius = 12.dp,
+        borderWidth = 1.75.dp,
+        shadowOffset = 2.5.dp,
+        modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(12.dp),
@@ -9488,7 +9530,13 @@ fun ThemeOptionCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    text = title,
+                    fontFamily = SpaceGroteskFamily,
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(text = subtitle, color = TextMuted, fontSize = 12.sp)
             }

@@ -110,19 +110,29 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.ContentEntity
+import com.example.ui.components.ComicIconBadgeButton
+import com.example.ui.components.ComicPanelCard
+import com.example.ui.components.ComicPressButton
+import com.example.ui.components.comicPanelShadow
+import com.example.ui.theme.ComicInkOutline
+import com.example.ui.theme.ComicInkRim
 import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.FredokaDisplayFamily
 import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.ObsidianBg
 import com.example.ui.theme.PhotoBackgroundWrapper
 import com.example.ui.theme.PhotoThemePreferences
 import com.example.ui.theme.PhotoThemeSelectorDialog
 import com.example.ui.theme.RedTamper
+import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.SurfaceCard
 import com.example.ui.theme.SurfaceCardBorder
 import com.example.ui.theme.SurfaceDark
+import com.example.ui.theme.SurfaceElevated
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.VioletBridge
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DecentralViewModel
 
@@ -247,11 +257,11 @@ fun BrowserHomeScreen(
                 }
                 .background(Color.Transparent)
         ) {
-            // HERO AVATAR HEADER + COMPACT ELEVATED OMNIBOX
+            // HERO COMIC PANEL HEADER + CHUNKY CEL-SHADED OMNIBOX
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(152.dp)
+                    .height(160.dp)
             ) {
                 val bannerDrawables = listOf(
                     R.drawable.kaspa_hero_header_clean,
@@ -270,31 +280,24 @@ fun BrowserHomeScreen(
                     }
                 }
 
-                // Seamlessly feathered avatar backdrop layer
+                // Comic-framed hero illustration panel with crisp ink divider
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.05f to Color.Black.copy(alpha = 0.42f),
-                                    0.14f to Color.Black.copy(alpha = 0.85f),
-                                    0.22f to Color.Black,
-                                    0.58f to Color.Black,
-                                    0.78f to Color.Black.copy(alpha = 0.62f),
-                                    0.92f to Color.Black.copy(alpha = 0.16f),
-                                    1.0f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
-                        }
+                        .fillMaxWidth()
+                        .height(132.dp)
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .comicPanelShadow(
+                            cornerRadius = 18.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = ComicInkOutline
+                        )
+                        .clip(RoundedCornerShape(18.dp))
+                        .border(2.dp, ComicInkOutline, RoundedCornerShape(18.dp))
                 ) {
                     Crossfade(
                         targetState = bannerDrawables[bannerIndex],
-                        animationSpec = tween(durationMillis = 1000),
+                        animationSpec = tween(durationMillis = 900),
                         modifier = Modifier.fillMaxSize(),
                         label = "avatar_banner_carousel"
                     ) { drawableRes ->
@@ -306,128 +309,122 @@ fun BrowserHomeScreen(
                         )
                     }
 
-                    // Crisp atmospheric scrim for high typographic contrast
+                    // Crisp graphic top/bottom inked gradient keeping illustration vibrant and legible
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(
                                 Brush.verticalGradient(
-                                    0.0f to Color.Transparent,
-                                    0.08f to ObsidianBg.copy(alpha = 0.36f),
-                                    0.24f to ObsidianBg.copy(alpha = 0.50f),
-                                    0.55f to ObsidianBg.copy(alpha = 0.28f),
-                                    0.88f to ObsidianBg.copy(alpha = 0.14f),
-                                    1.0f to Color.Transparent
+                                    0.0f to ObsidianBg.copy(alpha = 0.62f),
+                                    0.42f to ObsidianBg.copy(alpha = 0.14f),
+                                    1.0f to ObsidianBg.copy(alpha = 0.72f)
                                 )
                             )
                     )
-                }
 
-                // Top Telemetry Header Bar
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Kaspa",
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.5).sp,
-                            color = Color.White
-                        )
+                    // Top Comic Brand Header & Action Badges
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 10.dp, top = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Kaspa",
+                                fontFamily = FredokaDisplayFamily,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = (-0.3).sp,
+                                color = Color.White
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Surface(
+                                onClick = onOpenShield,
+                                shape = RoundedCornerShape(8.dp),
+                                color = SurfaceDark.copy(alpha = 0.90f),
+                                border = BorderStroke(
+                                    1.4.dp,
+                                    if (incognitoMode) VioletBridge else ElectricCyan
+                                )
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(if (incognitoMode) VioletBridge else ElectricCyan)
+                                    )
+                                    Text(
+                                        text = if (incognitoMode) "INCOGNITO MESH" else "DECENTRALIZED NET",
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontSize = 9.sp,
+                                        letterSpacing = 0.7.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = TextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onOpenShield() }
-                                .padding(vertical = 2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(if (incognitoMode) Color(0xFFA78BFA) else ElectricCyan)
+                            BrowserTabSwitcherButton(
+                                tabCount = tabCount,
+                                onClick = onOpenTabSwitcher,
+                                tint = TextPrimary,
+                                testTag = "home_tab_switcher_square_button"
                             )
-                            Text(
-                                text = if (incognitoMode) "INCOGNITO MESH" else "DECENTRALIZED NET",
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 9.5.sp,
-                                letterSpacing = 0.8.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color.White.copy(alpha = 0.80f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        BrowserTabSwitcherButton(
-                            tabCount = tabCount,
-                            onClick = onOpenTabSwitcher,
-                            tint = Color.White,
-                            testTag = "home_tab_switcher_square_button"
-                        )
-
-                        Surface(
-                            onClick = onOpenSettings,
-                            shape = RoundedCornerShape(10.dp),
-                            color = Color(0xFF0C0F16).copy(alpha = 0.72f),
-                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
-                            modifier = Modifier
-                                .size(34.dp)
-                                .testTag("home_header_settings_button")
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
+                            ComicIconBadgeButton(
+                                onClick = onOpenSettings,
+                                containerColor = SurfaceDark,
+                                borderColor = ComicInkRim,
+                                cornerRadius = 11.dp,
+                                sizeDp = 34.dp,
+                                modifier = Modifier.testTag("home_header_settings_button")
+                            ) {
                                 Icon(
                                     imageVector = Icons.Default.Settings,
                                     contentDescription = "Settings & Traffic Audit",
-                                    tint = Color.White.copy(alpha = 0.92f),
-                                    modifier = Modifier.size(16.dp)
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // ELEVATED SEARCH OMNIBOX (lifted higher inside the header backdrop)
-                val omniboxBorderBrush = if (searchQuery.isNotBlank()) {
-                    Brush.horizontalGradient(
-                        listOf(
-                            ElectricCyan.copy(alpha = 0.85f),
-                            ElectricCyan.copy(alpha = 0.45f),
-                            ElectricCyan.copy(alpha = 0.85f)
-                        )
-                    )
-                } else {
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = 0.22f),
-                            Color.White.copy(alpha = 0.08f)
-                        )
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = Color(0xFF0C0F16).copy(alpha = 0.92f),
-                    border = BorderStroke(width = 0.85.dp, brush = omniboxBorderBrush),
-                    shadowElevation = 8.dp,
+                // TACTILE CEL-SHADED SEARCH OMNIBOX overlapping bottom of hero panel
+                val omniboxBorderColor = if (searchQuery.isNotBlank()) ElectricCyan else ComicInkRim
+                val omniboxShape = RoundedCornerShape(16.dp)
+                Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
                         .padding(bottom = 8.dp)
-                        .height(44.dp)
+                        .padding(end = 3.dp, bottom = 3.dp)
+                        .height(48.dp)
+                        .comicPanelShadow(
+                            cornerRadius = 16.dp,
+                            offsetX = 3.dp,
+                            offsetY = 3.dp,
+                            shadowColor = ComicInkOutline
+                        )
+                        .clip(omniboxShape)
+                        .background(SurfaceCard)
+                        .border(2.dp, omniboxBorderColor, omniboxShape)
                         .testTag("home_search_bar_container")
                 ) {
                     Row(
@@ -436,13 +433,23 @@ fun BrowserHomeScreen(
                             .padding(start = 13.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
-                            contentDescription = "Kaspa Logo",
+                        Box(
                             modifier = Modifier
-                                .size(19.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                        )
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                                .border(1.3.dp, ElectricCyan.copy(alpha = 0.75f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_kaspa_launch_square),
+                                contentDescription = "Kaspa Logo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
                         Spacer(modifier = Modifier.width(10.dp))
                         Box(
                             modifier = Modifier.weight(1f),
@@ -451,8 +458,9 @@ fun BrowserHomeScreen(
                             if (searchQuery.isEmpty()) {
                                 Text(
                                     text = "Search web, .kas, or URL",
+                                    fontFamily = SpaceGroteskFamily,
                                     color = TextSecondary.copy(alpha = 0.85f),
-                                    fontSize = 13.sp,
+                                    fontSize = 13.5.sp,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -463,7 +471,12 @@ fun BrowserHomeScreen(
                                 onValueChange = { searchQuery = it },
                                 singleLine = true,
                                 cursorBrush = SolidColor(ElectricCyan),
-                                textStyle = TextStyle(color = TextPrimary, fontSize = 13.5.sp),
+                                textStyle = TextStyle(
+                                    fontFamily = SpaceGroteskFamily,
+                                    color = TextPrimary,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                                 keyboardActions = KeyboardActions(onGo = {
                                     val trimmed = searchQuery.trim()
@@ -481,16 +494,16 @@ fun BrowserHomeScreen(
                         if (searchQuery.isNotBlank()) {
                             IconButton(
                                 onClick = { searchQuery = "" },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "Clear search",
                                     tint = TextMuted,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
-                            Spacer(modifier = Modifier.width(2.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Surface(
                                 onClick = {
                                     val trimmed = searchQuery.trim()
@@ -499,15 +512,16 @@ fun BrowserHomeScreen(
                                         onNavigate(trimmed)
                                     }
                                 },
-                                shape = RoundedCornerShape(9.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 color = ElectricCyan,
-                                modifier = Modifier.size(30.dp)
+                                border = BorderStroke(1.5.dp, ComicInkOutline),
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                                         contentDescription = "Go",
-                                        tint = ObsidianBg,
+                                        tint = ComicInkOutline,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -515,31 +529,31 @@ fun BrowserHomeScreen(
                         } else {
                             Box(
                                 modifier = Modifier
-                                    .width(0.75.dp)
-                                    .height(18.dp)
-                                    .background(Color.White.copy(alpha = 0.10f))
+                                    .width(1.5.dp)
+                                    .height(20.dp)
+                                    .background(SurfaceCardBorder)
                             )
                             Spacer(modifier = Modifier.width(2.dp))
                             IconButton(
                                 onClick = onOpenBrowser,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Search,
                                     contentDescription = "Open full address bar",
                                     tint = TextSecondary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(17.dp)
                                 )
                             }
                             IconButton(
                                 onClick = onOpenNewTab,
-                                modifier = Modifier.size(32.dp)
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Add,
                                     contentDescription = "New Tab",
-                                    tint = TextSecondary,
-                                    modifier = Modifier.size(17.dp)
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -554,7 +568,7 @@ fun BrowserHomeScreen(
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(top = 2.dp, bottom = 14.dp)
+                    .padding(top = 4.dp, bottom = 14.dp)
                     .testTag("home_scroll_feed")
             ) {
                 Box(
@@ -563,18 +577,11 @@ fun BrowserHomeScreen(
                         .testTag("home_speed_dial_dock"),
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF0C0F16).copy(alpha = 0.82f),
-                        border = BorderStroke(
-                            width = 0.75.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.13f),
-                                    Color.White.copy(alpha = 0.04f)
-                                )
-                            )
-                        ),
+                    ComicPanelCard(
+                        containerColor = SurfaceCard.copy(alpha = 0.94f),
+                        borderColor = ComicInkRim,
+                        cornerRadius = 16.dp,
+                        shadowOffset = 3.dp,
                         modifier = Modifier
                             .padding(horizontal = 14.dp)
                             .widthIn(max = 520.dp)
@@ -584,8 +591,8 @@ fun BrowserHomeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             SpeedDialCircleItem(
@@ -711,7 +718,7 @@ fun BrowserHomeScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
                 KaspaNewsSection(
                     viewModel = viewModel,
@@ -719,22 +726,22 @@ fun BrowserHomeScreen(
                 )
             }
 
-            // PRECISION BOTTOM DOCK
+            // CEL-SHADED COMIC BOTTOM DOCK
             Surface(
-                color = Color(0xFF090B10).copy(alpha = 0.96f),
+                color = SurfaceDark.copy(alpha = 0.98f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = Color.White.copy(alpha = 0.08f)
+                        thickness = 2.dp,
+                        color = ComicInkOutline
                     )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp),
+                            .height(58.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         HomeBottomNavItem(
@@ -779,7 +786,7 @@ fun BrowserHomeScreen(
                                 onDismissRequest = { showMoreMenu = false },
                                 maxMenuHeight = 740.dp,
                                 scrollState = moreMenuScrollState,
-                                border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.10f)),
+                                border = BorderStroke(1.75.dp, ComicInkRim),
                                 modifier = Modifier.testTag("home_more_menu_popup")
                             ) {
 
@@ -973,26 +980,30 @@ fun BrowserHomeScreen(
                 addShortcutUrl = "https://"
             },
             containerColor = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
-                            .background(Color(0xFF70C7BA).copy(alpha = 0.15f), CircleShape),
+                            .size(38.dp)
+                            .comicPanelShadow(cornerRadius = 11.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(ElectricCyan.copy(alpha = 0.18f))
+                            .border(1.6.dp, ElectricCyan, RoundedCornerShape(11.dp)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = null,
-                            tint = Color(0xFF70C7BA),
+                            tint = ElectricCyan,
                             modifier = Modifier.size(20.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = "Add Shortcut",
-                        fontSize = 18.sp,
+                        fontFamily = FredokaDisplayFamily,
+                        fontSize = 19.sp,
                         fontWeight = FontWeight.Bold,
                         color = TextPrimary
                     )
@@ -1019,16 +1030,16 @@ fun BrowserHomeScreen(
                             .fillMaxWidth()
                             .testTag("custom_shortcut_name_input"),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF70C7BA),
-                            unfocusedBorderColor = SurfaceCardBorder,
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = ComicInkRim,
                             focusedContainerColor = SurfaceDark,
                             unfocusedContainerColor = SurfaceDark,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary,
-                            focusedLabelColor = Color(0xFF70C7BA),
+                            focusedLabelColor = ElectricCyan,
                             unfocusedLabelColor = TextSecondary
                         ),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     )
 
                     OutlinedTextField(
@@ -1045,25 +1056,27 @@ fun BrowserHomeScreen(
                             .fillMaxWidth()
                             .testTag("custom_shortcut_url_input"),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color(0xFF70C7BA),
-                            unfocusedBorderColor = SurfaceCardBorder,
+                            focusedBorderColor = ElectricCyan,
+                            unfocusedBorderColor = ComicInkRim,
                             focusedContainerColor = SurfaceDark,
                             unfocusedContainerColor = SurfaceDark,
                             focusedTextColor = TextPrimary,
                             unfocusedTextColor = TextPrimary,
-                            focusedLabelColor = Color(0xFF70C7BA),
+                            focusedLabelColor = ElectricCyan,
                             unfocusedLabelColor = TextSecondary
                         ),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = RoundedCornerShape(12.dp)
                     )
 
                     val trimmedPreviewUrl = addShortcutUrl.trim()
                     if (trimmedPreviewUrl.length > 8 && trimmedPreviewUrl != "https://") {
                         Surface(
                             color = SurfaceDark,
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, SurfaceCardBorder),
-                            modifier = Modifier.fillMaxWidth()
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.5.dp, ComicInkRim),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .comicPanelShadow(cornerRadius = 12.dp, offsetX = 2.dp, offsetY = 2.dp)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -1079,6 +1092,8 @@ fun BrowserHomeScreen(
                                 )
                                 Text(
                                     text = if (addShortcutName.isNotBlank()) addShortcutName else trimmedPreviewUrl,
+                                    fontFamily = SpaceGroteskFamily,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
                                     color = TextPrimary,
                                     maxLines = 1,
@@ -1092,7 +1107,7 @@ fun BrowserHomeScreen(
             confirmButton = {
                 val trimmedUrl = addShortcutUrl.trim()
                 val isValid = trimmedUrl.length > 8 && trimmedUrl != "https://"
-                Button(
+                ComicPressButton(
                     onClick = {
                         val formattedUrl = if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) {
                             "https://$trimmedUrl"
@@ -1119,16 +1134,14 @@ fun BrowserHomeScreen(
                         addShortcutUrl = "https://"
                     },
                     enabled = isValid,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF70C7BA),
-                        contentColor = Color(0xFF0F111A),
-                        disabledContainerColor = Color(0xFF70C7BA).copy(alpha = 0.3f),
-                        disabledContentColor = Color.White.copy(alpha = 0.4f)
-                    ),
-                    shape = RoundedCornerShape(8.dp),
+                    containerColor = ElectricCyan,
+                    contentColor = ComicInkOutline,
+                    cornerRadius = 10.dp,
+                    shadowOffset = 2.5.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.testTag("confirm_add_shortcut_button")
                 ) {
-                    Text("Add Shortcut", fontWeight = FontWeight.Bold)
+                    Text("Add Shortcut", fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1139,7 +1152,7 @@ fun BrowserHomeScreen(
                         addShortcutUrl = "https://"
                     }
                 ) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.SemiBold, color = TextSecondary)
                 }
             }
         )
@@ -1150,11 +1163,12 @@ fun BrowserHomeScreen(
         AlertDialog(
             onDismissRequest = { shortcutToDelete = null },
             containerColor = SurfaceCard,
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(18.dp),
             title = {
                 Text(
                     text = "Remove Shortcut",
-                    fontSize = 18.sp,
+                    fontFamily = FredokaDisplayFamily,
+                    fontSize = 19.sp,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary
                 )
@@ -1167,25 +1181,25 @@ fun BrowserHomeScreen(
                 )
             },
             confirmButton = {
-                Button(
+                ComicPressButton(
                     onClick = {
                         val updated = customShortcuts.filterNot { it.id == shortcut.id }
                         customShortcuts = updated
                         CustomShortcutManager.saveShortcuts(context, updated)
                         shortcutToDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = RedTamper,
-                        contentColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(8.dp)
+                    containerColor = RedTamper,
+                    contentColor = Color.White,
+                    cornerRadius = 10.dp,
+                    shadowOffset = 2.5.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Text("Remove", fontWeight = FontWeight.Bold)
+                    Text("Remove", fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { shortcutToDelete = null }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", fontFamily = SpaceGroteskFamily, fontWeight = FontWeight.SemiBold, color = TextSecondary)
                 }
             }
         )
@@ -1224,24 +1238,28 @@ private fun HomeBottomNavItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .width(18.dp)
-                    .height(2.5.dp)
-                    .clip(RoundedCornerShape(1.25.dp))
-                    .background(ElectricCyan)
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .background(ElectricCyan.copy(alpha = 0.18f))
+                            .border(1.5.dp, ElectricCyan, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 14.dp, vertical = 5.dp)
+                    } else {
+                        Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (isSelected) ElectricCyan else TextMuted,
+                modifier = Modifier.size(22.dp)
             )
-            Spacer(modifier = Modifier.height(4.dp))
-        } else {
-            Spacer(modifier = Modifier.height(6.5.dp))
         }
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (isSelected) ElectricCyan else TextMuted,
-            modifier = Modifier.size(22.dp)
-        )
     }
 }
 
@@ -1254,52 +1272,49 @@ fun BrowserTabSwitcherButton(
     testTag: String = "tab_switcher_square_button"
 ) {
     val haptic = LocalHapticFeedback.current
-    Surface(
+    ComicIconBadgeButton(
         onClick = {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
             onClick()
         },
-        shape = RoundedCornerShape(10.dp),
-        color = Color(0xFF0C0F16).copy(alpha = 0.72f),
-        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.14f)),
-        modifier = modifier
-            .size(34.dp)
-            .testTag(testTag)
+        containerColor = SurfaceDark,
+        borderColor = ComicInkRim,
+        cornerRadius = 11.dp,
+        sizeDp = 34.dp,
+        modifier = modifier.testTag(testTag)
     ) {
-        Box(contentAlignment = Alignment.Center) {
-            Box(
-                modifier = Modifier
-                    .size(18.dp)
-                    .border(1.35.dp, tint.copy(alpha = 0.92f), RoundedCornerShape(4.5.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                val effectiveTabCount = tabCount.coerceAtLeast(1)
-                val countText = if (effectiveTabCount > 99) "99+" else effectiveTabCount.toString()
-                val textSize = when {
-                    countText.length >= 3 -> 7.sp
-                    countText.length == 2 -> 8.5.sp
-                    else -> 10.sp
-                }
-                Text(
-                    text = countText,
-                    fontFamily = JetBrainsMonoFamily,
-                    fontSize = textSize,
-                    fontWeight = FontWeight.Bold,
-                    color = tint,
-                    textAlign = TextAlign.Center,
-                    style = TextStyle(
-                        platformStyle = PlatformTextStyle(
-                            includeFontPadding = false
-                        ),
-                        lineHeight = textSize,
-                        lineHeightStyle = LineHeightStyle(
-                            alignment = LineHeightStyle.Alignment.Center,
-                            trim = LineHeightStyle.Trim.Both
-                        )
-                    ),
-                    modifier = Modifier.wrapContentSize(Alignment.Center)
-                )
+        Box(
+            modifier = Modifier
+                .size(19.dp)
+                .border(1.75.dp, tint, RoundedCornerShape(5.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            val effectiveTabCount = tabCount.coerceAtLeast(1)
+            val countText = if (effectiveTabCount > 99) "99+" else effectiveTabCount.toString()
+            val textSize = when {
+                countText.length >= 3 -> 7.sp
+                countText.length == 2 -> 8.5.sp
+                else -> 10.sp
             }
+            Text(
+                text = countText,
+                fontFamily = JetBrainsMonoFamily,
+                fontSize = textSize,
+                fontWeight = FontWeight.Bold,
+                color = tint,
+                textAlign = TextAlign.Center,
+                style = TextStyle(
+                    platformStyle = PlatformTextStyle(
+                        includeFontPadding = false
+                    ),
+                    lineHeight = textSize,
+                    lineHeightStyle = LineHeightStyle(
+                        alignment = LineHeightStyle.Alignment.Center,
+                        trim = LineHeightStyle.Trim.Both
+                    )
+                ),
+                modifier = Modifier.wrapContentSize(Alignment.Center)
+            )
         }
     }
 }

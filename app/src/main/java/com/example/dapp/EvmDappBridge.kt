@@ -54,13 +54,13 @@ internal object EvmDappBridge {
                     val loaded = if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
                     val expectedPub = account?.publicKeyHex?.trim()?.removePrefix("0x")?.removePrefix("0X")?.lowercase().orEmpty()
                     if (seedPhrase.isNotBlank() && expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-                        val derived = com.example.network.CryptoUtils.deriveKaspaKeyPair(
+                        val derivedIdentity = com.example.network.CryptoUtils.deriveKaspaPublicIdentity(
                             seedPhrase = seedPhrase,
                             prefix = "kaspa",
                             passphrase = loaded
                         )
-                        val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                        derived.wipe()
+                        val matches = derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                        java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
                         if (!matches) {
                             throw IllegalStateException(
                                 "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
@@ -184,7 +184,9 @@ internal object EvmDappBridge {
                     }
                     executor.execute {
                         val weiResult = runCatching {
-                            val rawBalance = rpc(chain, "eth_getBalance", JSONArray().put(evmAddress).put("latest"))?.toString()
+                            val rpcResult = rpc(chain, "eth_getBalance", JSONArray().put(evmAddress).put("latest"))
+                            val rawBalance = rpcResult?.takeIf { it != JSONObject.NULL }?.toString()?.trim()
+                                ?.takeIf { it.isNotBlank() }
                                 ?: throw IllegalStateException("Empty eth_getBalance response")
                             if (rawBalance.startsWith("0x", true)) BigInteger(rawBalance.substring(2), 16)
                             else BigInteger(rawBalance)
@@ -314,9 +316,11 @@ internal object EvmDappBridge {
                                 message = messageText,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    executor.execute {
-                                        try { val sig = EvmWalletEngine.signPersonalMessageHex(seedPhrase, messageHex, passphrase, account); mainHandler.post { respond(sig) } }
-                                        catch (e: Throwable) { mainHandler.post { respond(code = -32603, error = e.message ?: "Signing failed") } }
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try { val sig = EvmWalletEngine.signPersonalMessageHex(seedPhrase, messageHex, passphrase, account); mainHandler.post { respond(sig) } }
+                                            catch (e: Throwable) { mainHandler.post { respond(code = -32603, error = e.message ?: "Signing failed") } }
+                                        }
                                     }
                                 },
                                 onReject = {
@@ -363,12 +367,14 @@ internal object EvmDappBridge {
                                 message = "Raw-hash signature request:\n$messageHex",
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    executor.execute {
-                                        try {
-                                            val signature = EvmWalletEngine.signEthMessage(seedPhrase, messageHex, passphrase, account)
-                                            mainHandler.post { respond(signature) }
-                                        } catch (e: Throwable) {
-                                            mainHandler.post { respond(code = -32603, error = e.message ?: "eth_sign failed") }
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try {
+                                                val signature = EvmWalletEngine.signEthMessage(seedPhrase, messageHex, passphrase, account)
+                                                mainHandler.post { respond(signature) }
+                                            } catch (e: Throwable) {
+                                                mainHandler.post { respond(code = -32603, error = e.message ?: "eth_sign failed") }
+                                            }
                                         }
                                     }
                                 },
@@ -458,12 +464,14 @@ internal object EvmDappBridge {
                                 message = "EIP-712 Typed Data:\n$typedData",
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    executor.execute {
-                                        try {
-                                            val signature = EvmWalletEngine.signTypedData(seedPhrase, typedData, passphrase, account)
-                                            mainHandler.post { respond(signature) }
-                                        } catch (e: Throwable) {
-                                            mainHandler.post { respond(code = -32603, error = e.message ?: "Typed-data signing failed") }
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try {
+                                                val signature = EvmWalletEngine.signTypedData(seedPhrase, typedData, passphrase, account)
+                                                mainHandler.post { respond(signature) }
+                                            } catch (e: Throwable) {
+                                                mainHandler.post { respond(code = -32603, error = e.message ?: "Typed-data signing failed") }
+                                            }
                                         }
                                     }
                                 },
@@ -500,9 +508,17 @@ internal object EvmDappBridge {
                             respond(code = -32602, error = "Contract creation and invalid destination addresses are not supported")
                             return@addWebMessageListener
                         }
-                        val has1559Fee = txInput.has("maxFeePerGas") || txInput.has("maxPriorityFeePerGas")
-                        val hasBoth1559Fees = txInput.has("maxFeePerGas") && txInput.has("maxPriorityFeePerGas")
-                        val requestedType = txInput.optString("type").lowercase(Locale.ROOT)
+                        fun hasField(obj: JSONObject, key: String): Boolean =
+                            obj.has(key) && !obj.isNull(key) && obj.optString(key).trim().isNotEmpty()
+                        fun rpcHex(rpcMethod: String, rpcParams: JSONArray): String {
+                            val raw = rpc(chain, rpcMethod, rpcParams)
+                            return raw?.takeIf { it != JSONObject.NULL }?.toString()?.trim()
+                                ?.takeIf { it.isNotBlank() }
+                                ?: throw IllegalStateException("Empty $rpcMethod response")
+                        }
+                        val has1559Fee = hasField(txInput, "maxFeePerGas") || hasField(txInput, "maxPriorityFeePerGas")
+                        val hasBoth1559Fees = hasField(txInput, "maxFeePerGas") && hasField(txInput, "maxPriorityFeePerGas")
+                        val requestedType = if (hasField(txInput, "type")) txInput.optString("type").trim().lowercase(Locale.ROOT) else ""
                         if (requestedType.isNotBlank() && requestedType !in setOf("0x0", "0", "0x2", "2")) {
                             respond(code = -32602, error = "Only legacy type-0 and EIP-1559 type-2 transactions are supported")
                             return@addWebMessageListener
@@ -523,10 +539,16 @@ internal object EvmDappBridge {
                             try {
                                 val address = EvmWalletEngine.address(seedPhrase, passphrase)
                                 val tx = JSONObject(txInput.toString())
-                                val from = tx.optString("from", address).lowercase(Locale.ROOT)
+                                listOf("nonce", "gas", "gasLimit", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "value", "type", "chainId", "data", "input")
+                                    .forEach { key ->
+                                        if (tx.has(key) && (tx.isNull(key) || tx.optString(key).isBlank())) {
+                                            tx.remove(key)
+                                        }
+                                    }
+                                val from = if (hasField(tx, "from")) tx.optString("from", address).lowercase(Locale.ROOT) else address.lowercase(Locale.ROOT)
                                 require(from == address.lowercase(Locale.ROOT)) { "Transaction sender does not match the active EVM account" }
-                                if (tx.has("chainId")) {
-                                    val requestedChain = tx.optString("chainId")
+                                if (hasField(tx, "chainId")) {
+                                    val requestedChain = tx.optString("chainId").trim()
                                     val txChain = if (requestedChain.startsWith("0x", true)) {
                                         BigInteger(requestedChain.substring(2), 16).toLong()
                                     } else {
@@ -535,17 +557,19 @@ internal object EvmDappBridge {
                                     require(txChain == chain.chainId) { "Transaction chain ID does not match the selected network" }
                                 }
                                 tx.put("from", address)
-                                if (!tx.has("nonce")) tx.put("nonce", rpc(chain, "eth_getTransactionCount", JSONArray().put(address).put("pending")).toString())
-                                if (!tx.has("gas") && !tx.has("gasLimit")) tx.put("gas", rpc(chain, "eth_estimateGas", JSONArray().put(tx).put("latest")).toString())
-                                if (!tx.has("gas") && tx.has("gasLimit")) tx.put("gas", tx.get("gasLimit"))
-                                if (!has1559Fee && !tx.has("gasPrice")) tx.put("gasPrice", rpc(chain, "eth_gasPrice", JSONArray()).toString())
+                                if (!hasField(tx, "nonce")) tx.put("nonce", rpcHex("eth_getTransactionCount", JSONArray().put(address).put("pending")))
+                                if (!hasField(tx, "gas") && !hasField(tx, "gasLimit")) tx.put("gas", rpcHex("eth_estimateGas", JSONArray().put(tx).put("latest")))
+                                if (!hasField(tx, "gas") && hasField(tx, "gasLimit")) tx.put("gas", tx.get("gasLimit"))
+                                if (!has1559Fee && !hasField(tx, "gasPrice")) tx.put("gasPrice", rpcHex("eth_gasPrice", JSONArray()))
                                 val gas = tx.optString("gas", tx.optString("gasLimit", "unknown"))
-                                val value = tx.optString("value", "0x0")
+                                val value = if (hasField(tx, "value")) tx.optString("value") else "0x0"
                                 val to = tx.optString("to", "")
                                 val feePerGas = if (has1559Fee) tx.optString("maxFeePerGas") else tx.optString("gasPrice")
                                 val feeLabel = if (has1559Fee) "Max fee per gas (wei)" else "Gas price (wei)"
-                                fun quantity(raw: String): BigInteger =
-                                    if (raw.startsWith("0x", true)) BigInteger(raw.substring(2), 16) else BigInteger(raw)
+                                fun quantity(raw: String): BigInteger {
+                                    val trimmed = raw.trim()
+                                    return if (trimmed.startsWith("0x", true)) BigInteger(trimmed.substring(2), 16) else BigInteger(trimmed)
+                                }
                                 val maximumFeeAmount = runCatching { quantity(gas) * quantity(feePerGas) }.getOrNull()
                                 val maximumFee = maximumFeeAmount?.toString() ?: "Unavailable"
                                 val txValue = runCatching { quantity(value) }.getOrElse {
@@ -553,7 +577,7 @@ internal object EvmDappBridge {
                                     return@execute
                                 }
                                 val nativeBalance = try {
-                                    quantity(rpc(chain, "eth_getBalance", JSONArray().put(address).put("pending")).toString())
+                                    quantity(rpcHex("eth_getBalance", JSONArray().put(address).put("pending")))
                                 } catch (e: Throwable) {
                                     mainHandler.post { respond(code = -32603, error = "Could not verify ${chain.currency} balance for network fees: ${e.message ?: "RPC request failed"}") }
                                     return@execute
@@ -588,20 +612,22 @@ internal object EvmDappBridge {
                                         walletBalanceKas = DappBalanceEvaluator.formatWei(nativeBalance, chain.currency),
                                         onApprove = {
                                             viewModel.dappPromptState.value = null
-                                            executor.execute {
-                                                try {
-                                                    val raw = EvmWalletEngine.signTransaction(seedPhrase, chain, tx, passphrase, account)
-                                                    if (method == "eth_signTransaction") {
-                                                        mainHandler.post { respond(raw) }
-                                                    } else {
-                                                        val hash = rpc(chain, "eth_sendRawTransaction", JSONArray().put(raw))
-                                                        mainHandler.post {
-                                                            viewModel.triggerPostSwapRefresh()
-                                                            respond(hash)
+                                            ensureUnlocked {
+                                                executor.execute {
+                                                    try {
+                                                        val raw = EvmWalletEngine.signTransaction(seedPhrase, chain, tx, passphrase, account)
+                                                        if (method == "eth_signTransaction") {
+                                                            mainHandler.post { respond(raw) }
+                                                        } else {
+                                                            val hash = rpc(chain, "eth_sendRawTransaction", JSONArray().put(raw))
+                                                            mainHandler.post {
+                                                                viewModel.triggerPostSwapRefresh()
+                                                                respond(hash)
+                                                            }
                                                         }
+                                                    } catch (e: Throwable) {
+                                                        mainHandler.post { respond(code = -32603, error = e.message ?: "Transaction signing or submission failed") }
                                                     }
-                                                } catch (e: Throwable) {
-                                                    mainHandler.post { respond(code = -32603, error = e.message ?: "Transaction signing or submission failed") }
                                                 }
                                             }
                                         },

@@ -1,0 +1,19 @@
+[package]
+name = "kaspawallet-signer"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "kaspawallet_signer"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+getrandom = "0.2"
+k256 = { version = "0.13", features = ["schnorr", "ecdsa", "arithmetic"] }
+zeroize = { version = "1.8", features = ["zeroize_derive"] }
+hmac = "0.12"
+sha2 = "0.10"
+sha3 = "0.10"
+pbkdf2 = { version = "0.12", features = ["hmac"] }
+unicode-normalization = "0.1"
