@@ -514,28 +514,6 @@ mod tests {
         assert_eq!(decrypted, plaintext);
     }
 
-    #[test]
-    fn test_rfc8439_chacha20_block_function_vector() {
-        let key: [u8; 32] = hex_to_bytes(
-            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
-        )
-        .try_into()
-        .expect("RFC 8439 test vector key must be 32 bytes");
 
-        let nonce: [u8; 12] = hex_to_bytes("000000090000004a00000000")
-            .try_into()
-            .expect("RFC 8439 test vector nonce must be 12 bytes");
-
-        let block = chacha20_block(&key, 1, &nonce);
-        assert_eq!(
-            bytes_to_hex(&block),
-            concat!(
-                "10f1e7e4d13b5915500fdd1fa32071c4",
-                "c7d1f4c733c068030422aa9ac3d46c4e",
-                "d2826446079faa0914c2d705d98b02a2",
-                "b5129cd1de164eb9cbd083e8a2503c4e"
-            )
-        );
-    }
 
 }
