@@ -1902,24 +1902,35 @@ class DecentralViewModel(
             passphrase = passphrase
         )
         try {
-            if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-                if (!derived.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
+            when {
+                expectedPub.isEmpty() -> {
+                    // Pin a legacy account only after successful mnemonic/passphrase derivation.
+                    val latestAccount = database.accountDao().getAccountByDid(account.did)
+                        ?: throw IllegalStateException("Wallet account no longer exists.")
+                    val latestPub = latestAccount.publicKeyHex.trim()
+                        .removePrefix("0x").removePrefix("0X").lowercase()
+                    if (latestPub.isEmpty()) {
+                        database.accountDao().insertAccount(
+                            latestAccount.copy(publicKeyHex = derived.publicKeyHex)
+                        )
+                    } else if (!latestPub.equals(derived.publicKeyHex, ignoreCase = true)) {
+                        throw IllegalStateException("Wallet identity changed while unlocking. Lock the wallet and try again.")
+                    }
+                }
+                !expectedPub.matches(Regex("[0-9a-f]{64}")) -> {
+                    throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
+                }
+                !derived.publicKeyHex.equals(expectedPub, ignoreCase = true) -> {
                     throw IllegalStateException(
                         "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
                     )
                 }
-            } else {
-                // Legacy rows without a pinned public key are pinned only after the
-                // decrypted mnemonic and locally stored BIP-39 passphrase derive a valid identity.
-                val pinnedAccount = account.copy(publicKeyHex = derived.publicKeyHex)
-                database.accountDao().insertAccount(pinnedAccount)
             }
         } finally {
             derived.publicKeyBytes.fill(0)
         }
         passphrase
     }
-
     suspend fun checkActivePassphraseStatus(): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
