@@ -1889,26 +1889,33 @@ class DecentralViewModel(
         return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
     }
 
-    private fun resolveVerifiedPassphrase(
+    private suspend fun resolveVerifiedPassphrase(
         account: AccountEntity,
         decryptedSeed: String,
         prefix: String = "kaspa"
     ): Result<String> = runCatching {
         val passphrase = loadStoredPassphrase(account)
         val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-        if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-            val derived = CryptoUtils.deriveKaspaPublicIdentity(
-                seedPhrase = decryptedSeed,
-                prefix = prefix,
-                passphrase = passphrase
-            )
-            val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-            derived.publicKeyBytes.fill(0)
-            if (!matches) {
-                throw IllegalStateException(
-                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
-                )
+        val derived = CryptoUtils.deriveKaspaPublicIdentity(
+            seedPhrase = decryptedSeed,
+            prefix = prefix,
+            passphrase = passphrase
+        )
+        try {
+            if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+                if (!derived.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
+                    throw IllegalStateException(
+                        "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                    )
+                }
+            } else {
+                // Legacy rows without a pinned public key are pinned only after the
+                // decrypted mnemonic and locally stored BIP-39 passphrase derive a valid identity.
+                val pinnedAccount = account.copy(publicKeyHex = derived.publicKeyHex)
+                database.accountDao().insertAccount(pinnedAccount)
             }
+        } finally {
+            derived.publicKeyBytes.fill(0)
         }
         passphrase
     }
