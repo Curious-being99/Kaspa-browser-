@@ -252,7 +252,7 @@ dependencies {
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     val existingLibPath = systemProperties["java.library.path"] as? String ?: ""
-    val testJniDir = file("src/test/jniLibs/linux-x86_64").absolutePath
+    val testJniDir = file("build/testRustJniLibs/linux-x86_64").absolutePath
     val combinedPath = if (existingLibPath.isNotBlank()) {
         "$testJniDir${File.pathSeparator}$existingLibPath"
     } else {
