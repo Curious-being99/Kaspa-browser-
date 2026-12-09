@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 jni = "0.21"
 getrandom = "0.2"
-k256 = { version = "0.13", features = ["schnorr", "ecdsa", "arithmetic"] }
+k256 = { version = "0.14", features = ["schnorr", "ecdsa", "arithmetic"] }
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
 hmac = "0.12"
 sha2 = "0.10"
