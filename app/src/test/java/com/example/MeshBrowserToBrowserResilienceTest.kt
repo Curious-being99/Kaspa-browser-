@@ -172,6 +172,9 @@ class MeshBrowserToBrowserResilienceTest {
             start()
         }
 
+        val isStopped: Boolean
+            get() = server.isClosed && !acceptThread.isAlive
+
         fun seed(block: MeshTunnelProtocol.MeshContentBlock) {
             store[block.cid] = block
         }
@@ -179,6 +182,11 @@ class MeshBrowserToBrowserResilienceTest {
         override fun close() {
             running.set(false)
             try { server.close() } catch (_: Exception) {}
+            try {
+                acceptThread.join(1_000)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
         }
     }
 
@@ -252,8 +260,6 @@ class MeshBrowserToBrowserResilienceTest {
         val survivorB = TestMeshNode("12D3KooWSurvivorB", "SurvivorB", peerBId)
         try {
             publisherA.seed(signedBlock)
-            val deadPort = publisherA.port
-
             // Peer B replicates verified content from Publisher A before Publisher A disconnects
             Socket("127.0.0.1", publisherA.port).use { s ->
                 val session = MeshTunnelProtocol.EncryptedSession.openAsInitiator(s)
@@ -267,14 +273,10 @@ class MeshBrowserToBrowserResilienceTest {
 
             // Publisher A loses connection completely
             publisherA.close()
-            try {
-                Socket().use { deadSock ->
-                    deadSock.connect(InetSocketAddress("127.0.0.1", deadPort), 500)
-                }
-                fail("Publisher A should be offline")
-            } catch (_: IOException) {
-                // Expected: Publisher A is gone
-            }
+            assertTrue(
+                "Publisher A must close its listening socket and stop its accept thread",
+                publisherA.isStopped
+            )
 
             // Browser C connects ONLY to surviving Peer B and still browses the verified signed page
             Socket("127.0.0.1", survivorB.port).use { s ->
