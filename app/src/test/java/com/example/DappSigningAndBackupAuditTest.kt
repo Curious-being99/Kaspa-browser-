@@ -475,8 +475,16 @@ class DappSigningAndBackupAuditTest {
 
     @Test
     fun nativeRustSignerBoundaryIntegratesSafelyAndProducesVerifiableSignatures() {
-        assertTrue("Expected native Kaspa Rust signer to be loaded", CryptoUtils.isNativeSignerLoaded())
-        assertTrue("Expected native EVM Rust signer to be loaded", EvmWalletEngine.isNativeSignerLoaded())
+        assertTrue(
+            "Expected native Kaspa Rust signer to be loaded; loader failure: " +
+                (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "unknown"),
+            CryptoUtils.isNativeSignerLoaded()
+        )
+        assertTrue(
+            "Expected native EVM Rust signer to be loaded; loader failure: " +
+                (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "unknown"),
+            EvmWalletEngine.isNativeSignerLoaded()
+        )
 
         val testSeed = CryptoUtils.generateMnemonic()
         val kaspaId = CryptoUtils.deriveKaspaPublicIdentity(testSeed)

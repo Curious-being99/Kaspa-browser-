@@ -1889,30 +1889,51 @@ class DecentralViewModel(
         return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
     }
 
-    private fun resolveVerifiedPassphrase(
+    private suspend fun resolveVerifiedPassphrase(
         account: AccountEntity,
         decryptedSeed: String,
         prefix: String = "kaspa"
     ): Result<String> = runCatching {
         val passphrase = loadStoredPassphrase(account)
         val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-        if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-            val derived = CryptoUtils.deriveKaspaPublicIdentity(
-                seedPhrase = decryptedSeed,
-                prefix = prefix,
-                passphrase = passphrase
-            )
-            val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-            derived.publicKeyBytes.fill(0)
-            if (!matches) {
-                throw IllegalStateException(
-                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
-                )
+        val derived = CryptoUtils.deriveKaspaPublicIdentity(
+            seedPhrase = decryptedSeed,
+            prefix = prefix,
+            passphrase = passphrase
+        )
+        try {
+            when {
+                expectedPub.isEmpty() -> {
+                    // Pin a legacy account only after successful mnemonic/passphrase derivation.
+                    val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
+                        did = account.did,
+                        publicKeyHex = derived.publicKeyHex
+                    )
+                    val latestAccount = database.accountDao().getAccountByDid(account.did)
+                        ?: throw IllegalStateException("Wallet account no longer exists.")
+                    val latestPub = latestAccount.publicKeyHex.trim()
+                        .removePrefix("0x").removePrefix("0X").lowercase()
+                    if (!latestPub.equals(derived.publicKeyHex, ignoreCase = true)) {
+                        throw IllegalStateException(
+                            if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
+                            else "Unable to persist the wallet public key. Unlock was cancelled."
+                        )
+                    }
+                }
+                !expectedPub.matches(Regex("[0-9a-f]{64}")) -> {
+                    throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
+                }
+                !derived.publicKeyHex.equals(expectedPub, ignoreCase = true) -> {
+                    throw IllegalStateException(
+                        "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                    )
+                }
             }
+        } finally {
+            derived.publicKeyBytes.fill(0)
         }
         passphrase
     }
-
     suspend fun checkActivePassphraseStatus(): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {

@@ -45,12 +45,7 @@ internal object EvmWalletEngine {
     private var isSignerNativeLoaded = false
 
     init {
-        try {
-            System.loadLibrary("kaspawallet_signer")
-            isSignerNativeLoaded = true
-        } catch (_: Throwable) {
-            isSignerNativeLoaded = false
-        }
+        isSignerNativeLoaded = com.example.network.NativeWalletSignerLibrary.isLoaded
     }
 
     @JvmStatic

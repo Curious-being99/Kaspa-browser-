@@ -60,8 +60,10 @@ jobs:
           sdkmanager --channel=3 --install \
             "platforms;android-37.0" \
             "build-tools;37.0.0" \
-            "platform-tools"
+            "platform-tools" \
+            "ndk;26.3.11579264"
           test -f "${ANDROID_SDK_ROOT}/platforms/android-37.0/android.jar"
+          test -d "${ANDROID_SDK_ROOT}/ndk/26.3.11579264"
           test -x "${ANDROID_SDK_ROOT}/build-tools/37.0.0/aapt"
 
       - name: Verify Gradle installation
@@ -115,6 +117,36 @@ jobs:
             echo "::warning::Groq verification unavailable (HTTP ${http_code:-network error}, curl exit $curl_status); continuing Android build."
           fi
 
+      - name: Set up Rust toolchain and Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-unknown-linux-gnu
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Run wallet signer Rust tests
+        run: cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
+
+      - name: Build wallet signer for Android and host unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          test -n "$SDK_ROOT"
+          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/26.3.11579264"
+          export CARGO_NDK_ANDROID_PLATFORM=24
+          test -d "$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
+          cargo build --release --target x86_64-unknown-linux-gnu --locked \
+            --manifest-path kaspawallet-signer/Cargo.toml
+          mkdir -p app/build/testRustJniLibs/linux-x86_64
+          install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so \
+            app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
+          done
       - name: Run unit tests
         run: gradle testDebugUnitTest --no-daemon --stacktrace
 
@@ -158,6 +190,14 @@ jobs:
               exit 1
             fi
 
+            echo "=== Verifying signer libraries packaged in APK ==="
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
+                echo "Missing wallet signer library for ABI: $abi"
+                exit 1
+              }
+            done
+
             echo "=== Aligning and Signing Release APK with apksigner ==="
             "$APKSIGNER" sign \
               --ks "${GITHUB_WORKSPACE}/release.keystore" \
@@ -198,6 +238,14 @@ jobs:
               echo "Error: Release APK not found after assembleRelease task!"
               exit 1
             fi
+
+            echo "=== Verifying signer libraries packaged in APK ==="
+            for abi in arm64-v8a armeabi-v7a x86_64; do
+              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
+                echo "Missing wallet signer library for ABI: $abi"
+                exit 1
+              }
+            done
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
             zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true

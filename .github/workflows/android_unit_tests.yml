@@ -26,7 +26,28 @@ jobs:
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
-      - run: yes | sdkmanager --licenses || true
+      - name: Install Android NDK
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;26.3.11579264"
+          test -f "$ANDROID_HOME/platforms/android-37/android.jar"
+          test -d "$ANDROID_HOME/build-tools/37.0.0"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-unknown-linux-gnu
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Test and build native wallet signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264"
+          export CARGO_NDK_ANDROID_PLATFORM=24
+          cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
+          cargo build --release --target x86_64-unknown-linux-gnu --locked --manifest-path kaspawallet-signer/Cargo.toml
+          mkdir -p app/build/testRustJniLibs/linux-x86_64
+          install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'
@@ -64,15 +85,27 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes libpulse0
           ldconfig -p | grep -F 'libpulse.so.0'
-      - name: Install emulator and API 37 image
+      - name: Install emulator, NDK and API 37 image
         run: |
           yes | sdkmanager --licenses >/dev/null
-          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-37;google_apis;x86_64"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-37;google_apis;x86_64" "ndk;26.3.11579264"
           echo "${ANDROID_HOME}/emulator" >> "$GITHUB_PATH"
           echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
           test -x "${ANDROID_HOME}/emulator/emulator"
           "${ANDROID_HOME}/emulator/emulator" -version
           adb version
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build native wallet signer for emulator APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264"
+          export CARGO_NDK_ANDROID_PLATFORM=24
+          cargo ndk -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'

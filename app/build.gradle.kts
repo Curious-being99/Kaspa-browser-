@@ -252,13 +252,15 @@ dependencies {
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     val existingLibPath = systemProperties["java.library.path"] as? String ?: ""
-    val testJniDir = file("src/test/jniLibs/linux-x86_64").absolutePath
-    val combinedPath = if (existingLibPath.isNotBlank()) {
-        "$testJniDir${File.pathSeparator}$existingLibPath"
-    } else {
-        testJniDir
-    }
-    systemProperty("java.library.path", combinedPath)
+    // Cargo writes the host JNI library to the repository-level target directory.
+    // Keep it outside app/build: Gradle/AGP may clean module build outputs while
+    // preparing test tasks, which would otherwise remove the library before the JVM starts.
+    val hostSignerLibrary = rootProject.file(
+        "target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+    )
+    systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
+    // Use the exact file path; System.load() does not depend on a cached java.library.path.
+    systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
 
     testLogging {
         events("failed")

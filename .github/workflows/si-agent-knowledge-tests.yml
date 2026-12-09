@@ -34,8 +34,44 @@ jobs:
         with:
           packages: 'platform-tools'
 
-      - name: Accept Android SDK licenses
-        run: yes | sdkmanager --licenses || true
+      - name: Install Android SDK and NDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses || true
+          sdkmanager --channel=3 --install \
+            "platforms;android-37.0" \
+            "build-tools;37.0.0" \
+            "platform-tools" \
+            "ndk;26.3.11579264"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          test -f "$SDK_ROOT/platforms/android-37.0/android.jar"
+          test -d "$SDK_ROOT/ndk/26.3.11579264"
+          test -x "$SDK_ROOT/build-tools/37.0.0/aapt"
+
+      - name: Set up Rust Android and host targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-unknown-linux-gnu
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build native Rust wallet signer for JVM tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
+          export CARGO_NDK_ANDROID_PLATFORM=24
+
+          cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
+
+          cargo build --release --target x86_64-unknown-linux-gnu --locked \
+            --manifest-path kaspawallet-signer/Cargo.toml
+
+          HOST_SIGNER="target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+          test -s "$HOST_SIGNER"
+          file "$HOST_SIGNER"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
