@@ -47,7 +47,7 @@ jobs:
 
       - name: Upload SI Agent test reports
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v6
         with:
           name: si-agent-knowledge-unit-test-reports
           path: |
