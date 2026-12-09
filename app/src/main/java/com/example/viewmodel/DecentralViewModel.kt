@@ -1905,16 +1905,19 @@ class DecentralViewModel(
             when {
                 expectedPub.isEmpty() -> {
                     // Pin a legacy account only after successful mnemonic/passphrase derivation.
+                    val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
+                        did = account.did,
+                        publicKeyHex = derived.publicKeyHex
+                    )
                     val latestAccount = database.accountDao().getAccountByDid(account.did)
                         ?: throw IllegalStateException("Wallet account no longer exists.")
                     val latestPub = latestAccount.publicKeyHex.trim()
                         .removePrefix("0x").removePrefix("0X").lowercase()
-                    if (latestPub.isEmpty()) {
-                        database.accountDao().insertAccount(
-                            latestAccount.copy(publicKeyHex = derived.publicKeyHex)
+                    if (!latestPub.equals(derived.publicKeyHex, ignoreCase = true)) {
+                        throw IllegalStateException(
+                            if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
+                            else "Unable to persist the wallet public key. Unlock was cancelled."
                         )
-                    } else if (!latestPub.equals(derived.publicKeyHex, ignoreCase = true)) {
-                        throw IllegalStateException("Wallet identity changed while unlocking. Lock the wallet and try again.")
                     }
                 }
                 !expectedPub.matches(Regex("[0-9a-f]{64}")) -> {
