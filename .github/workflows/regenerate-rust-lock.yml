@@ -1,0 +1,103 @@
+name: Regenerate and verify Rust security dependencies
+
+on:
+  push:
+    branches:
+      - fix/rust-security-advisories
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '.github/workflows/regenerate-rust-lock.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rust-security-dependency-fix
+  cancel-in-progress: false
+
+jobs:
+  update-lockfile:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout fix branch
+        uses: actions/checkout@v4
+        with:
+          ref: fix/rust-security-advisories
+          persist-credentials: true
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Regenerate Cargo.lock from workspace manifests
+        run: cargo update --workspace
+
+      - name: Commit regenerated lockfile before any --locked build
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet -- Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.lock
+            git commit -m "chore(rust): regenerate security dependency lockfile"
+            git push origin HEAD:fix/rust-security-advisories
+          else
+            echo "Cargo.lock already matches the workspace manifests."
+          fi
+
+      - name: Verify workspace compiles and tests
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit regenerated lockfile
+        run: cargo audit --file Cargo.lock
+
+  verify-pull-request:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout PR source branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.ref }}
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          persist-credentials: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Regenerate Cargo.lock before locked commands
+        run: cargo update --workspace
+
+      - name: Commit regenerated lockfile to PR branch
+        if: github.event.pull_request.head.repo.full_name == github.repository
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! git diff --quiet -- Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add Cargo.lock
+            git commit -m "chore(rust): regenerate security dependency lockfile"
+            git push origin HEAD:${{ github.event.pull_request.head.ref }}
+          fi
+
+      - name: Verify workspace compiles and tests with regenerated lockfile
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+
+      - name: Audit regenerated lockfile
+        run: cargo audit --file Cargo.lock

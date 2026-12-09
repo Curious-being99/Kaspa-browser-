@@ -8,7 +8,7 @@ use jni::sys::{jboolean, jbyteArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::AffineCoordinates;
-use k256::elliptic_curve::sec1::ToEncodedPoint;
+use k256::elliptic_curve::sec1::ToSec1Point;
 use k256::{FieldBytes, ProjectivePoint, Scalar};
 use sha2::Sha512;
 use sha3::{Digest, Keccak256};
@@ -109,9 +109,7 @@ fn derive_secp256k1_bip32_scalar(
     path: &[u32],
 ) -> Result<Zeroizing<[u8; 32]>, &'static str> {
     let master = hmac_sha512(b"Bitcoin seed", seed)?;
-    let mut k = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce_bytes(
-        FieldBytes::from_slice(&master[..32]),
-    ));
+    let mut k = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce(&k256::U256::from_be_slice(&master[..32])));
     let mut chain_code = Zeroizing::new([0u8; 32]);
     chain_code.copy_from_slice(&master[32..64]);
 
@@ -124,7 +122,7 @@ fn derive_secp256k1_bip32_scalar(
             data[1..33].copy_from_slice(k_bytes.as_slice());
         } else {
             let pub_point = (ProjectivePoint::GENERATOR * *k).to_affine();
-            let encoded = pub_point.to_encoded_point(true);
+            let encoded = pub_point.to_sec1_point(true);
             let encoded_bytes = encoded.as_bytes();
             if encoded_bytes.len() != 33 {
                 return Err("Invalid compressed public key length during BIP-32 derivation");
@@ -134,9 +132,7 @@ fn derive_secp256k1_bip32_scalar(
         data[33..37].copy_from_slice(&idx.to_be_bytes());
 
         let i = hmac_sha512(chain_code.as_ref(), data.as_ref())?;
-        let il = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce_bytes(
-            FieldBytes::from_slice(&i[..32]),
-        ));
+        let il = Zeroizing::new(<Scalar as Reduce<k256::U256>>::reduce(&k256::U256::from_be_slice(&i[..32])));
         *k += *il;
         chain_code.copy_from_slice(&i[32..64]);
     }
@@ -365,9 +361,7 @@ fn derive_kaspa_materials(
     ];
     let scalar_bytes = derive_secp256k1_bip32_scalar(&seed, &path)?;
     let mut scalar = Zeroizing::new(
-        <Scalar as Reduce<k256::U256>>::reduce_bytes(FieldBytes::from_slice(
-            scalar_bytes.as_slice(),
-        )),
+        <Scalar as Reduce<k256::U256>>::reduce(&k256::U256::from_be_slice(scalar_bytes.as_slice())),
     );
 
     let affine = (ProjectivePoint::GENERATOR * *scalar).to_affine();
@@ -382,7 +376,9 @@ fn derive_kaspa_materials(
         .map_err(|_| "Unexpected scalar length")?;
     let mut even_zeroizing = Zeroizing::new(even_arr);
 
-    let signing_key = k256::schnorr::SigningKey::from_bytes(even_zeroizing.as_slice())
+    let schnorr_field_bytes = FieldBytes::try_from(even_zeroizing.as_slice())
+        .map_err(|_| "Invalid BIP-340 private scalar length")?;
+    let signing_key = k256::schnorr::SigningKey::from_bytes(&schnorr_field_bytes)
         .map_err(|_| "Failed to initialize BIP-340 Schnorr signing key")?;
     let pub_key: [u8; 32] = signing_key
         .verifying_key()
@@ -414,7 +410,7 @@ fn derive_evm_materials(
     let signing_key = k256::ecdsa::SigningKey::from_slice(scalar_bytes.as_slice())
         .map_err(|_| "Failed to initialize EVM secp256k1 signing key")?;
     let verifying_key = signing_key.verifying_key();
-    let uncompressed = verifying_key.to_encoded_point(false);
+    let uncompressed = verifying_key.to_sec1_point(false);
     let uncompressed_bytes = uncompressed.as_bytes();
     if uncompressed_bytes.len() != 65 {
         return Err("Unexpected EVM uncompressed public key length");
@@ -541,7 +537,9 @@ pub fn kaspa_sign_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'sta
         SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
     };
 
-    let signing_key = k256::schnorr::SigningKey::from_bytes(scalar)
+    let schnorr_field_bytes = FieldBytes::try_from(scalar.as_slice())
+        .map_err(|_| "Invalid BIP-340 private scalar length")?;
+    let signing_key = k256::schnorr::SigningKey::from_bytes(&schnorr_field_bytes)
         .map_err(|_| "Failed to reconstruct BIP-340 signing key")?;
     let mut aux_rand = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(aux_rand.as_mut()).map_err(|_| "OS CSPRNG unavailable for BIP-340 nonce")?;
@@ -588,9 +586,8 @@ pub fn evm_sign_raw_hash(handle: i64, hash32: &[u8]) -> Result<[u8; 65], &'stati
 
     let signing_key = k256::ecdsa::SigningKey::from_slice(scalar)
         .map_err(|_| "Failed to reconstruct EVM signing key")?;
-    let (signature, rec_id): (k256::ecdsa::Signature, k256::ecdsa::RecoveryId) = signing_key
-        .sign_prehash_recoverable(hash32)
-        .map_err(|_| "EVM secp256k1 signing failed")?;
+    let (signature, rec_id): (k256::ecdsa::Signature, k256::ecdsa::RecoveryId) =
+        signing_key.sign_prehash_recoverable(hash32);
 
     let mut out = [0u8; 65];
     let sig_bytes = signature.to_bytes();
@@ -936,7 +933,8 @@ pub fn close_session(handle: i64) -> bool {
 
             let sig_bytes = decode_hex_test(&sig_hex);
             let pub_bytes = decode_hex_test(&pub_hex);
-            let vk = VerifyingKey::from_bytes(&pub_bytes).unwrap();
+            let schnorr_pub_bytes = FieldBytes::try_from(pub_bytes.as_slice()).unwrap();
+            let vk = VerifyingKey::from_bytes(&schnorr_pub_bytes).unwrap();
             let sig = k256::schnorr::Signature::try_from(sig_bytes.as_slice()).unwrap();
             vk.verify_raw(&sighash, &sig).unwrap();
 
@@ -981,7 +979,7 @@ pub fn close_session(handle: i64) -> bool {
             let sig = k256::ecdsa::Signature::from_slice(&sig65[..64]).unwrap();
             let recovered_vk =
                 k256::ecdsa::VerifyingKey::recover_from_prehash(&digest, &sig, rec_id).unwrap();
-            let recovered_uncompressed = recovered_vk.to_encoded_point(false);
+            let recovered_uncompressed = recovered_vk.to_sec1_point(false);
             let mut addr_hasher = Keccak256::new();
             addr_hasher.update(&recovered_uncompressed.as_bytes()[1..65]);
             let addr_digest = addr_hasher.finalize();
