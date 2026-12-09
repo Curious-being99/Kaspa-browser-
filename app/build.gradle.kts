@@ -259,6 +259,12 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
         testJniDir
     }
     systemProperty("java.library.path", combinedPath)
+    // Pass the exact host JNI library path and load it with System.load().
+    // java.library.path may be cached before Gradle configures a forked test JVM.
+    systemProperty(
+        "kaspawallet.signer.library",
+        file("build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").absolutePath
+    )
 
     testLogging {
         events("failed")
