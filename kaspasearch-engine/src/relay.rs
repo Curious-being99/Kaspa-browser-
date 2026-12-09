@@ -235,6 +235,7 @@ pub struct KrpFrame {
     pub circuit_id: [u8; 16],      // 16-byte fixed circuit ID
     pub ephemeral_pubkey: [u8; 32],// Client X25519 Public Key
     pub nonce: [u8; 12],           // ChaCha20-Poly1305 Nonce
+    pub hkdf_salt: [u8; 32],        // Fresh public salt for session-key derivation
     pub payload_len: u16,          // Ciphertext length
     pub ciphertext: Vec<u8>,       // ChaCha20-Poly1305 Ciphertext
     pub tag: [u8; 16],             // Poly1305 MAC Auth Tag
@@ -249,6 +250,7 @@ impl KrpFrame {
         raw.extend_from_slice(&self.circuit_id);
         raw.extend_from_slice(&self.ephemeral_pubkey);
         raw.extend_from_slice(&self.nonce);
+        raw.extend_from_slice(&self.hkdf_salt);
         raw.extend_from_slice(&self.payload_len.to_be_bytes());
         raw.extend_from_slice(&self.ciphertext);
         raw.extend_from_slice(&self.tag);
@@ -265,7 +267,7 @@ impl KrpFrame {
     }
 
     pub fn deserialize_from_cell(cell: &[u8]) -> Result<Self, &'static str> {
-        if cell.len() < 84 || &cell[0..4] != KRP_MAGIC {
+        if cell.len() < 116 || &cell[0..4] != KRP_MAGIC {
             return Err("Invalid KRP1 Binary Frame Magic or Length");
         }
 
@@ -285,8 +287,11 @@ impl KrpFrame {
             .try_into()
             .map_err(|_| "Invalid KRP1 nonce length")?;
 
-        let payload_len = u16::from_be_bytes([cell[66], cell[67]]) as usize;
-        let end_of_tag = 68usize
+        let hkdf_salt: [u8; 32] = cell[66..98]
+            .try_into()
+            .map_err(|_| "Invalid KRP1 HKDF salt length")?;
+        let payload_len = u16::from_be_bytes([cell[98], cell[99]]) as usize;
+        let end_of_tag = 100usize
             .checked_add(payload_len)
             .and_then(|v| v.checked_add(16))
             .ok_or("KRP1 Payload Length Overflow")?;
@@ -294,9 +299,9 @@ impl KrpFrame {
             return Err("KRP1 Frame Payload Truncated");
         }
 
-        let ciphertext = cell[68..68 + payload_len].to_vec();
+        let ciphertext = cell[100..100 + payload_len].to_vec();
         let mut tag = [0u8; 16];
-        tag.copy_from_slice(&cell[68 + payload_len..end_of_tag]);
+        tag.copy_from_slice(&cell[100 + payload_len..end_of_tag]);
 
         Ok(KrpFrame {
             magic: *KRP_MAGIC,
@@ -305,6 +310,7 @@ impl KrpFrame {
             circuit_id,
             ephemeral_pubkey,
             nonce,
+            hkdf_salt,
             payload_len: payload_len as u16,
             ciphertext,
             tag,
@@ -450,14 +456,19 @@ impl NativePrivacyRelayCore {
         let shared_exit = Zeroizing::new(x25519_diffie_hellman(&client_priv, &exit_pub_bytes));
         let shared_entry = Zeroizing::new(x25519_diffie_hellman(&client_priv, &entry_pub_bytes));
 
+        // Fill the complete salt buffer directly from the operating-system CSPRNG.
+        let mut hkdf_salt = [0u8; 32];
+        getrandom::getrandom(&mut hkdf_salt)
+            .map_err(|e| format!("Failed to generate KRP HKDF salt: {}", e))?;
+
         let exit_key_vec = Zeroizing::new(hkdf_sha256(
-            &[],
+            &hkdf_salt,
             shared_exit.as_ref(),
             b"KRP1-Exit-Session-Key",
             32,
         ));
         let entry_key_vec = Zeroizing::new(hkdf_sha256(
-            &[],
+            &hkdf_salt,
             shared_entry.as_ref(),
             b"KRP1-Entry-Session-Key",
             32,
@@ -560,6 +571,7 @@ impl NativePrivacyRelayCore {
             circuit_id: circ_bytes,
             ephemeral_pubkey: client_pub,
             nonce: outer_nonce,
+            hkdf_salt,
             payload_len,
             ciphertext: outer_ciphertext,
             tag: outer_tag,
@@ -698,6 +710,33 @@ impl NativePrivacyRelayCore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_krp_frame_round_trip_preserves_hkdf_salt() {
+        let mut salt = [0u8; 32];
+        fill_csprng_bytes(&mut salt);
+        let frame = KrpFrame {
+            magic: *KRP_MAGIC,
+            version: 1,
+            frame_type: 2,
+            circuit_id: [7u8; 16],
+            ephemeral_pubkey: [8u8; 32],
+            nonce: [9u8; 12],
+            hkdf_salt: salt,
+            payload_len: 3,
+            ciphertext: vec![1, 2, 3],
+            tag: [10u8; 16],
+        };
+
+        let cell = frame.serialize_to_1024_cell();
+        assert_eq!(cell.len(), KRP_CELL_SIZE);
+        let decoded = KrpFrame::deserialize_from_cell(&cell).unwrap();
+
+        assert_eq!(decoded.hkdf_salt, salt);
+        assert_eq!(decoded.nonce, frame.nonce);
+        assert_eq!(decoded.ciphertext, frame.ciphertext);
+        assert_eq!(decoded.tag, frame.tag);
+    }
 
     #[test]
     fn test_relay_envelope_rejects_local_ssrf_and_invalid_keys() {

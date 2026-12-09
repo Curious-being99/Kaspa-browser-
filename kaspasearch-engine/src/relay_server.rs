@@ -128,7 +128,7 @@ impl KrpRelayServer {
         let node_priv = self.load_private_key()?;
         let shared_secret = Zeroizing::new(x25519_diffie_hellman(&node_priv, &frame.ephemeral_pubkey));
         let entry_key_vec = Zeroizing::new(hkdf_sha256(
-            &[],
+            &frame.hkdf_salt,
             shared_secret.as_ref(),
             b"KRP1-Entry-Session-Key",
             32,
@@ -196,6 +196,7 @@ impl KrpRelayServer {
             circuit_id: frame.circuit_id,
             ephemeral_pubkey: client_pub,
             nonce: inner_nonce,
+            hkdf_salt: frame.hkdf_salt,
             payload_len: inner_payload_len,
             ciphertext: inner_ciphertext_bytes,
             tag: inner_tag,
@@ -230,7 +231,7 @@ impl KrpRelayServer {
         let node_priv = self.load_private_key()?;
         let shared_secret = Zeroizing::new(x25519_diffie_hellman(&node_priv, &frame.ephemeral_pubkey));
         let exit_key_vec = Zeroizing::new(hkdf_sha256(
-            &[],
+            &frame.hkdf_salt,
             shared_secret.as_ref(),
             b"KRP1-Exit-Session-Key",
             32,
@@ -359,6 +360,7 @@ impl KrpRelayServer {
             circuit_id: frame.circuit_id,
             ephemeral_pubkey: frame.ephemeral_pubkey,
             nonce: resp_nonce,
+            hkdf_salt: frame.hkdf_salt,
             payload_len: resp_payload_len,
             ciphertext: resp_ciphertext,
             tag: resp_tag,
