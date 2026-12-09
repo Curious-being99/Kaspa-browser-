@@ -14,12 +14,7 @@ object CryptoUtils {
         } catch (_: Throwable) {
             isNativeLoaded = false
         }
-        try {
-            System.loadLibrary("kaspawallet_signer")
-            isSignerNativeLoaded = true
-        } catch (_: Throwable) {
-            isSignerNativeLoaded = false
-        }
+        isSignerNativeLoaded = NativeWalletSignerLibrary.isLoaded
     }
 
     @JvmStatic
