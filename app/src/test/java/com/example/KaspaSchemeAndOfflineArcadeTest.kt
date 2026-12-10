@@ -252,6 +252,14 @@ class KaspaSchemeAndOfflineArcadeTest {
         composeRule.onNodeWithTag("arcade_tab_dag_dash").assertIsDisplayed()
         composeRule.onNodeWithTag("arcade_tab_2048").assertIsDisplayed()
         composeRule.onNodeWithTag("arcade_tab_breaker").assertIsDisplayed()
+        composeRule.onNodeWithTag("dag_dash_3d_view").assertIsDisplayed()
+
+        // Pause toggle displays Game Paused overlay
+        composeRule.onNodeWithTag("arcade_pause_button").performClick()
+        composeRule.mainClock.advanceTimeBy(64L)
+        composeRule.onNodeWithText("Game Paused").assertIsDisplayed()
+        composeRule.onNodeWithTag("arcade_runner_primary_action").performClick()
+        composeRule.mainClock.advanceTimeBy(64L)
 
         // Switch to 2048+ (no continuous frame loop)
         composeRule.onNodeWithTag("arcade_tab_2048").performClick()
@@ -267,5 +275,40 @@ class KaspaSchemeAndOfflineArcadeTest {
         composeRule.onNodeWithTag("arcade_back_home").performClick()
         composeRule.mainClock.advanceTimeBy(64L)
         assertTrue(backClicked)
+    }
+
+    @Test
+    fun dagDashThreeJsAssetsBundleHumanAthleteOffLineWithoutExternalCdn() {
+        val assets = RuntimeEnvironment.getApplication().assets
+        val threeJsSize = assets.open("three.min.js").use { it.readBytes().size }
+        assertTrue("Bundled three.min.js must be present and non-empty", threeJsSize > 100_000)
+
+        val html = assets.open("dag_dash_3d.html").bufferedReader().use { it.readText() }
+        assertTrue(html.contains("<script src=\"three.min.js\"></script>"))
+        assertFalse("Offline 3D runner must never depend on external CDN scripts", html.contains("https://"))
+        assertFalse("Offline 3D runner must never depend on external HTTP scripts", html.contains("http://"))
+
+        // Human athlete anatomy, reversed Kaspa K, ground-contact stride, & responsive controls
+        assertTrue(html.contains("buildHumanRunner"))
+        assertTrue(html.contains("createKaspaJerseyTexture"))
+        assertTrue(html.contains("KASPA"))
+        assertTrue(html.contains("radius * 0.30"))
+        assertTrue(html.contains("-radius * 0.34"))
+        assertTrue(html.contains("createShortsTexture"))
+        assertTrue(html.contains("shoeGroup"))
+        assertTrue(html.contains("animateHumanRunner"))
+        assertTrue(html.contains("computeLegLowestY"))
+        assertTrue(html.contains("sprintLegAngles"))
+        assertTrue(html.contains("jumpBufferTimer"))
+        assertTrue(html.contains("setPointerCapture"))
+        assertTrue(html.contains("KaspaArcadeBridge"))
+        assertTrue(html.contains("window.kaspaDashControl"))
+        assertTrue(html.contains("startCanvas2DFallbackRunner"))
+        assertTrue(html.contains("webglcontextlost"))
+        assertTrue(html.contains("PARTICLE_POOL_SIZE"))
+        assertTrue(html.contains("visibilitychange"))
+        assertTrue(html.contains("high-performance"))
+        assertTrue(html.contains("ensureThreeLoop"))
+        assertTrue(html.contains("renderer.dispose()"))
     }
 }

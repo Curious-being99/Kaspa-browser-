@@ -1199,10 +1199,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 resourceUrl = currentResource?.url
             )
             wv.stopLoading()
-            wv.settings.useWideViewPort = true
-            wv.settings.loadWithOverviewMode = true
-            wv.setInitialScale(0)
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
+            wv.setInitialScale(0)
+            wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
                 KaspaPrivacyEngine.convertMobileUrlToDesktop(rawUrl)
             } else if (!newMode && !rawUrl.isNullOrBlank()) {
@@ -1227,6 +1226,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             }
             if (!curUrl.isNullOrBlank() && curUrl != rawUrl) {
                 viewModel.setUrlInput(curUrl)
+                viewModel.updateCurrentUrl(curUrl)
             }
             if (!curUrl.isNullOrBlank() && (curUrl.startsWith("http://", ignoreCase = true) || curUrl.startsWith("https://", ignoreCase = true))) {
                 hasMainPageFinished = false
@@ -1243,6 +1243,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 wv.tag = Pair(curUrl, navigationSessionId)
                 wv.loadUrl(curUrl)
             } else {
+                wv.settings.cacheMode = WebSettings.LOAD_DEFAULT
                 viewModel.setStatusMessage("No page URL available to reload after changing desktop mode")
             }
         }
@@ -2556,6 +2557,16 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     tabCount = tabs.size.coerceAtLeast(1)
                 )
             } else if (isOfflineArcade) {
+                androidx.compose.runtime.DisposableEffect(Unit) {
+                    if (!backgroundPlaybackEnabled) {
+                        viewModel.webViewTabManager.pauseAllTabs()
+                    }
+                    onDispose {
+                        activeTabId?.let { tid ->
+                            viewModel.webViewTabManager.resumeTab(tid)
+                        }
+                    }
+                }
                 OfflineArcadeScreen(
                     onBackHome = { viewModel.resetToHome() },
                     modifier = Modifier.fillMaxSize()
@@ -3546,6 +3557,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
                                     isWebLoading = false
                                     hasMainPageFinished = true
+                                    if (view != null && view.settings.cacheMode != WebSettings.LOAD_DEFAULT) {
+                                        view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                    }
                                     (view?.parent as? androidx.swiperefreshlayout.widget.SwipeRefreshLayout)?.isRefreshing = false
                                     progressTracker.finishNavigationIfMatches(url, curUrl, curProg)
                                     viewModel.setIsLoading(false)
@@ -3983,12 +3997,12 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         return true
                                     }
 
-                                    val effectiveUrl = if (viewModel.desktopModeEnabled.value) {
+                                    val effectiveUrl = if (request?.isForMainFrame != false && viewModel.desktopModeEnabled.value) {
                                         KaspaPrivacyEngine.convertMobileUrlToDesktop(targetUrl)
                                     } else {
                                         targetUrl
                                     }
-                                    if (effectiveUrl != targetUrl) {
+                                    if (request?.isForMainFrame != false && effectiveUrl != targetUrl) {
                                         val isWebStore = effectiveUrl.contains("chromewebstore.google.com") || effectiveUrl.contains("chrome.google.com/webstore")
                                         val headers = KaspaPrivacyEngine.getDesktopHeaders(true, defaultDeviceUa)
                                         if (view != null) {
@@ -8134,6 +8148,13 @@ fun KaspaNewsSection(
     viewModel: DecentralViewModel? = null,
     onNavigate: (String) -> Unit
 ) {
+    val newsContext = LocalContext.current
+    val homeUiPrefs = remember(newsContext) {
+        newsContext.getSharedPreferences("kazium_home_ui_prefs", android.content.Context.MODE_PRIVATE)
+    }
+    var showNewsFeed by remember {
+        mutableStateOf(homeUiPrefs.getBoolean("show_home_news_feed", true))
+    }
     var selectedFilter by remember { mutableStateOf<String?>(null) }
     var visibleItemCount by remember(selectedFilter) { mutableStateOf(15) }
 
@@ -8168,271 +8189,350 @@ fun KaspaNewsSection(
             .fillMaxWidth()
             .testTag("news_feed_section")
     ) {
-        // Wrapping category bar + inline working refresh control so GitHub never clips off-screen
-        val colorScheme = MaterialTheme.colorScheme
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 12.dp, end = 10.dp, top = 0.dp, bottom = 10.dp)
-                .testTag("news_category_row"),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        if (!showNewsFeed) {
             Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val categories = listOf(
-                    "All" to stringResource(R.string.news_cat_all),
-                    "News" to stringResource(R.string.news_cat_news),
-                    "YouTube" to stringResource(R.string.news_cat_youtube),
-                    "Reddit" to stringResource(R.string.news_cat_reddit),
-                    "GitHub" to stringResource(R.string.news_cat_github)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(1.dp)
+                        .background(ComicInkRim.copy(alpha = 0.4f))
                 )
-                categories.forEach { (catKey, catLabel) ->
-                    val isSelected = if (catKey == "All") selectedFilter == null else selectedFilter == catKey
+
+                Surface(
+                    onClick = {
+                        showNewsFeed = true
+                        homeUiPrefs.edit().putBoolean("show_home_news_feed", true).apply()
+                    },
+                    shape = RoundedCornerShape(8.dp),
+                    color = SurfaceDark,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.3.dp,
+                        color = ElectricCyan.copy(alpha = 0.65f)
+                    ),
+                    modifier = Modifier
+                        .comicPanelShadow(cornerRadius = 8.dp, offsetX = 1.5.dp, offsetY = 1.5.dp)
+                        .size(width = 28.dp, height = 22.dp)
+                        .testTag("news_feed_visibility_toggle")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = stringResource(R.string.news_show_feed),
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showNewsFeed,
+            enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(180)) + shrinkVertically(tween(200))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Wrapping category bar + inline working refresh & hide controls
+                val colorScheme = MaterialTheme.colorScheme
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 10.dp, top = 0.dp, bottom = 6.dp)
+                        .testTag("news_category_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val categories = listOf(
+                            "All" to stringResource(R.string.news_cat_all),
+                            "News" to stringResource(R.string.news_cat_news),
+                            "YouTube" to stringResource(R.string.news_cat_youtube),
+                            "Reddit" to stringResource(R.string.news_cat_reddit),
+                            "GitHub" to stringResource(R.string.news_cat_github)
+                        )
+                        categories.forEach { (catKey, catLabel) ->
+                            val isSelected = if (catKey == "All") selectedFilter == null else selectedFilter == catKey
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected) {
+                                    ElectricCyan
+                                } else {
+                                    SurfaceCard
+                                },
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = 1.5.dp,
+                                    color = if (isSelected) ComicInkOutline else ComicInkRim
+                                ),
+                                modifier = Modifier
+                                    .padding(end = 2.dp, bottom = 2.dp)
+                                    .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        selectedFilter = if (catKey == "All" || selectedFilter == catKey) null else catKey
+                                    }
+                                    .testTag("news_category_chip_${catKey.lowercase()}")
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    when (catKey) {
+                                        "Reddit" -> {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_reddit_logo),
+                                                contentDescription = null,
+                                                tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                        "GitHub" -> {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_github_logo),
+                                                contentDescription = null,
+                                                tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                        "YouTube" -> {
+                                            Icon(
+                                                painter = painterResource(R.drawable.ic_youtube_logo),
+                                                contentDescription = null,
+                                                tint = if (isSelected) ComicInkOutline else TextSecondary,
+                                                modifier = Modifier.size(10.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                        }
+                                    }
+                                    Text(
+                                        text = catLabel,
+                                        fontFamily = SpaceGroteskFamily,
+                                        fontSize = 10.5.sp,
+                                        letterSpacing = 0.2.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) ComicInkOutline else TextSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .width(1.5.dp)
+                            .height(18.dp)
+                            .background(ComicInkRim)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+
+                    // Working feed refresh button anchored inline with category controls
                     Surface(
+                        onClick = { viewModel?.refreshNewsFeeds() },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isSelected) {
+                        color = if (isNewsRefreshing) {
                             ElectricCyan
                         } else {
                             SurfaceCard
                         },
                         border = androidx.compose.foundation.BorderStroke(
                             width = 1.5.dp,
-                            color = if (isSelected) ComicInkOutline else ComicInkRim
+                            color = if (isNewsRefreshing) ComicInkOutline else ComicInkRim
+                        ),
+                        modifier = Modifier
+                            .padding(end = 4.dp, bottom = 2.dp)
+                            .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
+                            .size(width = 30.dp, height = 28.dp)
+                            .testTag("news_feed_refresh_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.news_refresh_feeds),
+                                tint = if (isNewsRefreshing) ComicInkOutline else ElectricCyan,
+                                modifier = Modifier
+                                    .size(15.dp)
+                                    .graphicsLayer { rotationZ = refreshRotation }
+                            )
+                        }
+                    }
+
+                    // Compact professional hide button for News Feed UI
+                    Surface(
+                        onClick = {
+                            showNewsFeed = false
+                            homeUiPrefs.edit().putBoolean("show_home_news_feed", false).apply()
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = SurfaceCard,
+                        border = androidx.compose.foundation.BorderStroke(
+                            width = 1.5.dp,
+                            color = ComicInkRim
                         ),
                         modifier = Modifier
                             .padding(end = 2.dp, bottom = 2.dp)
                             .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
-                                selectedFilter = if (catKey == "All" || selectedFilter == catKey) null else catKey
-                            }
-                            .testTag("news_category_chip_${catKey.lowercase()}")
+                            .size(width = 30.dp, height = 28.dp)
+                            .testTag("news_feed_visibility_toggle")
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.VisibilityOff,
+                                contentDescription = stringResource(R.string.news_hide_feed),
+                                tint = TextSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+
+                val filteredItems = remember(newsItems, selectedFilter) {
+                    val deduplicated = newsItems.distinctBy { getKaspaNewsDeduplicationKey(it) }
+                    when (selectedFilter) {
+                        null, "All" -> deduplicated.sortedByDescending { it.epochMillis }
+                        "YouTube" -> deduplicated.filter {
+                            it.category.equals("YouTube", ignoreCase = true) ||
+                            it.videoId != null ||
+                            it.url.contains("youtube") ||
+                            it.url.contains("youtu.be")
+                        }.sortedByDescending { it.epochMillis }
+                        "News", "Kaspa News" -> deduplicated.filter {
+                            it.category.contains("News", ignoreCase = true) ||
+                            (!it.category.equals("YouTube", ignoreCase = true) &&
+                                !it.category.equals("Reddit", ignoreCase = true) &&
+                                !it.category.equals("GitHub", ignoreCase = true) &&
+                                it.videoId == null &&
+                                !it.url.contains("youtube") &&
+                                !it.url.contains("youtu.be") &&
+                                !it.url.contains("reddit.com") &&
+                                !it.url.contains("github.com"))
+                        }.sortedByDescending { it.epochMillis }
+                        "Reddit" -> deduplicated.filter {
+                            it.category.equals("Reddit", ignoreCase = true) ||
+                            it.url.contains("reddit.com")
+                        }.sortedByDescending { it.epochMillis }
+                        "GitHub" -> deduplicated.filter {
+                            it.category.equals("GitHub", ignoreCase = true) ||
+                            it.url.contains("github.com")
+                        }.sortedByDescending { it.epochMillis }
+                        else -> {
+                            val filter = selectedFilter
+                            if (filter != null) {
+                                deduplicated.filter {
+                                    it.category.contains(filter, ignoreCase = true)
+                                }.sortedByDescending { it.epochMillis }
+                            } else {
+                                deduplicated.sortedByDescending { it.epochMillis }
+                            }
+                        }
+                    }
+                }
+
+                if (filteredItems.isEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.6.dp, ComicInkRim),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(end = 3.dp, bottom = 3.dp)
+                            .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(22.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            when (catKey) {
-                                "Reddit" -> {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_reddit_logo),
-                                        contentDescription = null,
-                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
-                                        modifier = Modifier.size(10.dp)
+                            Text(
+                                text = if (isNewsRefreshing) {
+                                    stringResource(R.string.news_syncing_updates)
+                                } else {
+                                    stringResource(R.string.news_empty_category)
+                                },
+                                fontFamily = JetBrainsMonoFamily,
+                                color = TextSecondary,
+                                fontSize = 11.5.sp,
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                } else {
+                    val displayedItems = remember(filteredItems, visibleItemCount) {
+                        filteredItems.take(visibleItemCount)
+                    }
+                    val leadStoryKey = remember(displayedItems) {
+                        displayedItems.firstOrNull { !isVideoNewsItem(it) }?.let { getKaspaNewsDeduplicationKey(it) }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .testTag("news_editorial_stream"),
+                        verticalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        displayedItems.forEachIndexed { index, item ->
+                            when {
+                                isVideoNewsItem(item) -> {
+                                    YouTubeVideoCard(
+                                        item = item,
+                                        onNavigate = onNavigate,
+                                        isFeatured = index == 0
                                     )
-                                    Spacer(modifier = Modifier.width(3.dp))
                                 }
-                                "GitHub" -> {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_github_logo),
-                                        contentDescription = null,
-                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
-                                        modifier = Modifier.size(10.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
+                                leadStoryKey != null && getKaspaNewsDeduplicationKey(item) == leadStoryKey -> {
+                                    LeadEditorialNewsCard(item = item, onNavigate = onNavigate)
                                 }
-                                "YouTube" -> {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ic_youtube_logo),
-                                        contentDescription = null,
-                                        tint = if (isSelected) ComicInkOutline else TextSecondary,
-                                        modifier = Modifier.size(10.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(3.dp))
+                                index % 5 == 4 && !item.imageUrl.isNullOrBlank() -> {
+                                    PhotoFeatureNewsCard(item = item, onNavigate = onNavigate)
+                                }
+                                else -> {
+                                    NewsFeedCard(item = item, onNavigate = onNavigate)
                                 }
                             }
+                        }
+                    }
+
+                    if (filteredItems.size > visibleItemCount) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        ComicPressButton(
+                            onClick = { visibleItemCount += 15 },
+                            containerColor = SurfaceCard,
+                            contentColor = ElectricCyan,
+                            borderColor = ComicInkRim,
+                            cornerRadius = 12.dp,
+                            shadowOffset = 2.5.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp)
+                                .height(44.dp)
+                        ) {
                             Text(
-                                text = catLabel,
+                                text = stringResource(R.string.news_more_stories, filteredItems.size - visibleItemCount),
                                 fontFamily = SpaceGroteskFamily,
-                                fontSize = 10.5.sp,
-                                letterSpacing = 0.2.sp,
+                                fontSize = 12.sp,
+                                letterSpacing = 0.6.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (isSelected) ComicInkOutline else TextSecondary,
-                                maxLines = 1
+                                color = ElectricCyan
                             )
                         }
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.width(4.dp))
-            Box(
-                modifier = Modifier
-                    .width(1.5.dp)
-                    .height(18.dp)
-                    .background(ComicInkRim)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-
-            // Working feed refresh button anchored inline with category controls
-            Surface(
-                onClick = { viewModel?.refreshNewsFeeds() },
-                shape = RoundedCornerShape(10.dp),
-                color = if (isNewsRefreshing) {
-                    ElectricCyan
-                } else {
-                    SurfaceCard
-                },
-                border = androidx.compose.foundation.BorderStroke(
-                    width = 1.5.dp,
-                    color = if (isNewsRefreshing) ComicInkOutline else ComicInkRim
-                ),
-                modifier = Modifier
-                    .padding(end = 2.dp, bottom = 2.dp)
-                    .comicPanelShadow(cornerRadius = 10.dp, offsetX = 2.dp, offsetY = 2.dp)
-                    .size(width = 32.dp, height = 28.dp)
-                    .testTag("news_feed_refresh_button")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = stringResource(R.string.news_refresh_feeds),
-                        tint = if (isNewsRefreshing) ComicInkOutline else ElectricCyan,
-                        modifier = Modifier
-                            .size(15.dp)
-                            .graphicsLayer { rotationZ = refreshRotation }
-                    )
-                }
-            }
-        }
-
-        val filteredItems = remember(newsItems, selectedFilter) {
-            val deduplicated = newsItems.distinctBy { getKaspaNewsDeduplicationKey(it) }
-            when (selectedFilter) {
-                null, "All" -> deduplicated.sortedByDescending { it.epochMillis }
-                "YouTube" -> deduplicated.filter {
-                    it.category.equals("YouTube", ignoreCase = true) ||
-                    it.videoId != null ||
-                    it.url.contains("youtube") ||
-                    it.url.contains("youtu.be")
-                }.sortedByDescending { it.epochMillis }
-                "News", "Kaspa News" -> deduplicated.filter {
-                    it.category.contains("News", ignoreCase = true) ||
-                    (!it.category.equals("YouTube", ignoreCase = true) &&
-                        !it.category.equals("Reddit", ignoreCase = true) &&
-                        !it.category.equals("GitHub", ignoreCase = true) &&
-                        it.videoId == null &&
-                        !it.url.contains("youtube") &&
-                        !it.url.contains("youtu.be") &&
-                        !it.url.contains("reddit.com") &&
-                        !it.url.contains("github.com"))
-                }.sortedByDescending { it.epochMillis }
-                "Reddit" -> deduplicated.filter {
-                    it.category.equals("Reddit", ignoreCase = true) ||
-                    it.url.contains("reddit.com")
-                }.sortedByDescending { it.epochMillis }
-                "GitHub" -> deduplicated.filter {
-                    it.category.equals("GitHub", ignoreCase = true) ||
-                    it.url.contains("github.com")
-                }.sortedByDescending { it.epochMillis }
-                else -> {
-                    val filter = selectedFilter
-                    if (filter != null) {
-                        deduplicated.filter {
-                            it.category.contains(filter, ignoreCase = true)
-                        }.sortedByDescending { it.epochMillis }
-                    } else {
-                        deduplicated.sortedByDescending { it.epochMillis }
-                    }
-                }
-            }
-        }
-
-        if (filteredItems.isEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
-                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
-                border = androidx.compose.foundation.BorderStroke(1.6.dp, ComicInkRim),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .padding(end = 3.dp, bottom = 3.dp)
-                    .comicPanelShadow(cornerRadius = 14.dp, offsetX = 3.dp, offsetY = 3.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(22.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isNewsRefreshing) {
-                            stringResource(R.string.news_syncing_updates)
-                        } else {
-                            stringResource(R.string.news_empty_category)
-                        },
-                        fontFamily = JetBrainsMonoFamily,
-                        color = TextSecondary,
-                        fontSize = 11.5.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                    )
-                }
-            }
-        } else {
-            val displayedItems = remember(filteredItems, visibleItemCount) {
-                filteredItems.take(visibleItemCount)
-            }
-            val leadStoryKey = remember(displayedItems) {
-                displayedItems.firstOrNull { !isVideoNewsItem(it) }?.let { getKaspaNewsDeduplicationKey(it) }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .testTag("news_editorial_stream"),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                displayedItems.forEachIndexed { index, item ->
-                    when {
-                        isVideoNewsItem(item) -> {
-                            YouTubeVideoCard(
-                                item = item,
-                                onNavigate = onNavigate,
-                                isFeatured = index == 0
-                            )
-                        }
-                        leadStoryKey != null && getKaspaNewsDeduplicationKey(item) == leadStoryKey -> {
-                            LeadEditorialNewsCard(item = item, onNavigate = onNavigate)
-                        }
-                        index % 5 == 4 && !item.imageUrl.isNullOrBlank() -> {
-                            PhotoFeatureNewsCard(item = item, onNavigate = onNavigate)
-                        }
-                        else -> {
-                            NewsFeedCard(item = item, onNavigate = onNavigate)
-                        }
-                    }
-                }
-            }
-
-            if (filteredItems.size > visibleItemCount) {
-                Spacer(modifier = Modifier.height(12.dp))
-                ComicPressButton(
-                    onClick = { visibleItemCount += 15 },
-                    containerColor = SurfaceCard,
-                    contentColor = ElectricCyan,
-                    borderColor = ComicInkRim,
-                    cornerRadius = 12.dp,
-                    shadowOffset = 2.5.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .height(44.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.news_more_stories, filteredItems.size - visibleItemCount),
-                        fontFamily = SpaceGroteskFamily,
-                        fontSize = 12.sp,
-                        letterSpacing = 0.6.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = ElectricCyan
-                    )
                 }
             }
         }

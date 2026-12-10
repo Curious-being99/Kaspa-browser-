@@ -465,15 +465,15 @@ fun PwaStandaloneScreen(
         } catch (_: Throwable) {
             null
         }
-        wv.settings.useWideViewPort = desktop
-        wv.settings.loadWithOverviewMode = desktop
-        if (desktop) {
-            wv.setInitialScale(0)
-        }
+        wv.stopLoading()
         KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, desktop, defaultDeviceUa)
+        wv.setInitialScale(0)
+        wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
         val target = wv.url ?: currentUrl
         if (target.isNotBlank() && !target.startsWith("data:")) {
             wv.loadUrl(target)
+        } else {
+            wv.settings.cacheMode = WebSettings.LOAD_DEFAULT
         }
     }
 
@@ -835,6 +835,9 @@ fun PwaStandaloneScreen(
                                 super.onPageFinished(view, url)
                                 isLoading = false
                                 isRefreshing = false
+                                if (view != null && view.settings.cacheMode != WebSettings.LOAD_DEFAULT) {
+                                    view.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                                }
                                 canGoBack = view?.canGoBack() == true
                                 url?.let {
                                     currentUrl = it

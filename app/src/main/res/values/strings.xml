@@ -18,4 +18,6 @@
     <string name="kcc20_token_balances_unavailable">Token balances unavailable.</string>
     <string name="kcc20_no_tokens_found">No KCC-20 tokens found in wallet</string>
     <string name="kcc20_syncing_tokens">Syncing KCC-20 tokens…</string>
+    <string name="news_hide_feed">Hide news feed</string>
+    <string name="news_show_feed">Show news feed</string>
 </resources>

@@ -151,6 +151,12 @@ class BrowserTabWebViewManager {
         resumeTab(tabId)
     }
 
+    fun pauseAllTabs() {
+        webViewMap.keys.forEach { tabId ->
+            pauseTab(tabId)
+        }
+    }
+
     fun getFrozenTabCount(): Int = frozenTabIds.size
 
     /**

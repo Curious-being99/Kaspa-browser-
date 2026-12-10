@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -363,5 +364,85 @@ class MeshSecurityAndAuditUiTest {
         composeRule.onNodeWithTag("news_category_chip_github").performClick()
         composeRule.onNodeWithTag("news_category_chip_news").performClick()
         composeRule.onNodeWithTag("news_category_chip_all").performClick()
+
+        // News feed hide/show toggle collapses and restores cleanly without extra write-ups
+        composeRule.onNodeWithTag("news_feed_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithText("NEWS • HIDDEN", substring = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("news_category_row").assertDoesNotExist()
+        composeRule.onNodeWithTag("news_feed_visibility_toggle").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("news_feed_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("news_category_row").assertIsDisplayed()
+    }
+
+    @Test
+    fun browserHomeScreenOmitsBottomPadMovesActionsToThreeDotMenuAndTogglesShortcuts() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("kazium_home_ui_prefs", android.content.Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+
+        val vm = DecentralViewModel(app, androidx.lifecycle.SavedStateHandle())
+        val selectedTabs = mutableListOf<com.example.viewmodel.AppTab>()
+        var bookmarksOpened = 0
+
+        composeRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.BrowserHomeScreen(
+                    viewModel = vm,
+                    onNavigate = {},
+                    onOpenBookmarks = { bookmarksOpened++ },
+                    onSelectTab = { selectedTabs.add(it) }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Bottom pad & Home icon/button must be omitted; SHORTCUTS text write-up must be omitted
+        composeRule.onAllNodesWithText("Home", ignoreCase = true).assertCountEquals(0)
+        composeRule.onAllNodesWithText("SHORTCUTS", substring = true).assertCountEquals(0)
+
+        // Shortcuts visible initially, and clicking the header little icon hides then restores them without pushing an extra ul bar
+        composeRule.onNodeWithTag("home_speed_dial_dock").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_shortcuts_visibility_toggle").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_shortcuts_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_speed_dial_dock").assertDoesNotExist()
+        composeRule.onNodeWithTag("home_shortcuts_visibility_toggle").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("home_shortcuts_visibility_toggle").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_speed_dial_dock").assertIsDisplayed()
+
+        // 3-dot menu exposes Kaspa Wallet, Si Agent, and Bookmarks without any Home button
+        composeRule.onNodeWithTag("home_more_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_more_menu_popup").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Home", ignoreCase = true).assertCountEquals(0)
+        composeRule.onNodeWithTag("home_menu_wallet").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_menu_si_agent").assertIsDisplayed()
+        composeRule.onNodeWithTag("home_menu_bookmarks").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("home_menu_wallet").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(com.example.viewmodel.AppTab.KASPA_WALLET), selectedTabs)
+
+        composeRule.onNodeWithTag("home_more_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_menu_si_agent").performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf(com.example.viewmodel.AppTab.KASPA_WALLET, com.example.viewmodel.AppTab.SI_AGENT),
+            selectedTabs
+        )
+
+        composeRule.onNodeWithTag("home_more_menu_button").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("home_menu_bookmarks").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, bookmarksOpened)
     }
 }

@@ -664,5 +664,94 @@ class SecurityFixesVerificationTest {
         assertTrue("getPrivacyShieldScript must include WebGL texture stability guard",
             fullShield.contains("__kaspa_webgl_tex_guard"))
     }
+
+    @Test
+    fun desktopModeAvoidsTurnstileLoopAndTriggersResponsiveDesktopBreakpoints() {
+        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
+        assertTrue(
+            "Desktop viewport must use >=1280px width so modern responsive desktop breakpoints activate",
+            viewportScript.contains("width=1280, user-scalable=yes") &&
+                viewportScript.contains("min-width: 1280px !important")
+        )
+        assertTrue(
+            "Desktop viewport must wait for DOMContentLoaded before mutating DOM so Cloudflare challenges are untouched at boot",
+            viewportScript.contains("if (document.readyState === 'loading')") &&
+                viewportScript.contains("document.addEventListener('DOMContentLoaded', startDesktopMode")
+        )
+        assertTrue(
+            "Desktop viewport must detect Cloudflare Managed Challenge ('Performing security verification' and #challenge-stage)",
+            viewportScript.contains("Performing security verification") &&
+                viewportScript.contains("challenge-stage") &&
+                viewportScript.contains("/cdn-cgi/challenge-platform")
+        )
+        assertTrue(
+            "Desktop viewport must restore original viewport attributes cleanly in cleanupDesktopOverrides",
+            viewportScript.contains("data-kaspa-orig-viewport") &&
+                viewportScript.contains("data-kaspa-created")
+        )
+
+        val shield = com.example.network.KaspaPrivacyEngine.JS_PRIVACY_SHIELD_INJECTION
+        assertTrue(
+            "Privacy shield must recognize 'Performing security verification' and #challenge-stage",
+            shield.contains("Performing security verification") && shield.contains("challenge-stage")
+        )
+
+        val webgl = com.example.network.KaspaPrivacyEngine.getWebGlTextureStabilityScript(safeGpuMode = true)
+        assertTrue(
+            "WebGL guard must recognize 'Performing security verification' and #challenge-stage",
+            webgl.contains("Performing security verification") && webgl.contains("challenge-stage")
+        )
+
+        val supportsFormFactors = try {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
+            )
+        } catch (_: Throwable) {
+            false
+        }
+        val baseBuilder = androidx.webkit.UserAgentMetadata.Builder()
+            .setBrandVersionList(
+                listOf(
+                    androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                        .setBrand("Android WebView")
+                        .setMajorVersion("140")
+                        .setFullVersion("140.0.0.0")
+                        .build()
+                )
+            )
+            .setFullVersion("140.0.0.0")
+            .setPlatform("Android")
+            .setPlatformVersion("15")
+            .setModel("Pixel 8")
+            .setArchitecture("arm")
+            .setBitness(64)
+            .setMobile(true)
+        if (supportsFormFactors) {
+            baseBuilder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE))
+        }
+        val baseArmMobileMeta = baseBuilder.build()
+
+        val desktopMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = true)
+        assertEquals("Linux", desktopMeta.platform)
+        assertEquals("", desktopMeta.platformVersion)
+        assertEquals("", desktopMeta.model)
+        assertEquals("x86", desktopMeta.architecture)
+        assertEquals(64, desktopMeta.bitness)
+        assertFalse(desktopMeta.isMobile)
+        assertFalse(desktopMeta.isWow64)
+        if (supportsFormFactors) {
+            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP), desktopMeta.formFactors)
+        }
+        assertTrue(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
+        assertFalse(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
+
+        val mobileMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = false)
+        assertEquals("Android", mobileMeta.platform)
+        assertTrue(mobileMeta.isMobile)
+        if (supportsFormFactors) {
+            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), mobileMeta.formFactors)
+        }
+    }
 }
+
 

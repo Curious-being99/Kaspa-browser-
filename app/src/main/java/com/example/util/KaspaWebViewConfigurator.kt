@@ -549,15 +549,78 @@ object KaspaWebViewConfigurator {
                             ctx.arc(coins[j].x, coins[j].y, coins[j].r, 0, Math.PI * 2);
                             ctx.fill();
                         }
-                        ctx.fillStyle = rDead ? '#F87171' : '#70C7BA';
+                        // Human Runner wearing Kaspa shirt, shorts, and sneakers
+                        var stride = (rRunning && !rDead) ? Math.sin(now * 0.018) : 0.45;
+                        var px = player.x;
+                        var py = player.y;
+                        var pr = player.r;
+                        ctx.save();
+                        ctx.translate(px, py);
+                        // Head + hair + Kaspa headband
+                        ctx.fillStyle = rDead ? '#F87171' : '#D8966C';
                         ctx.beginPath();
-                        ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2);
+                        ctx.arc(1, -pr * 0.72, pr * 0.34, 0, Math.PI * 2);
                         ctx.fill();
-                        ctx.fillStyle = '#0B0F17';
-                        ctx.font = 'bold 11px sans-serif';
-                        ctx.textAlign = 'center';
-                        ctx.textBaseline = 'middle';
-                        ctx.fillText('K', player.x, player.y + 0.5);
+                        ctx.fillStyle = '#161922';
+                        ctx.beginPath();
+                        ctx.arc(0, -pr * 0.80, pr * 0.34, Math.PI, Math.PI * 2.05);
+                        ctx.fill();
+                        ctx.fillStyle = '#70C7BA';
+                        ctx.fillRect(-pr * 0.32, -pr * 0.84, pr * 0.66, pr * 0.11);
+                        // Back leg & sneaker
+                        ctx.strokeStyle = '#D8966C';
+                        ctx.lineWidth = 3.2;
+                        ctx.lineCap = 'round';
+                        ctx.beginPath();
+                        ctx.moveTo(0, pr * 0.35);
+                        ctx.lineTo(-stride * pr * 0.52, pr * 0.82);
+                        ctx.stroke();
+                        ctx.fillStyle = '#152536';
+                        ctx.fillRect(-stride * pr * 0.52 - 3, pr * 0.78, 9, 4.5);
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.fillRect(-stride * pr * 0.52 - 3, pr * 0.825, 10, 2.2);
+                        // Kaspa athletic shirt torso + reversed Kaspa 'K' (>|)
+                        ctx.fillStyle = rDead ? '#B91C1C' : '#132535';
+                        ctx.fillRect(-pr * 0.36, -pr * 0.38, pr * 0.72, pr * 0.62);
+                        ctx.fillStyle = '#70C7BA';
+                        ctx.fillRect(-pr * 0.36, -pr * 0.38, pr * 0.72, pr * 0.11);
+                        ctx.strokeStyle = '#70C7BA';
+                        ctx.lineWidth = 1.6;
+                        ctx.lineCap = 'round';
+                        ctx.lineJoin = 'round';
+                        ctx.beginPath();
+                        ctx.moveTo(pr * 0.14, -pr * 0.21);
+                        ctx.lineTo(pr * 0.14, pr * 0.09);
+                        ctx.moveTo(-pr * 0.14, -pr * 0.19);
+                        ctx.lineTo(pr * 0.12, -pr * 0.06);
+                        ctx.lineTo(-pr * 0.14, pr * 0.07);
+                        ctx.stroke();
+                        // Athletic shorts
+                        ctx.fillStyle = '#141E2F';
+                        ctx.fillRect(-pr * 0.34, pr * 0.22, pr * 0.68, pr * 0.26);
+                        ctx.fillStyle = '#49EACB';
+                        ctx.fillRect(-pr * 0.34, pr * 0.22, pr * 0.68, 2);
+                        // Front leg & sneaker
+                        ctx.strokeStyle = '#D8966C';
+                        ctx.lineWidth = 3.4;
+                        ctx.beginPath();
+                        ctx.moveTo(0, pr * 0.38);
+                        ctx.lineTo(stride * pr * 0.56, pr * 0.84);
+                        ctx.stroke();
+                        ctx.fillStyle = '#152536';
+                        ctx.fillRect(stride * pr * 0.56 - 2, pr * 0.80, 10, 4.5);
+                        ctx.fillStyle = '#49EACB';
+                        ctx.fillRect(stride * pr * 0.56 - 2, pr * 0.80, 3, 4.5);
+                        ctx.fillStyle = '#FFFFFF';
+                        ctx.fillRect(stride * pr * 0.56 - 2, pr * 0.845, 11, 2.2);
+                        // Swinging arm
+                        ctx.strokeStyle = '#D8966C';
+                        ctx.lineWidth = 2.8;
+                        ctx.beginPath();
+                        ctx.moveTo(0, -pr * 0.24);
+                        ctx.lineTo(-stride * pr * 0.45, pr * 0.06);
+                        ctx.stroke();
+                        ctx.restore();
 
                         if (!rRunning || rDead) {
                             ctx.fillStyle = 'rgba(11,15,23,0.72)';

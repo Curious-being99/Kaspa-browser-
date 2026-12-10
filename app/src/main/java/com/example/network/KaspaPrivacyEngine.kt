@@ -489,9 +489,14 @@ object KaspaPrivacyEngine {
                     q.indexOf('__cf_chl_') !== -1) {
                     return;
                 }
-                if ((document.title && document.title.indexOf('Just a moment') !== -1) ||
+                if ((document.title && (document.title.indexOf('Just a moment') !== -1 ||
+                        document.title.indexOf('Performing security verification') !== -1 ||
+                        document.title.indexOf('Security Verification') !== -1 ||
+                        document.title.indexOf('Attention Required') !== -1)) ||
                     document.getElementById('challenge-running') ||
                     document.getElementById('challenge-form') ||
+                    document.getElementById('challenge-stage') ||
+                    document.getElementById('challenge-error-title') ||
                     document.querySelector('script[src*="/cdn-cgi/challenge-platform"], div.cf-turnstile')) {
                     return;
                 }
@@ -599,54 +604,79 @@ object KaspaPrivacyEngine {
                     defaultMobileMetadata = current
                 }
                 val baseMeta = defaultMobileMetadata ?: current
-                val cleanedBrands = baseMeta.brandVersionList.map { bv ->
-                    if (bv.brand.contains("Android WebView", ignoreCase = true)) {
-                        androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
-                            .setBrand("Google Chrome")
-                            .setMajorVersion(bv.majorVersion)
-                            .setFullVersion(bv.fullVersion)
-                            .build()
-                    } else {
-                        bv
-                    }
-                }
-                val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
-                if (cleanedBrands.isNotEmpty()) {
-                    builder.setBrandVersionList(cleanedBrands)
-                }
-                if (isDesktop) {
-                    val isArm = android.os.Build.SUPPORTED_ABIS.any { it.contains("arm", ignoreCase = true) }
-                    builder
-                        .setPlatform("Linux")
-                        .setPlatformVersion("")
-                        .setModel("")
-                        .setMobile(false)
-                        .setArchitecture(if (isArm) "arm" else "x86")
-                        .setBitness(64)
-                        .setWow64(false)
-                } else {
-                    val baseIsAndroid = baseMeta.platform.equals("Android", ignoreCase = true)
-                    val mobilePlatformVersion = (if (baseIsAndroid) baseMeta.platformVersion else null)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: android.os.Build.VERSION.RELEASE.orEmpty()
-                    val mobileModel = (if (baseIsAndroid) baseMeta.model else null)
-                        ?.takeIf { it.isNotBlank() }
-                        ?: android.os.Build.MODEL.orEmpty()
-                    val mobileArch = if (baseIsAndroid) baseMeta.architecture else ""
-                    val mobileBitness = if (baseIsAndroid) baseMeta.bitness else 0
-                    builder
-                        .setPlatform("Android")
-                        .setPlatformVersion(mobilePlatformVersion)
-                        .setModel(mobileModel)
-                        .setMobile(true)
-                        .setArchitecture(mobileArch)
-                        .setBitness(mobileBitness)
-                        .setWow64(false)
-                }
-                androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, builder.build())
+                val builtMeta = buildUserAgentMetadata(baseMeta, isDesktop)
+                androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, builtMeta)
                 appliedUaSettingsMode[settings] = desiredState
             }
         } catch (_: Throwable) {}
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun buildUserAgentMetadata(
+        baseMeta: androidx.webkit.UserAgentMetadata,
+        isDesktop: Boolean
+    ): androidx.webkit.UserAgentMetadata {
+        val cleanedBrands = baseMeta.brandVersionList.map { bv ->
+            if (bv.brand.contains("Android WebView", ignoreCase = true)) {
+                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
+                    .setBrand("Google Chrome")
+                    .setMajorVersion(bv.majorVersion)
+                    .setFullVersion(bv.fullVersion)
+                    .build()
+            } else {
+                bv
+            }
+        }
+        val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
+        if (cleanedBrands.isNotEmpty()) {
+            builder.setBrandVersionList(cleanedBrands)
+        }
+        val supportsFormFactors = try {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
+            )
+        } catch (_: Throwable) {
+            false
+        }
+        if (isDesktop) {
+            builder
+                .setPlatform("Linux")
+                .setPlatformVersion("")
+                .setModel("")
+                .setMobile(false)
+                .setArchitecture("x86")
+                .setBitness(64)
+                .setWow64(false)
+            if (supportsFormFactors) {
+                runCatching {
+                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP))
+                }
+            }
+        } else {
+            val baseIsAndroid = baseMeta.platform.equals("Android", ignoreCase = true)
+            val mobilePlatformVersion = (if (baseIsAndroid) baseMeta.platformVersion else null)
+                ?.takeIf { it.isNotBlank() }
+                ?: android.os.Build.VERSION.RELEASE.orEmpty()
+            val mobileModel = (if (baseIsAndroid) baseMeta.model else null)
+                ?.takeIf { it.isNotBlank() }
+                ?: android.os.Build.MODEL.orEmpty()
+            val mobileArch = if (baseIsAndroid) baseMeta.architecture else ""
+            val mobileBitness = if (baseIsAndroid) baseMeta.bitness else 0
+            builder
+                .setPlatform("Android")
+                .setPlatformVersion(mobilePlatformVersion)
+                .setModel(mobileModel)
+                .setMobile(true)
+                .setArchitecture(mobileArch)
+                .setBitness(mobileBitness)
+                .setWow64(false)
+            if (supportsFormFactors) {
+                runCatching {
+                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE))
+                }
+            }
+        }
+        return builder.build()
     }
 
     /**
@@ -758,9 +788,21 @@ object KaspaPrivacyEngine {
                         }
                         var metas = document.querySelectorAll('meta[name="viewport"]');
                         for (var i = 0; i < metas.length; i++) {
-                            var content = metas[i].getAttribute('content') || '';
-                            if (content.indexOf('width=980') !== -1) {
-                                metas[i].setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
+                            if (metas[i].getAttribute('data-kaspa-created') === '1') {
+                                if (metas[i].parentNode) {
+                                    metas[i].parentNode.removeChild(metas[i]);
+                                }
+                            } else {
+                                var origContent = metas[i].getAttribute('data-kaspa-orig-viewport');
+                                if (origContent !== null) {
+                                    metas[i].setAttribute('content', origContent);
+                                    metas[i].removeAttribute('data-kaspa-orig-viewport');
+                                } else {
+                                    var content = metas[i].getAttribute('content') || '';
+                                    if (content.indexOf('width=1280') !== -1 || content.indexOf('width=980') !== -1) {
+                                        metas[i].setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
+                                    }
+                                }
                             }
                         }
                         var styleEl = document.getElementById('__kaspa_desktop_css');
@@ -772,25 +814,30 @@ object KaspaPrivacyEngine {
 
                 function hasChallengeContent() {
                     try {
-                        // Top-level interstitial challenge pages take over the entire document (e.g. Cloudflare "Just a moment" or challenge-form).
+                        // Top-level interstitial challenge pages take over the entire document (e.g. Cloudflare "Just a moment", "Performing security verification", or challenge-form).
                         // Standard pages embedding cf-turnstile, g-recaptcha, or h-captcha widgets must maintain desktop layout,
                         // while the subframe iframe itself is already protected by window.top !== window.self.
-                        if ((document.title && document.title.indexOf('Just a moment') !== -1) ||
+                        var title = document.title || '';
+                        if (title.indexOf('Just a moment') !== -1 ||
+                            title.indexOf('Performing security verification') !== -1 ||
+                            title.indexOf('Security Verification') !== -1 ||
+                            title.indexOf('Attention Required') !== -1 ||
                             document.getElementById('challenge-running') ||
-                            document.getElementById('challenge-form')) {
+                            document.getElementById('challenge-form') ||
+                            document.getElementById('challenge-stage') ||
+                            document.getElementById('challenge-error-title') ||
+                            document.querySelector('script[src*="/cdn-cgi/challenge-platform"]')) {
                             return true;
                         }
-                        var challengeStage = document.getElementById('challenge-stage');
-                        if (challengeStage && document.body && document.body.children.length <= 3) {
-                            return true;
+                        if (document.body && document.body.innerText) {
+                            var bodyText = document.body.innerText;
+                            if (bodyText.indexOf('Performing security verification') !== -1 &&
+                                bodyText.indexOf('Cloudflare') !== -1) {
+                                return true;
+                            }
                         }
                     } catch (_) {}
                     return false;
-                }
-
-                if (hasChallengeContent()) {
-                    cleanupDesktopOverrides();
-                    return;
                 }
 
                 var ua = navigator.userAgent || '';
@@ -801,8 +848,9 @@ object KaspaPrivacyEngine {
                     return;
                 }
 
-                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
+                var DESKTOP_VIEWPORT = 'width=1280, user-scalable=yes';
                 var isSanitizingMeta = false;
+                var dispatchedResize = false;
 
                 function sanitizeMeta(el) {
                     try {
@@ -811,6 +859,9 @@ object KaspaPrivacyEngine {
                         if (n === 'viewport' && el.getAttribute('content') !== DESKTOP_VIEWPORT) {
                             isSanitizingMeta = true;
                             try {
+                                if (el.getAttribute('data-kaspa-orig-viewport') === null && el.getAttribute('data-kaspa-created') !== '1') {
+                                    el.setAttribute('data-kaspa-orig-viewport', el.getAttribute('content') || '');
+                                }
                                 el.setAttribute('content', DESKTOP_VIEWPORT);
                             } finally {
                                 isSanitizingMeta = false;
@@ -831,13 +882,19 @@ object KaspaPrivacyEngine {
                         if (!target) return;
 
                         var metas = document.querySelectorAll('meta[name="viewport"]');
+                        var changed = false;
                         if (metas.length === 0) {
                             var meta = document.createElement('meta');
                             meta.name = 'viewport';
                             meta.content = DESKTOP_VIEWPORT;
+                            meta.setAttribute('data-kaspa-created', '1');
                             target.insertBefore(meta, target.firstChild);
+                            changed = true;
                         } else {
                             for (var j = 0; j < metas.length; j++) {
+                                if (metas[j].getAttribute('content') !== DESKTOP_VIEWPORT) {
+                                    changed = true;
+                                }
                                 sanitizeMeta(metas[j]);
                             }
                         }
@@ -845,17 +902,25 @@ object KaspaPrivacyEngine {
                         if (!document.getElementById('__kaspa_desktop_css')) {
                             var style = document.createElement('style');
                             style.id = '__kaspa_desktop_css';
-                            style.textContent = 'html, body { min-width: 980px !important; }';
+                            style.textContent = 'html, body { min-width: 1280px !important; }';
                             target.insertBefore(style, target.firstChild);
+                            changed = true;
+                        }
+
+                        if (changed && !dispatchedResize) {
+                            dispatchedResize = true;
+                            try {
+                                window.dispatchEvent(new Event('resize'));
+                            } catch (_) {}
                         }
                     } catch (_) {}
                 }
 
-                enforceDesktopLayout();
-
-                try {
-                    if (!window.__kaspa_desktop_observer) {
-                        var rootTarget = document.documentElement || document;
+                function attachDesktopObserver() {
+                    try {
+                        if (window.__kaspa_desktop_observer || hasChallengeContent()) return;
+                        var observeTarget = document.head || document.documentElement;
+                        if (!observeTarget) return;
                         var observer = new MutationObserver(function(mutations) {
                             if (isSanitizingMeta) return;
                             if (hasChallengeContent()) {
@@ -887,22 +952,33 @@ object KaspaPrivacyEngine {
                                 }
                             }
                         });
-                        observer.observe(rootTarget, {
+                        observer.observe(observeTarget, {
                             childList: true,
                             subtree: true,
                             attributes: true,
                             attributeFilter: ['content', 'name']
                         });
                         window.__kaspa_desktop_observer = observer;
-                    }
-                } catch (_) {}
-
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', enforceDesktopLayout, { once: true });
-                } else {
-                    enforceDesktopLayout();
+                    } catch (_) {}
                 }
-                window.addEventListener('load', enforceDesktopLayout, { once: true });
+
+                function startDesktopMode() {
+                    if (hasChallengeContent()) {
+                        cleanupDesktopOverrides();
+                        return;
+                    }
+                    enforceDesktopLayout();
+                    attachDesktopObserver();
+                    window.addEventListener('load', enforceDesktopLayout, { once: true });
+                }
+
+                // Wait until initial HTML (<head>, challenge scripts, and body markers) is parsed
+                // so Cloudflare Managed Challenges never experience document-start DOM/style mutations.
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', startDesktopMode, { once: true });
+                } else {
+                    startDesktopMode();
+                }
 
             } catch (_) {}
         })();
@@ -979,9 +1055,14 @@ object KaspaPrivacyEngine {
                     q.indexOf('__cf_chl_') !== -1) {
                     return;
                 }
-                if ((document.title && document.title.indexOf('Just a moment') !== -1) ||
+                if ((document.title && (document.title.indexOf('Just a moment') !== -1 ||
+                        document.title.indexOf('Performing security verification') !== -1 ||
+                        document.title.indexOf('Security Verification') !== -1 ||
+                        document.title.indexOf('Attention Required') !== -1)) ||
                     document.getElementById('challenge-running') ||
                     document.getElementById('challenge-form') ||
+                    document.getElementById('challenge-stage') ||
+                    document.getElementById('challenge-error-title') ||
                     document.querySelector('script[src*="/cdn-cgi/challenge-platform"], div.cf-turnstile')) {
                     return;
                 }

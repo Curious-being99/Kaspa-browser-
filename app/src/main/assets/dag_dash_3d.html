@@ -1,0 +1,1951 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>DAG Dash 3D</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #070B12;
+    touch-action: none;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  #game-root {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+  #fallback {
+    display: none;
+    position: absolute;
+    inset: 0;
+    align-items: center;
+    justify-content: center;
+    color: #94A3B8;
+    font-size: 14px;
+    text-align: center;
+    padding: 20px;
+  }
+</style>
+</head>
+<body>
+<div id="game-root">
+  <div id="fallback">3D WebGL Renderer Unavailable</div>
+</div>
+<script src="three.min.js"></script>
+<script>
+(function() {
+  var root = document.getElementById('game-root');
+  var fallbackEl = document.getElementById('fallback');
+
+  function startCanvas2DFallbackRunner(reason) {
+    try {
+      while (root.firstChild) {
+        root.removeChild(root.firstChild);
+      }
+      var c2d = document.createElement('canvas');
+      c2d.style.cssText = 'display:block;width:100%;height:100%;';
+      root.appendChild(c2d);
+      var ctx = c2d.getContext('2d');
+      if (!ctx) {
+        if (fallbackEl) {
+          fallbackEl.textContent = 'Renderer unavailable: ' + (reason || 'no context');
+          fallbackEl.style.display = 'flex';
+        }
+        return;
+      }
+
+      var LANES = [-1, 0, 1];
+      var fState = {
+        isPaused: false, isGameOver: false, score: 0, level: 1, comboMultiplier: 1,
+        hasShield: false, overdriveSec: 0, laneIndex: 1, playerX: 0,
+        playerY: 0, playerVy: 0, jumpsUsed: 0, slideTimer: 0,
+        runCycle: 0, distanceAccum: 0, spawnCooldown: 0.7, pickupCooldown: 0.85,
+        lastSyncMs: 0, obstacles: [], pickups: []
+      };
+
+      function syncHud(force) {
+        var now = performance.now();
+        if (!force && now - fState.lastSyncMs < 90) return;
+        fState.lastSyncMs = now;
+        try {
+          if (window.KaspaArcadeBridge && typeof window.KaspaArcadeBridge.onHudUpdate === 'function') {
+            window.KaspaArcadeBridge.onHudUpdate(
+              Math.floor(fState.score), fState.level, fState.comboMultiplier,
+              fState.hasShield, fState.overdriveSec, fState.isGameOver
+            );
+          }
+        } catch (err) {}
+      }
+
+      function fJump() {
+        if (fState.isPaused || fState.isGameOver) return;
+        if (fState.jumpsUsed < 2) {
+          fState.slideTimer = 0;
+          fState.playerVy = fState.jumpsUsed === 0 ? 11.4 : 10.2;
+          fState.jumpsUsed += 1;
+        }
+      }
+      function fSlide() {
+        if (fState.isPaused || fState.isGameOver) return;
+        if (fState.playerY > 0.2) fState.playerVy = Math.min(fState.playerVy, -18);
+        fState.slideTimer = 0.72;
+      }
+      function fLane(d) {
+        if (fState.isPaused || fState.isGameOver) return;
+        fState.laneIndex = Math.max(0, Math.min(2, fState.laneIndex + d));
+      }
+
+      var fDestroyed = false, fRafId = null;
+      function schedule2d() {
+        if (fDestroyed || fRafId !== null || fState.isPaused || document.hidden) return;
+        fRafId = requestAnimationFrame(loop2d);
+      }
+      function onVis2d() {
+        if (document.hidden || fState.isPaused) {
+          if (fRafId !== null) { cancelAnimationFrame(fRafId); fRafId = null; }
+        } else {
+          lastT = performance.now();
+          schedule2d();
+        }
+      }
+      document.addEventListener('visibilitychange', onVis2d);
+
+      window.kaspaDashControl = {
+        reset: function() {
+          fState.isPaused = false; fState.isGameOver = false; fState.score = 0;
+          fState.level = 1; fState.comboMultiplier = 1; fState.hasShield = false;
+          fState.overdriveSec = 0; fState.laneIndex = 1; fState.playerX = 0;
+          fState.playerY = 0; fState.playerVy = 0; fState.jumpsUsed = 0;
+          fState.slideTimer = 0; fState.obstacles = []; fState.pickups = [];
+          lastT = performance.now();
+          syncHud(true);
+          schedule2d();
+        },
+        setPaused: function(p) {
+          fState.isPaused = !!p;
+          syncHud(true);
+          if (fState.isPaused) {
+            if (fRafId !== null) { cancelAnimationFrame(fRafId); fRafId = null; }
+          } else {
+            lastT = performance.now();
+            schedule2d();
+          }
+        },
+        destroy: function() {
+          fDestroyed = true;
+          if (fRafId !== null) { cancelAnimationFrame(fRafId); fRafId = null; }
+          document.removeEventListener('visibilitychange', onVis2d);
+        },
+        jump: fJump, dive: fSlide,
+        laneLeft: function() { fLane(-1); },
+        laneRight: function() { fLane(1); }
+      };
+
+      var activePtrId = null, sx = 0, sy = 0, st = 0, didSwipe = false, swipeCooldownUntil = 0;
+      root.addEventListener('pointerdown', function(e) {
+        if (e.preventDefault) e.preventDefault();
+        activePtrId = e.pointerId;
+        try { if (root.setPointerCapture) root.setPointerCapture(e.pointerId); } catch (err) {}
+        sx = e.clientX; sy = e.clientY; st = performance.now(); didSwipe = false;
+      }, { passive: false });
+      root.addEventListener('pointermove', function(e) {
+        if (activePtrId !== null && e.pointerId !== activePtrId) return;
+        if (e.preventDefault) e.preventDefault();
+        var nowMs = performance.now();
+        if (nowMs < swipeCooldownUntil) return;
+        var dx = e.clientX - sx, dy = e.clientY - sy;
+        if (Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+          didSwipe = true; sx = e.clientX; sy = e.clientY; swipeCooldownUntil = nowMs + 120;
+          fLane(dx > 0 ? 1 : -1);
+        } else if (dy > 24 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+          didSwipe = true; sx = e.clientX; sy = e.clientY; swipeCooldownUntil = nowMs + 140;
+          fSlide();
+        } else if (dy < -24 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+          didSwipe = true; sx = e.clientX; sy = e.clientY; swipeCooldownUntil = nowMs + 140;
+          fJump();
+        }
+      }, { passive: false });
+      root.addEventListener('pointerup', function(e) {
+        if (activePtrId !== null && e.pointerId !== activePtrId) return;
+        activePtrId = null;
+        if (!didSwipe && Math.hypot(e.clientX - sx, e.clientY - sy) < 24 && performance.now() - st < 320) fJump();
+      });
+      root.addEventListener('pointercancel', function() { activePtrId = null; });
+
+      var lastT = performance.now();
+      function loop2d(now) {
+        fRafId = null;
+        if (fDestroyed || fState.isPaused || document.hidden) return;
+        if (!fState.isGameOver) {
+          fRafId = requestAnimationFrame(loop2d);
+        }
+        var w = root.clientWidth || 360;
+        var h = Math.max(1, root.clientHeight || 640);
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        if (c2d.width !== Math.floor(w * dpr) || c2d.height !== Math.floor(h * dpr)) {
+          c2d.width = Math.floor(w * dpr);
+          c2d.height = Math.floor(h * dpr);
+        }
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        var dt = Math.min(0.045, Math.max(0.001, (now - lastT) / 1000));
+        lastT = now;
+
+        if (!fState.isPaused && !fState.isGameOver) {
+          fState.level = 1 + Math.floor(fState.score / 250);
+          var spd = Math.min(34, 15 + (fState.level - 1) * 1.55) * (fState.overdriveSec > 0 ? 1.5 : 1);
+          fState.runCycle += dt * spd * 0.65;
+          fState.distanceAccum += dt * 18 * fState.comboMultiplier;
+          if (fState.distanceAccum >= 1) {
+            var g = Math.floor(fState.distanceAccum);
+            fState.distanceAccum -= g;
+            fState.score += g;
+          }
+          if (fState.slideTimer > 0) fState.slideTimer = Math.max(0, fState.slideTimer - dt);
+          if (fState.overdriveSec > 0) fState.overdriveSec = Math.max(0, fState.overdriveSec - dt);
+
+          fState.playerVy -= (fState.slideTimer > 0 ? 44 : 28) * dt;
+          fState.playerY += fState.playerVy * dt;
+          if (fState.playerY <= 0) { fState.playerY = 0; fState.playerVy = 0; fState.jumpsUsed = 0; }
+          fState.playerX += (LANES[fState.laneIndex] - fState.playerX) * Math.min(1, dt * 14);
+
+          fState.spawnCooldown -= dt;
+          if (fState.spawnCooldown <= 0) {
+            fState.obstacles.push({ lane: Math.floor(Math.random() * 3) - 1, z: 1.0, kind: Math.random() > 0.7 && fState.level >= 3 ? 'gate' : 'spike' });
+            fState.spawnCooldown = 1.05 + Math.random() * 0.45;
+          }
+          fState.pickupCooldown -= dt;
+          if (fState.pickupCooldown <= 0) {
+            fState.pickups.push({ lane: Math.floor(Math.random() * 3) - 1, z: 1.0, y: 0.4 + Math.random() * 0.8 });
+            fState.pickupCooldown = 0.8 + Math.random() * 0.5;
+          }
+
+          for (var i = fState.obstacles.length - 1; i >= 0; i--) {
+            var ob = fState.obstacles[i];
+            ob.z -= dt * (spd * 0.022);
+            if (ob.z < 0.06 && ob.z > -0.04 && Math.abs(fState.playerX - ob.lane) < 0.45) {
+              var hit = ob.kind === 'gate' ? (fState.slideTimer <= 0 && fState.playerY < 1.2) : (fState.playerY < 0.75);
+              if (hit) { fState.isGameOver = true; syncHud(true); }
+            }
+            if (ob.z < -0.15) fState.obstacles.splice(i, 1);
+          }
+          for (var j = fState.pickups.length - 1; j >= 0; j--) {
+            var pk = fState.pickups[j];
+            pk.z -= dt * (spd * 0.022);
+            if (pk.z < 0.08 && pk.z > -0.05 && Math.abs(fState.playerX - pk.lane) < 0.5) {
+              fState.comboMultiplier = Math.min(5, fState.comboMultiplier + 1);
+              fState.score += 15 * fState.comboMultiplier;
+              fState.pickups.splice(j, 1);
+              syncHud(true);
+            } else if (pk.z < -0.15) fState.pickups.splice(j, 1);
+          }
+          syncHud(false);
+        }
+
+        // Render 2.5D Perspective Track + Human Athlete (Kaspa Shirt, Shorts, Sneakers)
+        var bg = ctx.createLinearGradient(0, 0, 0, h);
+        bg.addColorStop(0, '#091426');
+        bg.addColorStop(0.45, '#10213A');
+        bg.addColorStop(1, '#08101C');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, w, h);
+
+        var hy = h * 0.34;
+        var trackTopW = w * 0.18;
+        var trackBotW = w * 0.92;
+        ctx.fillStyle = '#0D192B';
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - trackTopW / 2, hy);
+        ctx.lineTo(w / 2 + trackTopW / 2, hy);
+        ctx.lineTo(w / 2 + trackBotW / 2, h);
+        ctx.lineTo(w / 2 - trackBotW / 2, h);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = '#70C7BA';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - trackTopW / 2, hy); ctx.lineTo(w / 2 - trackBotW / 2, h);
+        ctx.moveTo(w / 2 + trackTopW / 2, hy); ctx.lineTo(w / 2 + trackBotW / 2, h);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(112,199,186,0.45)';
+        ctx.lineWidth = 2;
+        [-1 / 6, 1 / 6].forEach(function(lf) {
+          ctx.beginPath();
+          ctx.moveTo(w / 2 + trackTopW * lf, hy);
+          ctx.lineTo(w / 2 + trackBotW * lf, h);
+          ctx.stroke();
+        });
+
+        function proj(lane, zVal) {
+          var t = 1 - Math.max(0, Math.min(1, zVal));
+          var p = t * t;
+          var py = hy + (h * 0.84 - hy) * p;
+          var tw = trackTopW + (trackBotW - trackTopW) * p;
+          var px = w / 2 + (lane / 3) * tw;
+          return { x: px, y: py, s: 0.22 + 0.95 * p };
+        }
+
+        fState.obstacles.forEach(function(ob) {
+          var pr = proj(ob.lane, ob.z);
+          ctx.fillStyle = '#EF4444';
+          if (ob.kind === 'gate') {
+            ctx.fillRect(pr.x - 28 * pr.s, pr.y - 54 * pr.s, 56 * pr.s, 12 * pr.s);
+          } else {
+            ctx.beginPath();
+            ctx.moveTo(pr.x, pr.y - 44 * pr.s);
+            ctx.lineTo(pr.x + 22 * pr.s, pr.y);
+            ctx.lineTo(pr.x - 22 * pr.s, pr.y);
+            ctx.closePath();
+            ctx.fill();
+          }
+        });
+
+        fState.pickups.forEach(function(pk) {
+          var pr = proj(pk.lane, pk.z);
+          var py = pr.y - pk.y * 42 * pr.s;
+          ctx.fillStyle = '#70C7BA';
+          ctx.beginPath();
+          ctx.moveTo(pr.x, py - 12 * pr.s);
+          ctx.lineTo(pr.x + 10 * pr.s, py);
+          ctx.lineTo(pr.x, py + 12 * pr.s);
+          ctx.lineTo(pr.x - 10 * pr.s, py);
+          ctx.closePath();
+          ctx.fill();
+        });
+
+        // Draw Articulated Human Runner (feet grounded cleanly on track)
+        var rp = proj(fState.playerX, 0.04);
+        var feetY = rp.y - fState.playerY * 36;
+        var sc = Math.max(1.0, Math.min(w, h) / 360);
+        var stride = fState.slideTimer > 0 ? 0.65 : Math.sin(fState.runCycle);
+        var footLiftL = Math.max(0, -stride) * 11;
+        var footLiftR = Math.max(0, stride) * 11;
+        var minFootY2d = Math.min(-footLiftL, -footLiftR); // higher screen Y = closer to ground
+        var stanceOffset = Math.max(-footLiftL, -footLiftR); // bottommost foot sits at y=0
+
+        ctx.save();
+        ctx.fillStyle = 'rgba(0,0,0,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(rp.x, rp.y + 4, 24 * sc, 8 * sc, 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.translate(rp.x, feetY);
+        ctx.scale(sc, sc);
+        if (fState.slideTimer > 0) ctx.rotate(-0.45);
+
+        // Legs + Sneakers (stance sole sits cleanly at y = 0)
+        function drawLeg2d(swing, isFront) {
+          ctx.save();
+          ctx.strokeStyle = isFront ? '#D8966C' : '#B97852';
+          ctx.lineWidth = 9;
+          ctx.lineCap = 'round';
+          var kneeX = swing * 12;
+          var kneeY = -23 + Math.abs(swing) * 3;
+          var footX = swing * 18;
+          var footBottomY = -Math.max(0, swing) * 12 - stanceOffset;
+          var ankleY = footBottomY - 5;
+          ctx.beginPath();
+          ctx.moveTo(isFront ? 6 : -6, -42);
+          ctx.lineTo(kneeX, kneeY);
+          ctx.lineTo(footX, ankleY);
+          ctx.stroke();
+          // Sneaker shoe
+          ctx.fillStyle = '#152536';
+          ctx.fillRect(footX - 8, ankleY - 7, 22, 8);
+          ctx.fillStyle = '#49EACB';
+          ctx.fillRect(footX - 8, ankleY - 7, 7, 5);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(footX - 9, ankleY + 1, 24, 4);
+          ctx.restore();
+        }
+        drawLeg2d(-stride, false);
+        drawLeg2d(stride, true);
+
+        // Shorts
+        ctx.fillStyle = '#141E2F';
+        ctx.fillRect(-16, -54, 32, 20);
+        ctx.fillStyle = '#70C7BA';
+        ctx.fillRect(-16, -54, 4, 20);
+        ctx.fillRect(12, -54, 4, 20);
+        ctx.fillStyle = '#49EACB';
+        ctx.fillRect(-16, -55, 32, 3);
+
+        // Kaspa Jersey Shirt with authentic Reversed Kaspa K (>|)
+        ctx.fillStyle = '#132535';
+        ctx.fillRect(-19, -98, 38, 46);
+        ctx.fillStyle = '#70C7BA';
+        ctx.fillRect(-19, -98, 38, 6);
+        ctx.beginPath();
+        ctx.arc(0, -78, 12, 0, Math.PI * 2);
+        ctx.fillStyle = '#70C7BA';
+        ctx.fill();
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2.5;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        // Right vertical stem + left-pointing chevron (>|)
+        ctx.moveTo(4.2, -84.2);
+        ctx.lineTo(4.2, -71.8);
+        ctx.moveTo(-4.2, -83.2);
+        ctx.lineTo(3.6, -78);
+        ctx.lineTo(-4.2, -72.8);
+        ctx.stroke();
+        ctx.fillStyle = '#F8FAFC';
+        ctx.font = 'bold 8px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('KASPA', 0, -61);
+
+        // Head + Hair + Headband
+        ctx.fillStyle = '#D8966C';
+        ctx.beginPath();
+        ctx.arc(0, -114, 13, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#161922';
+        ctx.beginPath();
+        ctx.arc(0, -118, 13.5, Math.PI, Math.PI * 2.05);
+        ctx.fill();
+        ctx.fillStyle = '#70C7BA';
+        ctx.fillRect(-13, -120, 26, 4);
+        ctx.restore();
+      }
+      schedule2d();
+      syncHud(true);
+    } catch (fallbackErr) {
+      if (fallbackEl) {
+        fallbackEl.textContent = 'Arcade error: ' + fallbackErr;
+        fallbackEl.style.display = 'flex';
+      }
+    }
+  }
+
+  if (typeof THREE === 'undefined') {
+    startCanvas2DFallbackRunner('THREE undefined');
+    return;
+  }
+
+  try {
+  var renderer = null;
+  var rendererAttempts = [
+    { antialias: true, alpha: false, stencil: false, powerPreference: 'high-performance' },
+    { antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance' },
+    { antialias: false, alpha: false, stencil: false, failIfMajorPerformanceCaveat: false }
+  ];
+  for (var ra = 0; ra < rendererAttempts.length; ra++) {
+    try {
+      renderer = new THREE.WebGLRenderer(rendererAttempts[ra]);
+      if (renderer && renderer.getContext()) break;
+    } catch (re) {
+      renderer = null;
+    }
+  }
+  if (!renderer || !renderer.getContext()) {
+    startCanvas2DFallbackRunner('WebGL context unavailable');
+    return;
+  }
+  renderer.domElement.addEventListener('webglcontextlost', function(ev) {
+    ev.preventDefault();
+    startCanvas2DFallbackRunner('WebGL context lost');
+  });
+
+  var initW = root.clientWidth || window.innerWidth || 360;
+  var initH = Math.max(1, root.clientHeight || window.innerHeight || 640);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+  renderer.setSize(initW, initH, false);
+  renderer.domElement.style.width = '100%';
+  renderer.domElement.style.height = '100%';
+  renderer.shadowMap.enabled = false;
+  if ('SRGBColorSpace' in THREE) {
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+  }
+  root.appendChild(renderer.domElement);
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0b1628);
+  scene.fog = new THREE.FogExp2(0x0b1628, 0.013);
+
+  var baseFov = (initW / initH) < 0.75 ? 58 : 50;
+  var camera = new THREE.PerspectiveCamera(
+    baseFov,
+    initW / initH,
+    0.1,
+    180
+  );
+  // 3/4 rear-side athletic chase camera so head, Kaspa jersey, shorts, arms, legs, and sneakers all read clearly
+  camera.position.set(1.45, 2.28, 4.75);
+  camera.lookAt(0, 1.08, -3.6);
+
+  // --- Studio & Stadium Lighting ---
+  var hemiLight = new THREE.HemisphereLight(0xd2fbf4, 0x1b2d47, 1.35);
+  scene.add(hemiLight);
+
+  var dirLight = new THREE.DirectionalLight(0xfff7ed, 1.55);
+  dirLight.position.set(5.5, 11.0, 6.5);
+  scene.add(dirLight);
+
+  var rimLight = new THREE.DirectionalLight(0x49eacb, 0.95);
+  rimLight.position.set(-4.5, 4.0, -7.0);
+  scene.add(rimLight);
+
+  var fillLight = new THREE.PointLight(0x70c7ba, 0.85, 22);
+  fillLight.position.set(-1.5, 2.2, 3.0);
+  scene.add(fillLight);
+
+  // --- Procedural Textures ---
+  function createKaspaJerseyTexture(isBack) {
+    var c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    var ctx = c.getContext('2d');
+
+    // Dark athletic obsidian fabric base with breathable micro-mesh dots
+    var grad = ctx.createLinearGradient(0, 0, 0, 512);
+    grad.addColorStop(0, '#0F1B29');
+    grad.addColorStop(0.55, '#132535');
+    grad.addColorStop(1, '#0B141E');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    ctx.fillStyle = 'rgba(112,199,186,0.06)';
+    for (var y = 0; y < 512; y += 12) {
+      for (var x = (y % 24 === 0 ? 0 : 6); x < 512; x += 12) {
+        ctx.fillRect(x, y, 3, 3);
+      }
+    }
+
+    // Kaspa teal chest/back racing chevron & side panels
+    ctx.fillStyle = '#70C7BA';
+    ctx.fillRect(0, 0, 34, 512);
+    ctx.fillRect(478, 0, 34, 512);
+    ctx.fillStyle = '#49EACB';
+    ctx.fillRect(34, 0, 8, 512);
+    ctx.fillRect(470, 0, 8, 512);
+
+    // Diagonal cyber racing stripe
+    ctx.fillStyle = 'rgba(73,234,203,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(45, 360);
+    ctx.lineTo(467, 250);
+    ctx.lineTo(467, 305);
+    ctx.lineTo(45, 415);
+    ctx.closePath();
+    ctx.fill();
+
+    // Circular Kaspa Emblem with official Reversed Kaspa 'K' (>|) matching app logo
+    function drawKaspaBadge(cx, cy, radius) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      // Outer Kaspa teal coin with crisp white ring
+      ctx.beginPath();
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
+      ctx.fillStyle = '#70C7BA';
+      ctx.fill();
+      ctx.lineWidth = 5.5;
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.stroke();
+
+      // Official white Reversed 'K' (>|): vertical stem on RIGHT, diagonal arms on LEFT
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = radius * 0.22;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      // Right vertical bar
+      ctx.moveTo(radius * 0.30, -radius * 0.48);
+      ctx.lineTo(radius * 0.30, radius * 0.48);
+      // Upper diagonal arm (center-right -> upper-left)
+      ctx.moveTo(radius * 0.26, 0);
+      ctx.lineTo(-radius * 0.34, -radius * 0.42);
+      // Lower diagonal arm (center-right -> lower-left)
+      ctx.moveTo(radius * 0.26, 0);
+      ctx.lineTo(-radius * 0.34, radius * 0.42);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Wrap UVs on Cylinder/Lathe: place logo at both U=0.25 (back/front) & U=0.75
+    drawKaspaBadge(128, 175, 58);
+    drawKaspaBadge(384, 175, 58);
+
+    // KASPA wordmark
+    ctx.fillStyle = '#F8FAFC';
+    ctx.font = '900 34px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('KASPA', 128, 278);
+    ctx.fillText('KASPA', 384, 278);
+
+    // Collar & bottom trim
+    ctx.fillStyle = '#70C7BA';
+    ctx.fillRect(0, 0, 512, 18);
+    ctx.fillRect(0, 492, 512, 20);
+
+    var tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    return tex;
+  }
+
+  function createShortsTexture() {
+    var c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#141E2F';
+    ctx.fillRect(0, 0, 256, 256);
+    // Side teal racing stripes
+    ctx.fillStyle = '#70C7BA';
+    ctx.fillRect(0, 0, 18, 256);
+    ctx.fillRect(118, 0, 20, 256);
+    ctx.fillRect(238, 0, 18, 256);
+    // Waistband & hem trim
+    ctx.fillStyle = '#0D1522';
+    ctx.fillRect(0, 0, 256, 32);
+    ctx.fillStyle = '#49EACB';
+    ctx.fillRect(0, 28, 256, 5);
+    ctx.fillRect(0, 244, 256, 12);
+    var tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  }
+
+  function createTrackTexture() {
+    var c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#0C1422';
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Subtle track surface grain
+    ctx.fillStyle = 'rgba(255,255,255,0.025)';
+    for (var i = 0; i < 650; i++) {
+      ctx.fillRect((i * 73) % 512, (i * 137) % 512, 2, 4);
+    }
+
+    // 3 running lanes dividers
+    ctx.fillStyle = 'rgba(112,199,186,0.45)';
+    ctx.fillRect(168, 0, 4, 512);
+    ctx.fillRect(340, 0, 4, 512);
+
+    // Outer edge neon curbs
+    ctx.fillStyle = '#70C7BA';
+    ctx.fillRect(6, 0, 10, 512);
+    ctx.fillRect(496, 0, 10, 512);
+
+    // Forward speed chevrons in each lane
+    ctx.strokeStyle = 'rgba(73,234,203,0.18)';
+    ctx.lineWidth = 6;
+    [86, 256, 426].forEach(function(lx) {
+      for (var cy = 64; cy < 512; cy += 128) {
+        ctx.beginPath();
+        ctx.moveTo(lx - 26, cy + 16);
+        ctx.lineTo(lx, cy - 12);
+        ctx.lineTo(lx + 26, cy + 16);
+        ctx.stroke();
+      }
+    });
+
+    var tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(1, 14);
+    return tex;
+  }
+
+  // --- Shared Track & Scenery ---
+  var trackTex = createTrackTexture();
+  var trackGeo = new THREE.PlaneGeometry(7.2, 160);
+  var trackMat = new THREE.MeshStandardMaterial({
+    map: trackTex,
+    roughness: 0.72,
+    metalness: 0.15
+  });
+  var trackMesh = new THREE.Mesh(trackGeo, trackMat);
+  trackMesh.rotation.x = -Math.PI / 2;
+  trackMesh.position.set(0, 0, -68);
+  trackMesh.receiveShadow = true;
+  scene.add(trackMesh);
+
+  // Side Stadium Aprons
+  var sideFloorGeo = new THREE.PlaneGeometry(60, 160);
+  var sideFloorMat = new THREE.MeshStandardMaterial({ color: 0x060a12, roughness: 0.95 });
+  var sideFloor = new THREE.Mesh(sideFloorGeo, sideFloorMat);
+  sideFloor.rotation.x = -Math.PI / 2;
+  sideFloor.position.set(0, -0.02, -68);
+  scene.add(sideFloor);
+
+  // Scrolling BlockDAG Arch Pillars
+  var arches = [];
+  var archPillarGeo = new THREE.BoxGeometry(0.26, 4.6, 0.26);
+  var archBarGeo = new THREE.BoxGeometry(8.6, 0.22, 0.28);
+  var archMat = new THREE.MeshStandardMaterial({
+    color: 0x16243a,
+    emissive: 0x164a46,
+    emissiveIntensity: 0.55,
+    roughness: 0.35,
+    metalness: 0.7
+  });
+  var archGlowMat = new THREE.MeshBasicMaterial({ color: 0x49eacb });
+  var archLightStripGeo = new THREE.BoxGeometry(0.08, 4.4, 0.08);
+  for (var a = 0; a < 8; a++) {
+    var archGroup = new THREE.Group();
+    var pL = new THREE.Mesh(archPillarGeo, archMat);
+    pL.position.set(-4.2, 2.3, 0);
+    var pR = new THREE.Mesh(archPillarGeo, archMat);
+    pR.position.set(4.2, 2.3, 0);
+    var topB = new THREE.Mesh(archBarGeo, archMat);
+    topB.position.set(0, 4.6, 0);
+    var stripL = new THREE.Mesh(archLightStripGeo, archGlowMat);
+    stripL.position.set(-4.04, 2.25, 0.14);
+    var stripR = new THREE.Mesh(archLightStripGeo, archGlowMat);
+    stripR.position.set(4.04, 2.25, 0.14);
+    archGroup.add(pL, pR, topB, stripL, stripR);
+    archGroup.position.z = 4 - a * 18;
+    scene.add(archGroup);
+    arches.push(archGroup);
+  }
+
+  // Starfield Backdrop
+  var starPositions = new Float32Array(260 * 3);
+  for (var s = 0; s < 260; s++) {
+    starPositions[s * 3] = (Math.random() - 0.5) * 90;
+    starPositions[s * 3 + 1] = 4 + Math.random() * 34;
+    starPositions[s * 3 + 2] = -15 - Math.random() * 110;
+  }
+  var starGeo = new THREE.BufferGeometry();
+  starGeo.setAttribute('position', new THREE.BufferAttribute(starPositions, 3));
+  var starMat = new THREE.PointsMaterial({ color: 0x99f6e4, size: 0.24, transparent: true, opacity: 0.72 });
+  scene.add(new THREE.Points(starGeo, starMat));
+
+  // =========================================================================
+  // FULL 3D ARTICULATED HUMAN RUNNER AVATAR (KASPA JERSEY + SHORTS + SHOES)
+  // =========================================================================
+  function buildHumanRunner() {
+    var rootGroup = new THREE.Group();
+
+    // Realistic PBR Materials
+    var skinMat = new THREE.MeshStandardMaterial({
+      color: 0xd8966c,
+      roughness: 0.56,
+      metalness: 0.03
+    });
+    var hairMat = new THREE.MeshStandardMaterial({
+      color: 0x161922,
+      roughness: 0.78,
+      metalness: 0.06
+    });
+    var jerseyTex = createKaspaJerseyTexture();
+    var shirtMat = new THREE.MeshStandardMaterial({
+      map: jerseyTex,
+      roughness: 0.55,
+      metalness: 0.08
+    });
+    var shirtAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x70c7ba,
+      emissive: 0x0d3b36,
+      emissiveIntensity: 0.35,
+      roughness: 0.42
+    });
+    var shortsTex = createShortsTexture();
+    var shortsMat = new THREE.MeshStandardMaterial({
+      map: shortsTex,
+      roughness: 0.65,
+      metalness: 0.05
+    });
+    var sockMat = new THREE.MeshStandardMaterial({
+      color: 0xeef3f8,
+      roughness: 0.68
+    });
+    var shoeUpperMat = new THREE.MeshStandardMaterial({
+      color: 0x152536,
+      roughness: 0.45,
+      metalness: 0.12
+    });
+    var shoeAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x49eacb,
+      emissive: 0x136a5a,
+      emissiveIntensity: 0.35,
+      roughness: 0.35
+    });
+    var shoeSoleMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.42
+    });
+    var treadMat = new THREE.MeshStandardMaterial({
+      color: 0x090f17,
+      roughness: 0.85
+    });
+
+    // Pelvis / Hips Pivot (center of human mass ~0.95m off ground)
+    var pelvisPivot = new THREE.Group();
+    pelvisPivot.position.y = 0.94;
+    rootGroup.add(pelvisPivot);
+
+    // Waistband & Shorts Pelvis Shell (🩳)
+    var pelvisGeo = new THREE.CylinderGeometry(0.185, 0.198, 0.19, 20);
+    var pelvisMesh = new THREE.Mesh(pelvisGeo, shortsMat);
+    pelvisMesh.scale.set(1.06, 1.0, 0.84);
+    pelvisMesh.position.y = 0.02;
+    pelvisMesh.castShadow = true;
+    pelvisPivot.add(pelvisMesh);
+
+    // Drawstring cord on shorts front
+    var cordGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.1, 8);
+    var cordMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.6 });
+    var cordL = new THREE.Mesh(cordGeo, cordMat);
+    cordL.position.set(-0.02, 0.04, -0.165);
+    cordL.rotation.z = 0.18;
+    var cordR = new THREE.Mesh(cordGeo, cordMat);
+    cordR.position.set(0.02, 0.04, -0.165);
+    cordR.rotation.z = -0.18;
+    pelvisPivot.add(cordL, cordR);
+
+    // Upper Body / Spine Pivot
+    var torsoPivot = new THREE.Group();
+    torsoPivot.position.y = 0.10;
+    pelvisPivot.add(torsoPivot);
+
+    // Anatomical Sculpted Torso wearing Kaspa Jersey (🎽) via LatheGeometry
+    var torsoPoints = [
+      new THREE.Vector2(0.162, 0.00),
+      new THREE.Vector2(0.168, 0.12),
+      new THREE.Vector2(0.186, 0.26),
+      new THREE.Vector2(0.204, 0.40),
+      new THREE.Vector2(0.185, 0.50),
+      new THREE.Vector2(0.095, 0.54)
+    ];
+    var torsoGeo = new THREE.LatheGeometry(torsoPoints, 24);
+    var torsoMesh = new THREE.Mesh(torsoGeo, shirtMat);
+    // rotation.y = PI/2 maps local X -> world -Z (depth) and local Z -> world +X (shoulder width)
+    torsoMesh.scale.set(0.74, 1.0, 1.12);
+    // Rotate so chest/back badges face -Z (forward) and +Z (camera behind) cleanly
+    torsoMesh.rotation.y = Math.PI / 2;
+    torsoMesh.castShadow = true;
+    torsoPivot.add(torsoMesh);
+
+    // Athletic Collar Trim
+    var collarGeo = new THREE.TorusGeometry(0.088, 0.018, 10, 24);
+    var collarMesh = new THREE.Mesh(collarGeo, shirtAccentMat);
+    collarMesh.rotation.x = Math.PI / 2;
+    collarMesh.position.y = 0.53;
+    torsoPivot.add(collarMesh);
+
+    // Neck + Head Group
+    var headPivot = new THREE.Group();
+    headPivot.position.y = 0.54;
+    torsoPivot.add(headPivot);
+
+    var neckMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.066, 0.11, 16), skinMat);
+    neckMesh.position.y = 0.05;
+    neckMesh.castShadow = true;
+    headPivot.add(neckMesh);
+
+    // Realistic Sculpted Head
+    var cranium = new THREE.Mesh(new THREE.SphereGeometry(0.132, 22, 20), skinMat);
+    cranium.scale.set(0.92, 1.08, 1.0);
+    cranium.position.y = 0.21;
+    cranium.castShadow = true;
+    headPivot.add(cranium);
+
+    var jaw = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.072, 0.10, 18), skinMat);
+    jaw.scale.set(0.92, 1.0, 0.96);
+    jaw.position.set(0, 0.135, -0.015);
+    headPivot.add(jaw);
+
+    // Nose & Ears
+    var nose = new THREE.Mesh(new THREE.ConeGeometry(0.021, 0.052, 8), skinMat);
+    nose.rotation.x = -Math.PI / 2.2;
+    nose.position.set(0, 0.195, -0.132);
+    headPivot.add(nose);
+
+    var earGeo = new THREE.SphereGeometry(0.028, 10, 10);
+    var earL = new THREE.Mesh(earGeo, skinMat);
+    earL.scale.set(0.45, 1.0, 0.7);
+    earL.position.set(-0.125, 0.20, 0.01);
+    var earR = earL.clone();
+    earR.position.x = 0.125;
+    headPivot.add(earL, earR);
+
+    // Eyes (facing -Z forward along track)
+    var scleraMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.2 });
+    var irisMat = new THREE.MeshStandardMaterial({ color: 0x1b2432, roughness: 0.15 });
+    [-0.044, 0.044].forEach(function(ex) {
+      var eye = new THREE.Mesh(new THREE.SphereGeometry(0.017, 10, 10), scleraMat);
+      eye.position.set(ex, 0.22, -0.114);
+      var pupil = new THREE.Mesh(new THREE.SphereGeometry(0.01, 8, 8), irisMat);
+      pupil.position.set(ex, 0.22, -0.126);
+      headPivot.add(eye, pupil);
+    });
+
+    // Swept Athletic Hair + Kaspa Sweatband
+    var hairCap = new THREE.Mesh(
+      new THREE.SphereGeometry(0.136, 20, 16, 0, Math.PI * 2, 0, Math.PI * 0.62),
+      hairMat
+    );
+    hairCap.scale.set(0.95, 1.06, 1.04);
+    hairCap.position.set(0, 0.232, 0.01);
+    hairCap.rotation.x = 0.25;
+    hairCap.castShadow = true;
+    headPivot.add(hairCap);
+
+    var hairBack = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 14), hairMat);
+    hairBack.scale.set(0.95, 0.85, 0.8);
+    hairBack.position.set(0, 0.195, 0.055);
+    headPivot.add(hairBack);
+
+    var headband = new THREE.Mesh(new THREE.TorusGeometry(0.125, 0.016, 10, 24), shirtAccentMat);
+    headband.rotation.x = Math.PI / 2 - 0.18;
+    headband.scale.set(0.94, 1.04, 1.0);
+    headband.position.set(0, 0.265, 0.0);
+    headPivot.add(headband);
+
+    // Helper: Build Articulated Arm (Shoulder -> Elbow -> Hand)
+    function buildArm(side) {
+      // side: -1 = left, +1 = right
+      var shoulderPivot = new THREE.Group();
+      shoulderPivot.position.set(side * 0.245, 0.47, 0);
+
+      // Jersey short sleeve cap (🎽) matching Kaspa shirt + teal cuff
+      var sleeveShirtMat = new THREE.MeshStandardMaterial({ color: 0x132535, roughness: 0.55, metalness: 0.08 });
+      var sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.064, 0.056, 0.14, 14), sleeveShirtMat);
+      sleeve.position.y = -0.04;
+      sleeve.rotation.z = side * -0.12;
+      sleeve.castShadow = true;
+      shoulderPivot.add(sleeve);
+
+      var sleeveTrim = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.057, 0.022, 14), shirtAccentMat);
+      sleeveTrim.position.y = -0.102;
+      sleeveTrim.rotation.z = side * -0.12;
+      shoulderPivot.add(sleeveTrim);
+
+      var deltoid = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 12), sleeveShirtMat);
+      shoulderPivot.add(deltoid);
+
+      // Upper arm (skin)
+      var upperArm = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.041, 0.24, 14), skinMat);
+      upperArm.position.y = -0.16;
+      upperArm.castShadow = true;
+      shoulderPivot.add(upperArm);
+
+      // Elbow Pivot
+      var elbowPivot = new THREE.Group();
+      elbowPivot.position.y = -0.28;
+      shoulderPivot.add(elbowPivot);
+
+      var elbowJoint = new THREE.Mesh(new THREE.SphereGeometry(0.041, 12, 10), skinMat);
+      elbowPivot.add(elbowJoint);
+
+      var forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.040, 0.030, 0.24, 14), skinMat);
+      forearm.position.y = -0.12;
+      forearm.castShadow = true;
+      elbowPivot.add(forearm);
+
+      // Sculpted Hand (palm + curled fingers + thumb)
+      var handGroup = new THREE.Group();
+      handGroup.position.y = -0.255;
+      elbowPivot.add(handGroup);
+
+      var palm = new THREE.Mesh(new THREE.BoxGeometry(0.048, 0.072, 0.065), skinMat);
+      palm.scale.set(0.75, 1.0, 0.9);
+      palm.castShadow = true;
+      handGroup.add(palm);
+
+      var fingers = new THREE.Mesh(new THREE.CapsuleGeometry(0.022, 0.04, 6, 10), skinMat);
+      fingers.position.set(-side * 0.006, -0.042, -0.015);
+      fingers.rotation.x = 0.55;
+      handGroup.add(fingers);
+
+      // Sporty Kaspa teal wristband
+      var wristband = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.042, 12), shirtAccentMat);
+      wristband.position.y = 0.042;
+      handGroup.add(wristband);
+
+      torsoPivot.add(shoulderPivot);
+      return { shoulder: shoulderPivot, elbow: elbowPivot };
+    }
+
+    // Helper: Build Articulated Leg + Shorts Leg + Calf + Detailed Sneaker (👟)
+    function buildLeg(side) {
+      var hipPivot = new THREE.Group();
+      hipPivot.position.set(side * 0.105, -0.03, 0);
+
+      // Shorts thigh sleeve (🩳)
+      var shortsLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.088, 0.25, 18), shortsMat);
+      shortsLeg.position.y = -0.11;
+      shortsLeg.castShadow = true;
+      hipPivot.add(shortsLeg);
+
+      // Bare lower thigh
+      var lowerThigh = new THREE.Mesh(new THREE.CylinderGeometry(0.074, 0.062, 0.22, 16), skinMat);
+      lowerThigh.position.y = -0.28;
+      lowerThigh.castShadow = true;
+      hipPivot.add(lowerThigh);
+
+      // Knee Pivot
+      var kneePivot = new THREE.Group();
+      kneePivot.position.y = -0.40;
+      hipPivot.add(kneePivot);
+
+      var kneeCap = new THREE.Mesh(new THREE.SphereGeometry(0.062, 14, 12), skinMat);
+      kneePivot.add(kneeCap);
+
+      // Anatomical Calf Profile (LatheGeometry)
+      var calfProfile = [
+        new THREE.Vector2(0.042, 0.00),
+        new THREE.Vector2(0.045, 0.08),
+        new THREE.Vector2(0.064, 0.22),
+        new THREE.Vector2(0.060, 0.34),
+        new THREE.Vector2(0.056, 0.40)
+      ];
+      var shinGeo = new THREE.LatheGeometry(calfProfile, 16);
+      var shinMesh = new THREE.Mesh(shinGeo, skinMat);
+      shinMesh.position.y = -0.40;
+      shinMesh.castShadow = true;
+      kneePivot.add(shinMesh);
+
+      // Ankle Sock Cuff
+      var sock = new THREE.Mesh(new THREE.CylinderGeometry(0.046, 0.044, 0.09, 14), sockMat);
+      sock.position.y = -0.37;
+      kneePivot.add(sock);
+      var sockStripe = new THREE.Mesh(new THREE.CylinderGeometry(0.047, 0.047, 0.018, 14), shirtAccentMat);
+      sockStripe.position.y = -0.34;
+      kneePivot.add(sockStripe);
+
+      // Ankle Pivot + Multi-Part Kaspa Running Shoe (👟)
+      var anklePivot = new THREE.Group();
+      anklePivot.position.y = -0.42;
+      kneePivot.add(anklePivot);
+
+      var shoeGroup = new THREE.Group();
+      anklePivot.add(shoeGroup);
+
+      // 1. Outsole Rubber Grip Tread (bottom)
+      var outsole = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.018, 0.275), treadMat);
+      outsole.position.set(0, -0.072, -0.052);
+      outsole.castShadow = true;
+      shoeGroup.add(outsole);
+
+      // 2. Sculpted White Foam Cushion Midsole
+      var midsole = new THREE.Mesh(new THREE.BoxGeometry(0.108, 0.038, 0.268), shoeSoleMat);
+      midsole.position.set(0, -0.048, -0.05);
+      midsole.castShadow = true;
+      shoeGroup.add(midsole);
+
+      // Toe bumper curve
+      var toeMid = new THREE.Mesh(new THREE.CylinderGeometry(0.054, 0.054, 0.038, 14), shoeSoleMat);
+      toeMid.position.set(0, -0.048, -0.175);
+      toeMid.scale.set(1.0, 1.0, 0.72);
+      shoeGroup.add(toeMid);
+
+      // Heel Air Cushion Window (glowing Kaspa teal)
+      var airPod = new THREE.Mesh(new THREE.BoxGeometry(0.112, 0.018, 0.068), shoeAccentMat);
+      airPod.position.set(0, -0.048, 0.032);
+      shoeGroup.add(airPod);
+
+      // 3. Athletic Mesh Sneaker Upper
+      var upperBody = new THREE.Mesh(new THREE.BoxGeometry(0.098, 0.066, 0.18), shoeUpperMat);
+      upperBody.position.set(0, -0.002, -0.01);
+      upperBody.castShadow = true;
+      shoeGroup.add(upperBody);
+
+      var toeBox = new THREE.Mesh(new THREE.SphereGeometry(0.052, 14, 12), shoeUpperMat);
+      toeBox.scale.set(0.96, 0.68, 1.45);
+      toeBox.position.set(0, -0.014, -0.125);
+      toeBox.castShadow = true;
+      shoeGroup.add(toeBox);
+
+      // Padded Heel Counter & Ankle Collar
+      var heelCup = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.052, 0.075, 14), shoeAccentMat);
+      heelCup.position.set(0, 0.004, 0.055);
+      shoeGroup.add(heelCup);
+
+      // Sneaker Tongue
+      var tongue = new THREE.Mesh(new THREE.BoxGeometry(0.062, 0.052, 0.025), shoeUpperMat);
+      tongue.position.set(0, 0.034, -0.048);
+      tongue.rotation.x = 0.48;
+      shoeGroup.add(tongue);
+
+      // Crisp White Laces (3 bars across vamp)
+      for (var l = 0; l < 3; l++) {
+        var lace = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.068, 8), shoeSoleMat);
+        lace.rotation.z = Math.PI / 2;
+        lace.position.set(0, 0.026 - l * 0.008, -0.072 - l * 0.026);
+        shoeGroup.add(lace);
+      }
+
+      // Side Kaspa Teal Racing Stripe on both outer & inner sides of shoe
+      [-0.050, 0.050].forEach(function(sx) {
+        var stripe = new THREE.Mesh(new THREE.BoxGeometry(0.007, 0.022, 0.125), shoeAccentMat);
+        stripe.position.set(sx, -0.005, -0.025);
+        stripe.rotation.x = 0.14;
+        shoeGroup.add(stripe);
+      });
+
+      pelvisPivot.add(hipPivot);
+      return { hip: hipPivot, knee: kneePivot, ankle: anklePivot };
+    }
+
+    var leftArm = buildArm(-1);
+    var rightArm = buildArm(1);
+    var leftLeg = buildLeg(-1);
+    var rightLeg = buildLeg(1);
+
+    // 3D Energy Shield Bubble (visible when Shield Power-Up is active)
+    var shieldBubble = new THREE.Mesh(
+      new THREE.SphereGeometry(1.18, 24, 18),
+      new THREE.MeshBasicMaterial({
+        color: 0x00e5ff,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.28
+      })
+    );
+    shieldBubble.position.y = 0.96;
+    shieldBubble.visible = false;
+    rootGroup.add(shieldBubble);
+
+    // 3D Overdrive Aura Ring (visible during Overdrive)
+    var overdriveAura = new THREE.Mesh(
+      new THREE.TorusGeometry(0.85, 0.045, 10, 28),
+      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.65 })
+    );
+    overdriveAura.rotation.x = Math.PI / 2;
+    overdriveAura.position.y = 0.15;
+    overdriveAura.visible = false;
+    rootGroup.add(overdriveAura);
+
+    return {
+      group: rootGroup,
+      pelvis: pelvisPivot,
+      torso: torsoPivot,
+      head: headPivot,
+      leftArm: leftArm,
+      rightArm: rightArm,
+      leftLeg: leftLeg,
+      rightLeg: rightLeg,
+      shieldBubble: shieldBubble,
+      overdriveAura: overdriveAura
+    };
+  }
+
+  var runner = buildHumanRunner();
+  scene.add(runner.group);
+
+  // Soft contact shadow disc on track (avoids costly depth-FBO shadow maps on mobile/emulator WebGL)
+  var runnerShadow = new THREE.Mesh(
+    new THREE.CircleGeometry(0.46, 20),
+    new THREE.MeshBasicMaterial({ color: 0x030710, transparent: true, opacity: 0.48 })
+  );
+  runnerShadow.rotation.x = -Math.PI / 2;
+  runnerShadow.position.set(0, 0.015, 0);
+  scene.add(runnerShadow);
+
+  // --- Obstacle, Pickup & Particle Pools ---
+  var LANES = [-2.0, 0.0, 2.0];
+  var obstacles = [];
+  var pickups = [];
+  var particles = [];
+
+  var spikeGeo = new THREE.ConeGeometry(0.42, 1.25, 6);
+  var spikeSideGeo = new THREE.ConeGeometry(0.28, 0.85, 6);
+  var spikeMat = new THREE.MeshStandardMaterial({
+    color: 0xef4444,
+    emissive: 0x7f1d1d,
+    emissiveIntensity: 0.45,
+    roughness: 0.28,
+    metalness: 0.45
+  });
+
+  var droneBodyGeo = new THREE.SphereGeometry(0.42, 16, 14);
+  var droneRingGeo = new THREE.TorusGeometry(0.62, 0.06, 8, 22);
+  var droneEyeGeo = new THREE.SphereGeometry(0.14, 10, 10);
+  var droneMat = new THREE.MeshStandardMaterial({ color: 0xe05252, roughness: 0.3, metalness: 0.65 });
+  var droneEyeMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+
+  var gatePillarGeo = new THREE.CylinderGeometry(0.10, 0.10, 2.25, 12);
+  var gateBeamGeo = new THREE.CylinderGeometry(0.13, 0.13, 1.75, 14);
+  var gateBeamMat = new THREE.MeshBasicMaterial({ color: 0xff5a5f });
+  var gatePostMat = new THREE.MeshStandardMaterial({ color: 0x3b1218, metalness: 0.7, roughness: 0.3 });
+
+  var diamondGeo = new THREE.OctahedronGeometry(0.32, 0);
+  var diamondMat = new THREE.MeshStandardMaterial({
+    color: 0x70c7ba,
+    emissive: 0x166559,
+    emissiveIntensity: 0.55,
+    roughness: 0.2,
+    metalness: 0.4
+  });
+  var orbGeo = new THREE.SphereGeometry(0.30, 16, 14);
+  var shieldOrbMat = new THREE.MeshStandardMaterial({ color: 0x00e5ff, emissive: 0x0088aa, emissiveIntensity: 0.6, roughness: 0.2 });
+  var magnetOrbMat = new THREE.MeshStandardMaterial({ color: 0xa78bfa, emissive: 0x5b21b6, emissiveIntensity: 0.6, roughness: 0.2 });
+  var overdriveOrbMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.7, roughness: 0.2 });
+
+  var partGeo = new THREE.BoxGeometry(0.11, 0.11, 0.11);
+  var partMatCache = {};
+  function getParticleMaterial(colorHex) {
+    var m = partMatCache[colorHex];
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({ color: colorHex });
+      partMatCache[colorHex] = m;
+    }
+    return m;
+  }
+
+  var PARTICLE_POOL_SIZE = 72;
+  var particlePool = [];
+  var defaultPartMat = getParticleMaterial(0x70c7ba);
+  for (var pp = 0; pp < PARTICLE_POOL_SIZE; pp++) {
+    var pm = new THREE.Mesh(partGeo, defaultPartMat);
+    pm.visible = false;
+    scene.add(pm);
+    particlePool.push({
+      mesh: pm,
+      active: false,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      life: 0,
+      maxLife: 0.48
+    });
+  }
+  var particleCursor = 0;
+
+  function spawnBurst(x, y, z, colorHex, count) {
+    var mat = getParticleMaterial(colorHex);
+    for (var i = 0; i < count; i++) {
+      var pt = particlePool[particleCursor];
+      particleCursor = (particleCursor + 1) % PARTICLE_POOL_SIZE;
+      pt.active = true;
+      pt.mesh.material = mat;
+      pt.mesh.visible = true;
+      pt.mesh.position.set(x, y, z);
+      pt.mesh.scale.setScalar(1);
+      pt.vx = (Math.random() - 0.5) * 6.5;
+      pt.vy = 1.5 + Math.random() * 4.5;
+      pt.vz = (Math.random() - 0.5) * 6.5;
+      pt.life = 0.46;
+      pt.maxLife = 0.46;
+    }
+  }
+
+  // --- Game State ---
+  var state = {
+    isPaused: false,
+    isGameOver: false,
+    score: 0,
+    level: 1,
+    comboMultiplier: 1,
+    hasShield: false,
+    magnetSec: 0,
+    overdriveSec: 0,
+    laneIndex: 1,
+    playerX: 0,
+    playerY: 0,
+    playerVy: 0,
+    jumpsUsed: 0,
+    slideTimer: 0,
+    invulnTimer: 0,
+    shakeTimer: 0,
+    streakTimer: 0,
+    distanceAccum: 0,
+    runCycle: 0,
+    spawnCooldown: 0.75,
+    pickupCooldown: 0.85,
+    flipAngle: 0,
+    jumpBufferTimer: 0,
+    lastSyncMs: 0
+  };
+
+  function notifyAndroidHud(force) {
+    if (threeDestroyed) return;
+    var now = performance.now();
+    if (!force && now - state.lastSyncMs < 100) return;
+    state.lastSyncMs = now;
+    try {
+      if (window.KaspaArcadeBridge && typeof window.KaspaArcadeBridge.onHudUpdate === 'function') {
+        window.KaspaArcadeBridge.onHudUpdate(
+          Math.floor(state.score),
+          state.level,
+          state.comboMultiplier,
+          state.hasShield,
+          state.overdriveSec,
+          state.isGameOver
+        );
+      }
+    } catch (e) {}
+  }
+
+  function clearEntities() {
+    for (var i = 0; i < obstacles.length; i++) scene.remove(obstacles[i].mesh);
+    for (var j = 0; j < pickups.length; j++) scene.remove(pickups[j].mesh);
+    for (var k = 0; k < particlePool.length; k++) {
+      particlePool[k].active = false;
+      particlePool[k].mesh.visible = false;
+    }
+    obstacles = [];
+    pickups = [];
+  }
+
+  function triggerJump() {
+    if (state.isPaused || state.isGameOver) return;
+    if (state.jumpsUsed < 2) {
+      state.slideTimer = 0;
+      state.jumpBufferTimer = 0;
+      state.playerVy = state.jumpsUsed === 0 ? 11.4 : 10.2;
+      state.jumpsUsed += 1;
+      if (state.jumpsUsed === 2) {
+        state.flipAngle = 0.001;
+      }
+      spawnBurst(state.playerX, state.playerY + 0.15, 0, state.jumpsUsed === 2 ? 0x00e5ff : 0x70c7ba, 9);
+    } else {
+      // Buffer a quick jump if tapped right before landing
+      state.jumpBufferTimer = 0.16;
+    }
+  }
+
+  function triggerSlide() {
+    if (state.isPaused || state.isGameOver) return;
+    state.jumpBufferTimer = 0;
+    if (state.playerY > 0.18) {
+      state.playerVy = Math.min(state.playerVy, -19.5);
+    }
+    state.slideTimer = 0.72;
+  }
+
+  function switchLane(delta) {
+    if (state.isPaused || state.isGameOver) return;
+    var next = Math.max(0, Math.min(2, state.laneIndex + delta));
+    if (next !== state.laneIndex) {
+      state.laneIndex = next;
+    }
+  }
+
+  window.kaspaDashControl = {
+    reset: function() {
+      clearEntities();
+      state.isPaused = false;
+      state.isGameOver = false;
+      state.score = 0;
+      state.level = 1;
+      state.comboMultiplier = 1;
+      state.hasShield = false;
+      state.magnetSec = 0;
+      state.overdriveSec = 0;
+      state.laneIndex = 1;
+      state.playerX = 0;
+      state.playerY = 0;
+      state.playerVy = 0;
+      state.jumpsUsed = 0;
+      state.slideTimer = 0;
+      state.invulnTimer = 0;
+      state.shakeTimer = 0;
+      state.streakTimer = 0;
+      state.distanceAccum = 0;
+      state.spawnCooldown = 0.65;
+      state.pickupCooldown = 0.75;
+      state.flipAngle = 0;
+      state.jumpBufferTimer = 0;
+      runner.group.visible = true;
+      lastTime = performance.now();
+      notifyAndroidHud(true);
+      ensureThreeLoop();
+    },
+    setPaused: function(paused) {
+      state.isPaused = !!paused;
+      notifyAndroidHud(true);
+      if (state.isPaused) {
+        if (threeRafId !== null) { cancelAnimationFrame(threeRafId); threeRafId = null; }
+      } else {
+        lastTime = performance.now();
+        ensureThreeLoop();
+      }
+    },
+    destroy: function() {
+      threeDestroyed = true;
+      if (threeRafId !== null) { cancelAnimationFrame(threeRafId); threeRafId = null; }
+      window.removeEventListener('resize', handleResize);
+      document.removeEventListener('visibilitychange', onThreeVisibilityChange);
+      try { if (resizeObserver) resizeObserver.disconnect(); } catch (e) {}
+      try { renderer.dispose(); } catch (e) {}
+    },
+    jump: triggerJump,
+    dive: triggerSlide,
+    laneLeft: function() { switchLane(-1); },
+    laneRight: function() { switchLane(1); }
+  };
+
+  // Flawless Continuous Touch & Pointer Controls
+  // Tap = Jump / Double-Jump (with pre-land buffer), Swipe L/R = Lane (chainable), Swipe Down = Fast Drop / Slide
+  var activePointerId = null;
+  var touchStartX = 0, touchStartY = 0, touchStartT = 0, didSwipeInGesture = false, gestureCooldownUntil = 0;
+  root.addEventListener('pointerdown', function(e) {
+    if (e.preventDefault) e.preventDefault();
+    activePointerId = e.pointerId;
+    try { if (root.setPointerCapture) root.setPointerCapture(e.pointerId); } catch (err) {}
+    touchStartX = e.clientX;
+    touchStartY = e.clientY;
+    touchStartT = performance.now();
+    didSwipeInGesture = false;
+  }, { passive: false });
+  root.addEventListener('pointermove', function(e) {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    if (e.preventDefault) e.preventDefault();
+    var nowMs = performance.now();
+    if (nowMs < gestureCooldownUntil) return;
+    var dx = e.clientX - touchStartX;
+    var dy = e.clientY - touchStartY;
+    if (Math.abs(dx) > 22 && Math.abs(dx) > Math.abs(dy) * 1.15) {
+      didSwipeInGesture = true;
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      gestureCooldownUntil = nowMs + 110;
+      switchLane(dx > 0 ? 1 : -1);
+    } else if (dy > 24 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      didSwipeInGesture = true;
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      gestureCooldownUntil = nowMs + 135;
+      triggerSlide();
+    } else if (dy < -24 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      didSwipeInGesture = true;
+      touchStartX = e.clientX;
+      touchStartY = e.clientY;
+      gestureCooldownUntil = nowMs + 135;
+      triggerJump();
+    }
+  }, { passive: false });
+  root.addEventListener('pointerup', function(e) {
+    if (activePointerId !== null && e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    if (didSwipeInGesture) return;
+    var dx = e.clientX - touchStartX;
+    var dy = e.clientY - touchStartY;
+    if (Math.hypot(dx, dy) < 24 && (performance.now() - touchStartT) < 320) {
+      triggerJump();
+    }
+  });
+  root.addEventListener('pointercancel', function() {
+    activePointerId = null;
+  });
+
+  document.addEventListener('keydown', function(e) {
+    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault();
+      triggerJump();
+    } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+      e.preventDefault();
+      triggerSlide();
+    } else if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      e.preventDefault();
+      switchLane(-1);
+    } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+      e.preventDefault();
+      switchLane(1);
+    }
+  });
+
+  function spawnObstacle() {
+    var lane = Math.floor(Math.random() * 3);
+    var roll = Math.random();
+    var kind = (state.level >= 2 && roll > 0.66) ? 'drone' : ((state.level >= 3 && roll < 0.28) ? 'gate' : 'spike');
+    var grp = new THREE.Group();
+    grp.position.set(LANES[lane], 0, -78);
+
+    if (kind === 'spike') {
+      var sMain = new THREE.Mesh(spikeGeo, spikeMat);
+      sMain.position.y = 0.62;
+      sMain.castShadow = true;
+      var sL = new THREE.Mesh(spikeSideGeo, spikeMat);
+      sL.position.set(-0.34, 0.42, 0.12);
+      sL.rotation.z = 0.25;
+      var sR = new THREE.Mesh(spikeSideGeo, spikeMat);
+      sR.position.set(0.34, 0.42, -0.10);
+      sR.rotation.z = -0.25;
+      grp.add(sMain, sL, sR);
+    } else if (kind === 'drone') {
+      var body = new THREE.Mesh(droneBodyGeo, droneMat);
+      body.castShadow = true;
+      var ring = new THREE.Mesh(droneRingGeo, droneMat);
+      ring.rotation.x = Math.PI / 2;
+      var eye = new THREE.Mesh(droneEyeGeo, droneEyeMat);
+      eye.position.z = 0.38;
+      grp.add(body, ring, eye);
+      grp.position.y = 1.45 + Math.random() * 0.7;
+    } else {
+      var postL = new THREE.Mesh(gatePillarGeo, gatePostMat);
+      postL.position.set(-0.82, 1.12, 0);
+      var postR = new THREE.Mesh(gatePillarGeo, gatePostMat);
+      postR.position.set(0.82, 1.12, 0);
+      var beam = new THREE.Mesh(gateBeamGeo, gateBeamMat);
+      beam.rotation.z = Math.PI / 2;
+      beam.position.set(0, 1.52, 0);
+      grp.add(postL, postR, beam);
+    }
+
+    scene.add(grp);
+    obstacles.push({
+      mesh: grp,
+      kind: kind,
+      lane: lane,
+      baseY: grp.position.y,
+      phase: Math.random() * 6.28
+    });
+  }
+
+  function spawnPickup() {
+    var lane = Math.floor(Math.random() * 3);
+    var roll = Math.random();
+    var kind = roll < 0.76 ? 'kas' : (roll < 0.85 ? 'shield' : (roll < 0.94 ? 'magnet' : 'overdrive'));
+    var mesh;
+    if (kind === 'kas') {
+      mesh = new THREE.Mesh(diamondGeo, diamondMat);
+    } else if (kind === 'shield') {
+      mesh = new THREE.Mesh(orbGeo, shieldOrbMat);
+    } else if (kind === 'magnet') {
+      mesh = new THREE.Mesh(orbGeo, magnetOrbMat);
+    } else {
+      mesh = new THREE.Mesh(orbGeo, overdriveOrbMat);
+    }
+    var yPos = 0.85 + Math.random() * 1.45;
+    mesh.position.set(LANES[lane], yPos, -78);
+    mesh.castShadow = true;
+    scene.add(mesh);
+    pickups.push({ mesh: mesh, kind: kind, baseY: yPos, phase: Math.random() * 6.28 });
+  }
+
+  // Compute exact lowest sneaker sole Y relative to pelvisPivot for ground-locked kinematics
+  function computeLegLowestY(hx, kx, ax) {
+    var kneeY = -0.03 - 0.40 * Math.cos(hx);
+    var ankleY = kneeY - 0.42 * Math.cos(hx + kx);
+    var pitch = hx + kx + ax;
+    var cP = Math.cos(pitch);
+    var sP = Math.sin(pitch);
+    var heelY = ankleY + (-0.081 * cP - 0.085 * sP);
+    var midY  = ankleY + (-0.081 * cP + 0.052 * sP);
+    var toeY  = ankleY + (-0.081 * cP + 0.189 * sP);
+    return Math.min(heelY, midY, toeY);
+  }
+
+  // --- Human Running Kinematics Animation (Ground-Contact Locked) ---
+  function animateHumanRunner(dt, speed) {
+    var onGround = state.playerY <= 0.02;
+    var isSliding = state.slideTimer > 0;
+
+    if (isSliding) {
+      // Athletic baseball/track slide posture under laser gates with heel & hip cleanly on track
+      runner.torso.rotation.x = 0.78;
+      runner.torso.rotation.y = 0;
+      runner.head.rotation.x = -0.52;
+      runner.head.rotation.y = 0;
+      runner.leftLeg.hip.rotation.x = 1.32;
+      runner.leftLeg.knee.rotation.x = -0.15;
+      runner.leftLeg.ankle.rotation.x = 0.15;
+      runner.rightLeg.hip.rotation.x = 0.75;
+      runner.rightLeg.knee.rotation.x = -1.25;
+      runner.rightLeg.ankle.rotation.x = -0.10;
+      var slideLegMin = Math.min(
+        computeLegLowestY(1.32, -0.15, 0.15),
+        computeLegLowestY(0.75, -1.25, -0.10)
+      );
+      runner.pelvis.position.y = Math.max(0.20, -slideLegMin + 0.005);
+      runner.leftArm.shoulder.rotation.x = -0.7;
+      runner.leftArm.elbow.rotation.x = 0.75;
+      runner.rightArm.shoulder.rotation.x = 0.55;
+      runner.rightArm.elbow.rotation.x = 0.85;
+      runner.group.rotation.x = 0;
+    } else if (!onGround) {
+      // Mid-air athletic jump / double-jump tuck
+      runner.pelvis.position.y = 0.94;
+      runner.torso.rotation.x = -0.22;
+      runner.torso.rotation.y = 0;
+      runner.head.rotation.x = 0.14;
+      runner.head.rotation.y = 0;
+      runner.leftLeg.hip.rotation.x = 0.95;
+      runner.leftLeg.knee.rotation.x = -1.35;
+      runner.leftLeg.ankle.rotation.x = -0.18;
+      runner.rightLeg.hip.rotation.x = -0.45;
+      runner.rightLeg.knee.rotation.x = -0.75;
+      runner.rightLeg.ankle.rotation.x = -0.22;
+      runner.leftArm.shoulder.rotation.x = 1.25;
+      runner.leftArm.elbow.rotation.x = 0.65;
+      runner.rightArm.shoulder.rotation.x = 0.95;
+      runner.rightArm.elbow.rotation.x = 0.75;
+      if (state.flipAngle > 0 && state.flipAngle < Math.PI * 2) {
+        state.flipAngle += dt * 13.5;
+        if (state.flipAngle >= Math.PI * 2) state.flipAngle = 0;
+        runner.group.rotation.x = -state.flipAngle;
+      } else {
+        runner.group.rotation.x = 0;
+      }
+    } else {
+      // Realistic ground-locked sprinting biomechanics: stance sneaker plants flush at y = 0
+      state.flipAngle = 0;
+      runner.group.rotation.x = 0;
+      state.runCycle += dt * (speed * 0.66);
+      var ph = state.runCycle;
+
+      function sprintLegAngles(theta) {
+        var s = Math.sin(theta);   // + = forward drive, - = push-back
+        var c = Math.cos(theta);   // + = front-down swing, - = rear-lift recovery
+        // Smooth hip oscillation: forward reach +0.82 rad, rear extension -0.72 rad
+        var hip = s * 0.78 + 0.05;
+        // Knee stays extended on stance (c > 0 / s < 0 push) and folds sharply during rear swing (c < 0)
+        var swingFold = Math.max(0, -c) * 1.15 + Math.max(0, s) * 0.25;
+        var knee = -0.14 - swingFold;
+        // Ankle dorsiflexes slightly for heel strike, plantarflexes at toe-off
+        var ankle = s > 0 ? 0.12 * c : -0.18 * (1 + c);
+        return { hip: hip, knee: knee, ankle: ankle };
+      }
+
+      var legL = sprintLegAngles(ph);
+      var legR = sprintLegAngles(ph + Math.PI);
+
+      runner.leftLeg.hip.rotation.x = legL.hip;
+      runner.leftLeg.knee.rotation.x = legL.knee;
+      runner.leftLeg.ankle.rotation.x = legL.ankle;
+
+      runner.rightLeg.hip.rotation.x = legR.hip;
+      runner.rightLeg.knee.rotation.x = legR.knee;
+      runner.rightLeg.ankle.rotation.x = legR.ankle;
+
+      // Exact ground contact solve: lowest sole point across left/right sneakers touches track y = 0.002
+      var minSoleY = Math.min(
+        computeLegLowestY(legL.hip, legL.knee, legL.ankle),
+        computeLegLowestY(legR.hip, legR.knee, legR.ankle)
+      );
+      runner.pelvis.position.y = -minSoleY + 0.002;
+
+      // Forward sprint lean & shoulder/pelvis counter-twist
+      runner.torso.rotation.x = -0.22 - Math.min(0.12, (speed - 14) * 0.007);
+      runner.torso.rotation.y = Math.sin(ph) * 0.11;
+      runner.head.rotation.x = 0.16;
+      runner.head.rotation.y = -Math.sin(ph) * 0.06;
+
+      // Opposite Arm Counter-Swing with bent elbows
+      var armSwingL = Math.sin(ph + Math.PI);
+      var armSwingR = Math.sin(ph);
+      runner.leftArm.shoulder.rotation.x = armSwingL * 0.92;
+      runner.leftArm.elbow.rotation.x = 1.32 + Math.max(0, armSwingL) * 0.34;
+      runner.rightArm.shoulder.rotation.x = armSwingR * 0.92;
+      runner.rightArm.elbow.rotation.x = 1.32 + Math.max(0, armSwingR) * 0.34;
+    }
+
+    // Lane lateral smoothing & body bank lean
+    var targetX = LANES[state.laneIndex];
+    var dx = targetX - state.playerX;
+    state.playerX += dx * Math.min(1, dt * 18);
+    runner.group.position.set(state.playerX, state.playerY, 0);
+    runner.group.rotation.z = -dx * 0.14;
+
+    // Power-up visuals & invulnerability blink
+    runner.shieldBubble.visible = state.hasShield;
+    if (state.hasShield) {
+      runner.shieldBubble.rotation.y += dt * 1.8;
+    }
+    runner.overdriveAura.visible = state.overdriveSec > 0;
+    if (state.overdriveSec > 0) {
+      runner.overdriveAura.rotation.z += dt * 5.0;
+    }
+    var shadowScale = Math.max(0.35, 1.0 - state.playerY * 0.28);
+    runnerShadow.position.set(state.playerX, 0.012, 0);
+    runnerShadow.scale.setScalar(shadowScale);
+    runnerShadow.material.opacity = 0.52 * shadowScale;
+    runner.group.visible = !(state.invulnTimer > 0 && Math.floor(state.invulnTimer * 18) % 2 === 0);
+  }
+
+  // --- Main Simulation Loop (Locked 60fps VSync & Zero-Leak Lifecycle) ---
+  var lastTime = performance.now();
+  var lastW = initW;
+  var lastH = initH;
+  var threeFailed = false;
+  var threeDestroyed = false;
+  var threeRafId = null;
+  var resizeObserver = null;
+
+  function ensureThreeLoop() {
+    if (threeFailed || threeDestroyed || threeRafId !== null || state.isPaused || document.hidden) return;
+    threeRafId = requestAnimationFrame(tick);
+  }
+
+  function onThreeVisibilityChange() {
+    if (document.hidden || state.isPaused || threeDestroyed) {
+      if (threeRafId !== null) { cancelAnimationFrame(threeRafId); threeRafId = null; }
+    } else {
+      lastTime = performance.now();
+      ensureThreeLoop();
+    }
+  }
+  document.addEventListener('visibilitychange', onThreeVisibilityChange);
+
+  function tick(now) {
+    threeRafId = null;
+    if (threeFailed || threeDestroyed || state.isPaused || document.hidden) return;
+    try {
+    var curW = root.clientWidth || window.innerWidth || 0;
+    var curH = root.clientHeight || window.innerHeight || 0;
+    if (curW > 0 && curH > 0 && (curW !== lastW || curH !== lastH)) {
+      lastW = curW;
+      lastH = curH;
+      handleResize();
+    }
+    var dt = Math.min(0.045, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+
+    if (!state.isPaused && !state.isGameOver) {
+      state.level = 1 + Math.floor(state.score / 250);
+      var overdriveMult = state.overdriveSec > 0 ? 1.55 : 1.0;
+      var speed = Math.min(34, 15.0 + (state.level - 1) * 1.55) * overdriveMult;
+
+      // Track & Arch scrolling
+      trackTex.offset.y -= speed * dt * 0.088;
+      for (var a = 0; a < arches.length; a++) {
+        arches[a].position.z += speed * dt;
+        if (arches[a].position.z > 12) {
+          arches[a].position.z -= 18 * arches.length;
+        }
+      }
+
+      // Score accumulation
+      state.distanceAccum += dt * 18 * state.comboMultiplier * (state.overdriveSec > 0 ? 2.0 : 1.0);
+      if (state.distanceAccum >= 1) {
+        var gained = Math.floor(state.distanceAccum);
+        state.distanceAccum -= gained;
+        state.score += gained;
+      }
+
+      // Timers
+      if (state.slideTimer > 0) state.slideTimer = Math.max(0, state.slideTimer - dt);
+      if (state.jumpBufferTimer > 0) state.jumpBufferTimer = Math.max(0, state.jumpBufferTimer - dt);
+      if (state.invulnTimer > 0) state.invulnTimer = Math.max(0, state.invulnTimer - dt);
+      if (state.shakeTimer > 0) state.shakeTimer = Math.max(0, state.shakeTimer - dt);
+      if (state.magnetSec > 0) state.magnetSec = Math.max(0, state.magnetSec - dt);
+      if (state.overdriveSec > 0) state.overdriveSec = Math.max(0, state.overdriveSec - dt);
+      if (state.streakTimer > 0) {
+        state.streakTimer = Math.max(0, state.streakTimer - dt);
+        if (state.streakTimer === 0 && state.comboMultiplier > 1) {
+          state.comboMultiplier = 1;
+        }
+      }
+
+      // Jump Physics
+      var gravity = state.slideTimer > 0 ? 44.0 : 28.0;
+      state.playerVy -= gravity * dt;
+      state.playerY += state.playerVy * dt;
+      if (state.playerY <= 0) {
+        if (state.jumpsUsed > 0) {
+          spawnBurst(state.playerX, 0.05, 0, 0x70c7ba, 5);
+        }
+        state.playerY = 0;
+        state.playerVy = 0;
+        state.jumpsUsed = 0;
+        if (state.jumpBufferTimer > 0) {
+          state.jumpBufferTimer = 0;
+          triggerJump();
+        }
+      }
+
+      animateHumanRunner(dt, speed);
+
+      // Spawning
+      state.spawnCooldown -= dt;
+      if (state.spawnCooldown <= 0) {
+        spawnObstacle();
+        state.spawnCooldown = Math.max(0.55, 1.25 - (state.level - 1) * 0.07) + Math.random() * 0.45;
+      }
+
+      state.pickupCooldown -= dt;
+      if (state.pickupCooldown <= 0) {
+        spawnPickup();
+        state.pickupCooldown = 0.65 + Math.random() * 0.55;
+      }
+
+      // Player hitbox bounds (shrink height when sliding under laser gates!)
+      var pBottom = state.playerY;
+      var pTop = state.playerY + (state.slideTimer > 0 ? 0.72 : 1.68);
+      var pHalfW = 0.34;
+
+      for (var i = obstacles.length - 1; i >= 0; i--) {
+        var ob = obstacles[i];
+        ob.mesh.position.z += speed * dt;
+        if (ob.kind === 'drone') {
+          ob.phase += dt * 4.2;
+          ob.mesh.position.y = ob.baseY + Math.sin(ob.phase) * 0.42;
+          ob.mesh.rotation.y += dt * 2.2;
+        }
+
+        var oz = ob.mesh.position.z;
+        var ox = ob.mesh.position.x;
+        var obMinY = ob.kind === 'gate' ? 1.26 : (ob.kind === 'drone' ? ob.mesh.position.y - 0.36 : 0);
+        var obMaxY = ob.kind === 'gate' ? 1.72 : (ob.kind === 'drone' ? ob.mesh.position.y + 0.36 : 1.15);
+        var obHalfW = ob.kind === 'gate' ? 0.78 : 0.38;
+
+        var hitZ = Math.abs(oz) < 0.52;
+        var hitX = Math.abs(state.playerX - ox) < (pHalfW + obHalfW);
+        var hitY = pTop > obMinY && pBottom < obMaxY;
+
+        if (hitZ && hitX && hitY) {
+          if (state.overdriveSec > 0) {
+            spawnBurst(ox, (obMinY + obMaxY) * 0.5, oz, 0xf59e0b, 16);
+            state.score += 25;
+            scene.remove(ob.mesh);
+            obstacles.splice(i, 1);
+            continue;
+          } else if (state.invulnTimer <= 0) {
+            if (state.hasShield) {
+              state.hasShield = false;
+              state.invulnTimer = 1.25;
+              state.shakeTimer = 0.25;
+              spawnBurst(state.playerX, state.playerY + 1.0, 0, 0x00e5ff, 18);
+              scene.remove(ob.mesh);
+              obstacles.splice(i, 1);
+              continue;
+            } else {
+              state.shakeTimer = 0.35;
+              spawnBurst(state.playerX, state.playerY + 1.0, 0, 0xef4444, 24);
+              state.isGameOver = true;
+              notifyAndroidHud(true);
+              break;
+            }
+          }
+        }
+        if (oz > 8) {
+          scene.remove(ob.mesh);
+          obstacles.splice(i, 1);
+        }
+      }
+
+      for (var j = pickups.length - 1; j >= 0; j--) {
+        var pk = pickups[j];
+        pk.phase += dt * 3.5;
+        pk.mesh.rotation.y += dt * 2.8;
+        pk.mesh.position.y = pk.baseY + Math.sin(pk.phase) * 0.14;
+
+        if (state.magnetSec > 0 && pk.mesh.position.z > -16 && pk.mesh.position.z < 2) {
+          pk.mesh.position.x += (state.playerX - pk.mesh.position.x) * Math.min(1, dt * 7.5);
+          pk.mesh.position.y += ((state.playerY + 1.0) - pk.mesh.position.y) * Math.min(1, dt * 7.5);
+          pk.mesh.position.z += (0 - pk.mesh.position.z) * Math.min(1, dt * 7.5);
+        } else {
+          pk.mesh.position.z += speed * dt;
+        }
+
+        var distSq =
+          Math.pow(pk.mesh.position.x - state.playerX, 2) +
+          Math.pow(pk.mesh.position.y - (state.playerY + 0.95), 2) +
+          Math.pow(pk.mesh.position.z, 2);
+
+        if (distSq < 1.15) {
+          if (pk.kind === 'kas') {
+            state.comboMultiplier = Math.min(5, state.comboMultiplier + 1);
+            state.streakTimer = 4.0;
+            state.score += 15 * state.comboMultiplier;
+            spawnBurst(pk.mesh.position.x, pk.mesh.position.y, pk.mesh.position.z, 0x70c7ba, 10);
+          } else if (pk.kind === 'shield') {
+            state.hasShield = true;
+            state.score += 20;
+            spawnBurst(pk.mesh.position.x, pk.mesh.position.y, pk.mesh.position.z, 0x00e5ff, 14);
+          } else if (pk.kind === 'magnet') {
+            state.magnetSec = 7.0;
+            state.score += 20;
+            spawnBurst(pk.mesh.position.x, pk.mesh.position.y, pk.mesh.position.z, 0xa78bfa, 14);
+          } else {
+            state.overdriveSec = 4.5;
+            state.score += 35;
+            spawnBurst(pk.mesh.position.x, pk.mesh.position.y, pk.mesh.position.z, 0xf59e0b, 16);
+          }
+          scene.remove(pk.mesh);
+          pickups.splice(j, 1);
+          notifyAndroidHud(true);
+        } else if (pk.mesh.position.z > 8) {
+          scene.remove(pk.mesh);
+          pickups.splice(j, 1);
+        }
+      }
+
+      var hasActiveParticles = false;
+      for (var p = 0; p < particlePool.length; p++) {
+        var pt = particlePool[p];
+        if (!pt.active) continue;
+        pt.mesh.position.x += pt.vx * dt;
+        pt.mesh.position.y += pt.vy * dt;
+        pt.mesh.position.z += pt.vz * dt;
+        pt.vy -= 11.0 * dt;
+        pt.life -= dt;
+        if (pt.life <= 0) {
+          pt.active = false;
+          pt.mesh.visible = false;
+        } else {
+          hasActiveParticles = true;
+          pt.mesh.scale.setScalar(Math.max(0.01, pt.life / pt.maxLife));
+        }
+      }
+
+      // Dynamic chase camera follow + Overdrive FOV punch + shake
+      var targetFov = state.overdriveSec > 0 ? baseFov + 8 : baseFov;
+      if (Math.abs(camera.fov - targetFov) > 0.1) {
+        camera.fov += (targetFov - camera.fov) * Math.min(1, dt * 6);
+        camera.updateProjectionMatrix();
+      }
+      var shakeX = state.shakeTimer > 0 ? (Math.random() - 0.5) * 0.22 : 0;
+      var shakeY = state.shakeTimer > 0 ? (Math.random() - 0.5) * 0.22 : 0;
+      camera.position.x += (state.playerX * 0.65 + 1.38 + shakeX - camera.position.x) * Math.min(1, dt * 7.5);
+      camera.position.y += (2.25 + state.playerY * 0.42 + shakeY - camera.position.y) * Math.min(1, dt * 7.5);
+      camera.lookAt(state.playerX * 0.45, 1.06 + state.playerY * 0.3, -3.9);
+
+      notifyAndroidHud(false);
+    }
+
+    renderer.render(scene, camera);
+    if (!threeDestroyed && !state.isPaused && !document.hidden && !state.isGameOver) {
+      threeRafId = requestAnimationFrame(tick);
+    }
+    } catch (tickErr) {
+      threeFailed = true;
+      startCanvas2DFallbackRunner(tickErr && tickErr.message ? tickErr.message : 'render error');
+    }
+  }
+
+  function handleResize() {
+    var w = root.clientWidth || window.innerWidth || 360;
+    var h = Math.max(1, root.clientHeight || window.innerHeight || 640);
+    lastW = w;
+    lastH = h;
+    var aspect = w / h;
+    baseFov = aspect < 0.75 ? 58 : 50;
+    camera.aspect = aspect;
+    camera.fov = state.overdriveSec > 0 ? baseFov + 8 : baseFov;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h, false);
+  }
+
+  window.addEventListener('resize', handleResize);
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(root);
+  }
+
+  // Pose initial frame with exact ground contact before first render
+  animateHumanRunner(0.016, 15.0);
+  renderer.render(scene, camera);
+  notifyAndroidHud(true);
+  ensureThreeLoop();
+  } catch (threeErr) {
+    startCanvas2DFallbackRunner(threeErr && threeErr.message ? threeErr.message : 'init error');
+  }
+})();
+</script>
+</body>
+</html>

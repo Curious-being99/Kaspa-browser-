@@ -1,6 +1,14 @@
 package com.example.ui
 
+import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -12,10 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,24 +43,25 @@ import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Fingerprint
-import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.InstallMobile
 import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.MoreHoriz
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -193,6 +199,13 @@ fun BrowserHomeScreen(
     var addShortcutUrl by remember { mutableStateOf("https://") }
     var showMoreMenu by remember { mutableStateOf(false) }
 
+    val homeUiPrefs = remember(context) {
+        context.getSharedPreferences("kazium_home_ui_prefs", Context.MODE_PRIVATE)
+    }
+    var showShortcutsSection by remember {
+        mutableStateOf(homeUiPrefs.getBoolean("show_home_shortcuts", true))
+    }
+
     val photoThemePrefs = remember { PhotoThemePreferences(context) }
     var currentPhotoTheme by remember { mutableStateOf(photoThemePrefs.getSavedTheme()) }
     var isAutoRotate by remember { mutableStateOf(photoThemePrefs.isAutoRotateEnabled()) }
@@ -261,7 +274,7 @@ fun BrowserHomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(160.dp)
+                    .height(148.dp)
             ) {
                 val bannerDrawables = listOf(
                     R.drawable.kaspa_hero_header_clean,
@@ -284,7 +297,7 @@ fun BrowserHomeScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(132.dp)
+                        .height(126.dp)
                         .padding(horizontal = 12.dp, vertical = 4.dp)
                         .comicPanelShadow(
                             cornerRadius = 18.dp,
@@ -379,6 +392,29 @@ fun BrowserHomeScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Surface(
+                                onClick = {
+                                    showShortcutsSection = !showShortcutsSection
+                                    homeUiPrefs.edit().putBoolean("show_home_shortcuts", showShortcutsSection).apply()
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                color = SurfaceDark,
+                                border = BorderStroke(1.3.dp, ComicInkRim),
+                                modifier = Modifier
+                                    .comicPanelShadow(cornerRadius = 9.dp, offsetX = 1.5.dp, offsetY = 1.5.dp)
+                                    .size(width = 28.dp, height = 28.dp)
+                                    .testTag("home_shortcuts_visibility_toggle")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = if (showShortcutsSection) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showShortcutsSection) "Hide Shortcuts" else "Show Shortcuts",
+                                        tint = if (showShortcutsSection) TextSecondary else ElectricCyan,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
                             BrowserTabSwitcherButton(
                                 tabCount = tabCount,
                                 onClick = onOpenTabSwitcher,
@@ -401,6 +437,246 @@ fun BrowserHomeScreen(
                                     modifier = Modifier.size(17.dp)
                                 )
                             }
+
+                            Box(contentAlignment = Alignment.TopEnd) {
+                                ComicIconBadgeButton(
+                                    onClick = { showMoreMenu = true },
+                                    containerColor = SurfaceDark,
+                                    borderColor = ComicInkRim,
+                                    cornerRadius = 11.dp,
+                                    sizeDp = 34.dp,
+                                    modifier = Modifier.testTag("home_more_menu_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "More Options",
+                                        tint = TextPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                ScrollableThreeDotsMenu(
+                                    expanded = showMoreMenu,
+                                    onDismissRequest = { showMoreMenu = false },
+                                    maxMenuHeight = 740.dp,
+                                    offset = androidx.compose.ui.unit.DpOffset(x = 0.dp, y = 4.dp),
+                                    scrollState = moreMenuScrollState,
+                                    border = BorderStroke(1.75.dp, ComicInkRim),
+                                    modifier = Modifier.testTag("home_more_menu_popup")
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Kaspa Wallet", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSelectTab(AppTab.KASPA_WALLET)
+                                        },
+                                        modifier = Modifier.testTag("home_menu_wallet")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Si Agent", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.SmartToy, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSelectTab(AppTab.SI_AGENT)
+                                        },
+                                        modifier = Modifier.testTag("home_menu_si_agent")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Bookmarks", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenBookmarks()
+                                        },
+                                        modifier = Modifier.testTag("home_menu_bookmarks")
+                                    )
+                                    HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 4.dp))
+                                    DropdownMenuItem(
+                                        text = { Text("New Tab", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenNewTab()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Find in Page", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenBrowser()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Dev Console", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenDevConsole()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Desktop site", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        trailingIcon = {
+                                            Checkbox(
+                                                checked = desktopModeEnabled,
+                                                onCheckedChange = null,
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = Color(0xFF70C7BA),
+                                                    checkmarkColor = Color.Black,
+                                                    uncheckedColor = Color(0xFF94A3B8)
+                                                )
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onToggleDesktopMode()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share Page", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "text/plain"
+                                                putExtra(Intent.EXTRA_TEXT, "https://kaspa.org")
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share URL"))
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Add to device", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.InstallMobile, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenInstallSheet()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isReaderMode) "Exit Reader Mode" else "Reader Mode", color = TextPrimary) },
+                                        leadingIcon = { Icon(if (isReaderMode) Icons.Default.Close else Icons.AutoMirrored.Filled.Article, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onToggleReaderMode()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (isPageTranslated) "Page Translator (Active)" else "Translate Page", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Translate, contentDescription = "Translate Page", tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenTranslate()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Customize Background", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showPhotoThemeDialog = true
+                                            onOpenThemeDialog()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (showShortcutsSection) "Hide Shortcuts" else "Show Shortcuts", color = TextPrimary) },
+                                        leadingIcon = { Icon(if (showShortcutsSection) Icons.Default.VisibilityOff else Icons.Default.Visibility, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showShortcutsSection = !showShortcutsSection
+                                            homeUiPrefs.edit().putBoolean("show_home_shortcuts", showShortcutsSection).apply()
+                                        },
+                                        modifier = Modifier.testTag("home_shortcuts_visibility_toggle")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Offline Game's", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onNavigate("kaspa://offline-game")
+                                        }
+                                    )
+                                    HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 4.dp))
+                                    DropdownMenuItem(
+                                        text = { Text("Network (Mesh Radar)", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSelectTab(AppTab.MESH_RADAR)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Passwords & Passkeys", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.setShowPasswordVaultSheet(true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Passkey Diagnostics", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Fingerprint, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            viewModel.setShowWebAuthnRpIdDialog(true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Settings & Traffic Audit", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSelectTab(AppTab.TRAFFIC_AUDIT)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text("Update Zone", color = TextPrimary)
+                                                if (hasUpdateAvailable) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(4.dp),
+                                                        color = Color(0xFF70C7BA).copy(alpha = 0.2f)
+                                                    ) {
+                                                        Text(
+                                                            text = "NEW",
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color(0xFF70C7BA),
+                                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.SystemUpdate,
+                                                contentDescription = null,
+                                                tint = Color(0xFF70C7BA)
+                                            )
+                                        },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onSelectTab(AppTab.TRAFFIC_AUDIT)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Library (History & Bookmarks)", color = TextPrimary) },
+                                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = null, tint = Color(0xFF70C7BA)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            onOpenHistory()
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -413,7 +689,6 @@ fun BrowserHomeScreen(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp)
-                        .padding(bottom = 8.dp)
                         .padding(end = 3.dp, bottom = 3.dp)
                         .height(48.dp)
                         .comicPanelShadow(
@@ -561,412 +836,176 @@ fun BrowserHomeScreen(
                 }
             }
 
-            // UNIFIED SCROLLABLE HOME FEED: Speed Dial follows right under the Search Bar and
-            // scrolls up seamlessly together with the Category Strip & News Cards.
+            // UNIFIED SCROLLABLE HOME FEED: Full-height layout with tight spacing
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
-                    .padding(top = 4.dp, bottom = 14.dp)
+                    .navigationBarsPadding()
+                    .padding(top = 2.dp, bottom = 12.dp)
                     .testTag("home_scroll_feed")
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_speed_dial_dock"),
-                    contentAlignment = Alignment.Center
+                AnimatedVisibility(
+                    visible = showShortcutsSection,
+                    enter = fadeIn(tween(200)) + expandVertically(tween(220)),
+                    exit = fadeOut(tween(180)) + shrinkVertically(tween(200))
                 ) {
-                    ComicPanelCard(
-                        containerColor = SurfaceCard.copy(alpha = 0.94f),
-                        borderColor = ComicInkRim,
-                        cornerRadius = 16.dp,
-                        shadowOffset = 3.dp,
+                    Box(
                         modifier = Modifier
-                            .padding(horizontal = 14.dp)
-                            .widthIn(max = 520.dp)
                             .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(
+                        ComicPanelCard(
+                            containerColor = SurfaceCard.copy(alpha = 0.94f),
+                            borderColor = ComicInkRim,
+                            cornerRadius = 16.dp,
+                            shadowOffset = 3.dp,
                             modifier = Modifier
+                                .padding(horizontal = 14.dp)
+                                .widthIn(max = 520.dp)
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .testTag("home_speed_dial_dock")
                         ) {
-                            SpeedDialCircleItem(
-                                label = "Kaspa.org",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://kaspa.org") }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                KaspaLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Braid",
-                                iconColor = Color(0xFFFBBF24),
-                                onClick = { onNavigate("https://app.braidswap.com") }
-                            ) {
-                                BraidSwapLogoIcon(iconSize = 20.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Kaspa.com",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://kaspa.com") }
-                            ) {
-                                KaspaComLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Kaspa.stream",
-                                iconColor = Color(0xFF8B5CF6),
-                                onClick = { onNavigate("https://kaspa.stream") }
-                            ) {
-                                KaspaStreamLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "igralabs.com",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://igralabs.com") }
-                            ) {
-                                IgraLabsLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Kaskad.live",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://kaskad.live") }
-                            ) {
-                                KaskadLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "KaChat",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://kachat.app/home/") }
-                            ) {
-                                KaChatLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Kasplay",
-                                iconColor = Color(0xFF35B1B1),
-                                onClick = { onNavigate("https://kasplay.fun/") }
-                            ) {
-                                KasplayLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Dotk",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://dotk.name/") }
-                            ) {
-                                DotkLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Kasmap",
-                                iconColor = ElectricCyan,
-                                onClick = { onNavigate("https://kasmap.org") }
-                            ) {
-                                KasmapLogoIcon(iconSize = 24.dp)
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "KaspaRocket",
-                                iconColor = Color(0xFF3CD9B8),
-                                onClick = { onNavigate("https://kasparocket.fun") }
-                            ) {
-                                KaspaRocketLogoIcon(iconSize = 20.dp)
-                            }
-
-                            customShortcuts.forEach { shortcut ->
                                 SpeedDialCircleItem(
-                                    label = shortcut.name,
+                                    label = "Kaspa.org",
                                     iconColor = ElectricCyan,
-                                    onClick = { onNavigate(shortcut.url) },
-                                    onLongClick = { shortcutToDelete = shortcut }
+                                    onClick = { onNavigate("https://kaspa.org") }
                                 ) {
-                                    CustomShortcutLogo(
-                                        url = shortcut.url,
-                                        name = shortcut.name,
-                                        iconSize = 22.dp
+                                    KaspaLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Braid",
+                                    iconColor = Color(0xFFFBBF24),
+                                    onClick = { onNavigate("https://app.braidswap.com") }
+                                ) {
+                                    BraidSwapLogoIcon(iconSize = 20.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Kaspa.com",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://kaspa.com") }
+                                ) {
+                                    KaspaComLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Kaspa.stream",
+                                    iconColor = Color(0xFF8B5CF6),
+                                    onClick = { onNavigate("https://kaspa.stream") }
+                                ) {
+                                    KaspaStreamLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "igralabs.com",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://igralabs.com") }
+                                ) {
+                                    IgraLabsLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Kaskad.live",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://kaskad.live") }
+                                ) {
+                                    KaskadLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "KaChat",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://kachat.app/home/") }
+                                ) {
+                                    KaChatLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Kasplay",
+                                    iconColor = Color(0xFF35B1B1),
+                                    onClick = { onNavigate("https://kasplay.fun/") }
+                                ) {
+                                    KasplayLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Dotk",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://dotk.name/") }
+                                ) {
+                                    DotkLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Kasmap",
+                                    iconColor = ElectricCyan,
+                                    onClick = { onNavigate("https://kasmap.org") }
+                                ) {
+                                    KasmapLogoIcon(iconSize = 24.dp)
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "KaspaRocket",
+                                    iconColor = Color(0xFF3CD9B8),
+                                    onClick = { onNavigate("https://kasparocket.fun") }
+                                ) {
+                                    KaspaRocketLogoIcon(iconSize = 20.dp)
+                                }
+
+                                customShortcuts.forEach { shortcut ->
+                                    SpeedDialCircleItem(
+                                        label = shortcut.name,
+                                        iconColor = ElectricCyan,
+                                        onClick = { onNavigate(shortcut.url) },
+                                        onLongClick = { shortcutToDelete = shortcut }
+                                    ) {
+                                        CustomShortcutLogo(
+                                            url = shortcut.url,
+                                            name = shortcut.name,
+                                            iconSize = 22.dp
+                                        )
+                                    }
+                                }
+
+                                SpeedDialCircleItem(
+                                    label = "Add new",
+                                    iconColor = ElectricCyan,
+                                    onClick = {
+                                        addShortcutName = ""
+                                        addShortcutUrl = "https://"
+                                        showAddDialog = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add new shortcut",
+                                        tint = ElectricCyan,
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
-                            }
-
-                            SpeedDialCircleItem(
-                                label = "Add new",
-                                iconColor = ElectricCyan,
-                                onClick = {
-                                    addShortcutName = ""
-                                    addShortcutUrl = "https://"
-                                    showAddDialog = true
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Add new shortcut",
-                                    tint = ElectricCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
                             }
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
                 KaspaNewsSection(
                     viewModel = viewModel,
                     onNavigate = onNavigate
                 )
-            }
-
-            // CEL-SHADED COMIC BOTTOM DOCK
-            Surface(
-                color = SurfaceDark.copy(alpha = 0.98f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(
-                        thickness = 2.dp,
-                        color = ComicInkOutline
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(58.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        HomeBottomNavItem(
-                            icon = Icons.Default.Home,
-                            label = "Home",
-                            isSelected = true,
-                            onClick = {},
-                            modifier = Modifier.weight(1f)
-                        )
-                        HomeBottomNavItem(
-                            icon = Icons.Default.Bookmark,
-                            label = "Bookmarks",
-                            isSelected = false,
-                            onClick = onOpenBookmarks,
-                            modifier = Modifier.weight(1f)
-                        )
-                        HomeBottomNavItem(
-                            icon = Icons.Default.AccountBalanceWallet,
-                            label = "Wallet",
-                            isSelected = false,
-                            onClick = { onSelectTab(AppTab.KASPA_WALLET) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        HomeBottomNavItem(
-                            icon = Icons.Default.SmartToy,
-                            label = "SI Agent",
-                            isSelected = false,
-                            onClick = { onSelectTab(AppTab.SI_AGENT) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.BottomEnd) {
-                            HomeBottomNavItem(
-                                icon = Icons.Default.MoreHoriz,
-                                label = "More",
-                                isSelected = false,
-                                onClick = { showMoreMenu = true },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-
-                            ScrollableThreeDotsMenu(
-                                expanded = showMoreMenu,
-                                onDismissRequest = { showMoreMenu = false },
-                                maxMenuHeight = 740.dp,
-                                scrollState = moreMenuScrollState,
-                                border = BorderStroke(1.75.dp, ComicInkRim),
-                                modifier = Modifier.testTag("home_more_menu_popup")
-                            ) {
-
-                        DropdownMenuItem(
-                            text = { Text("New Tab", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenNewTab()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Find in Page", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenBrowser()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Dev Console", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenDevConsole()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Desktop site", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.OpenInBrowser, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            trailingIcon = {
-                                Checkbox(
-                                    checked = desktopModeEnabled,
-                                    onCheckedChange = null,
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = Color(0xFF70C7BA),
-                                        checkmarkColor = Color.Black,
-                                        uncheckedColor = Color(0xFF94A3B8)
-                                    )
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                onToggleDesktopMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Share Page", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Share, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_TEXT, "https://kaspa.org")
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share URL"))
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Add to device", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.InstallMobile, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenInstallSheet()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (isReaderMode) "Exit Reader Mode" else "Reader Mode", color = TextPrimary) },
-                            leadingIcon = { Icon(if (isReaderMode) Icons.Default.Close else Icons.AutoMirrored.Filled.Article, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onToggleReaderMode()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text(if (isPageTranslated) "Page Translator (Active)" else "Translate Page", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Translate, contentDescription = "Translate Page", tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenTranslate()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Customize Background", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                showPhotoThemeDialog = true
-                                onOpenThemeDialog()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Offline Game's", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onNavigate("kaspa://offline-game")
-                            }
-                        )
-                        HorizontalDivider(color = SurfaceCardBorder, modifier = Modifier.padding(vertical = 4.dp))
-                        DropdownMenuItem(
-                            text = { Text("Network (Mesh Radar)", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Hub, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onSelectTab(AppTab.MESH_RADAR)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Passwords & Passkeys", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Key, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.setShowPasswordVaultSheet(true)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Passkey Diagnostics", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Fingerprint, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                viewModel.setShowWebAuthnRpIdDialog(true)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Settings & Traffic Audit", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onSelectTab(AppTab.TRAFFIC_AUDIT)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text("Update Zone", color = TextPrimary)
-                                    if (hasUpdateAvailable) {
-                                        Surface(
-                                            shape = RoundedCornerShape(4.dp),
-                                            color = Color(0xFF70C7BA).copy(alpha = 0.2f)
-                                        ) {
-                                            Text(
-                                                text = "NEW",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF70C7BA),
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.SystemUpdate,
-                                    contentDescription = null,
-                                    tint = Color(0xFF70C7BA)
-                                )
-                            },
-                            onClick = {
-                                showMoreMenu = false
-                                onSelectTab(AppTab.TRAFFIC_AUDIT)
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Library (History & Bookmarks)", color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = null, tint = Color(0xFF70C7BA)) },
-                            onClick = {
-                                showMoreMenu = false
-                                onOpenHistory()
-                            }
-                        )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -1219,47 +1258,6 @@ fun BrowserHomeScreen(
             },
             onDismissRequest = { showPhotoThemeDialog = false }
         )
-    }
-}
-
-@Composable
-private fun HomeBottomNavItem(
-    icon: ImageVector,
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .fillMaxHeight()
-            .minimumInteractiveComponentSize()
-            .clickable { onClick() },
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(12.dp))
-                .then(
-                    if (isSelected) {
-                        Modifier
-                            .background(ElectricCyan.copy(alpha = 0.18f))
-                            .border(1.5.dp, ElectricCyan, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                    } else {
-                        Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = label,
-                tint = if (isSelected) ElectricCyan else TextMuted,
-                modifier = Modifier.size(22.dp)
-            )
-        }
     }
 }
 

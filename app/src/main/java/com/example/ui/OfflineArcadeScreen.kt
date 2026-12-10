@@ -1,15 +1,31 @@
 package com.example.ui
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -51,12 +67,12 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -71,20 +87,28 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewAssetLoader
 import com.example.ui.theme.AmberCentral
 import com.example.ui.theme.CyanGlow
 import com.example.ui.theme.ElectricCyan
@@ -100,7 +124,9 @@ import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.VioletBridge
+import java.io.ByteArrayInputStream
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -355,6 +381,25 @@ fun OfflineArcadeScreen(
     var best2048 by remember { mutableIntStateOf(prefs.getInt(KEY_BEST_2048, 0)) }
     var bestBreaker by remember { mutableIntStateOf(prefs.getInt(KEY_BEST_BREAKER, 0)) }
 
+    // Persist best scores off the active frame loop so fast scoring never stalls MainThread/QueuedWork
+    LaunchedEffect(bestRunner, best2048, bestBreaker) {
+        kotlinx.coroutines.delay(1200L)
+        prefs.edit()
+            .putInt(KEY_BEST_RUNNER, bestRunner)
+            .putInt(KEY_BEST_2048, best2048)
+            .putInt(KEY_BEST_BREAKER, bestBreaker)
+            .apply()
+    }
+    DisposableEffect(prefs) {
+        onDispose {
+            prefs.edit()
+                .putInt(KEY_BEST_RUNNER, bestRunner)
+                .putInt(KEY_BEST_2048, best2048)
+                .putInt(KEY_BEST_BREAKER, bestBreaker)
+                .apply()
+        }
+    }
+
     var showRulesDialog by remember {
         mutableStateOf(!prefs.getBoolean("has_seen_arcade_rules_v1", false))
     }
@@ -380,10 +425,11 @@ fun OfflineArcadeScreen(
                 ) {
                     Text(
                         text = "Welcome to Kazium Offline Game's! Here are the rules for each game:\n\n" +
-                            "1. BlockDAG Runner (DAG Dash):\n" +
-                            "   • Tap or press Jump to clear incoming obstacles and spikes.\n" +
-                            "   • Collect Kaspa blocks to boost your score multiplier and distance.\n" +
-                            "   • Avoid crashing into obstacles or game over!\n\n" +
+                            "1. BlockDAG Runner 3D (DAG Dash):\n" +
+                            "   • Tap or Swipe Up to Jump & Double-Jump over spikes and drones.\n" +
+                            "   • Swipe Left/Right to sprint across the 3 BlockDAG track lanes.\n" +
+                            "   • Swipe Down to slide under laser gates and drop fast.\n" +
+                            "   • Collect Kaspa blocks and power-ups to boost your combo & score!\n\n" +
                             "2. Kaspa 2048+:\n" +
                             "   • Swipe (or use directional buttons) to slide tiles across the 4x4 grid.\n" +
                             "   • Tiles with the same number merge into one when they collide.\n" +
@@ -557,7 +603,6 @@ fun OfflineArcadeScreen(
                         onUpdateBest = { newBest ->
                             if (newBest > bestRunner) {
                                 bestRunner = newBest
-                                prefs.edit().putInt(KEY_BEST_RUNNER, newBest).apply()
                             }
                         }
                     )
@@ -569,7 +614,6 @@ fun OfflineArcadeScreen(
                         onUpdateBest = { newBest ->
                             if (newBest > best2048) {
                                 best2048 = newBest
-                                prefs.edit().putInt(KEY_BEST_2048, newBest).apply()
                             }
                         }
                     )
@@ -581,7 +625,6 @@ fun OfflineArcadeScreen(
                         onUpdateBest = { newBest ->
                             if (newBest > bestBreaker) {
                                 bestBreaker = newBest
-                                prefs.edit().putInt(KEY_BEST_BREAKER, newBest).apply()
                             }
                         }
                     )
@@ -590,35 +633,6 @@ fun OfflineArcadeScreen(
         }
     }
 }
-
-private enum class RunnerObstacleKind {
-    CRYSTAL_SPIKE,
-    HOVER_DRONE,
-    LASER_GATE
-}
-
-private enum class RunnerPickupKind {
-    KAS_SHARD,
-    SHIELD_ORB,
-    MAGNET_ORB,
-    OVERDRIVE_ORB
-}
-
-private class RunnerObstacle(
-    var x: Float,
-    var baseY: Float,
-    var width: Float,
-    var height: Float,
-    val kind: RunnerObstacleKind,
-    var phase: Float = 0f
-)
-
-private class RunnerPickup(
-    var x: Float,
-    var y: Float,
-    val kind: RunnerPickupKind,
-    var collected: Boolean = false
-)
 
 private class ArcadeParticle(
     var x: Float,
@@ -631,11 +645,40 @@ private class ArcadeParticle(
     val color: Color
 )
 
+private class DagDashJsBridge(
+    private val onHudState: (
+        score: Int,
+        level: Int,
+        comboMultiplier: Int,
+        hasShield: Boolean,
+        overdriveSec: Float,
+        isGameOver: Boolean
+    ) -> Unit
+) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @JavascriptInterface
+    fun onHudUpdate(
+        score: Int,
+        level: Int,
+        comboMultiplier: Int,
+        hasShield: Boolean,
+        overdriveSec: Float,
+        isGameOver: Boolean
+    ) {
+        mainHandler.post {
+            onHudState(score, level, comboMultiplier, hasShield, overdriveSec, isGameOver)
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun DagDashGameView(
     bestScore: Int,
     onUpdateBest: (Int) -> Unit
 ) {
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
     var isPaused by remember { mutableStateOf(false) }
@@ -644,381 +687,91 @@ private fun DagDashGameView(
     var level by remember { mutableIntStateOf(1) }
     var comboMultiplier by remember { mutableIntStateOf(1) }
     var hasShield by remember { mutableStateOf(false) }
-    var magnetSec by remember { mutableFloatStateOf(0f) }
     var overdriveSec by remember { mutableFloatStateOf(0f) }
-    var restartSignal by remember { mutableIntStateOf(0) }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    // Canvas simulation coordinates
-    var arenaWidth by remember { mutableFloatStateOf(1080f) }
-    var arenaHeight by remember { mutableFloatStateOf(1080f) }
-    var groundY by remember { mutableFloatStateOf(860f) }
+    val assetLoader = remember(context) {
+        WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
+            .build()
+    }
 
-    var playerY by remember { mutableFloatStateOf(780f) }
-    var playerVy by remember { mutableFloatStateOf(0f) }
-    var jumpsUsed by remember { mutableIntStateOf(0) }
-    var isDiving by remember { mutableStateOf(false) }
-    var invulnTimer by remember { mutableFloatStateOf(0f) }
-    var shakeTimer by remember { mutableFloatStateOf(0f) }
-    var scrollOffset by remember { mutableFloatStateOf(0f) }
-    var distanceAccum by remember { mutableFloatStateOf(0f) }
-    var spawnCooldown by remember { mutableFloatStateOf(0.8f) }
-    var pickupCooldown by remember { mutableFloatStateOf(1.1f) }
-    var streakTimer by remember { mutableFloatStateOf(0f) }
-
-    val obstacles = remember { mutableStateListOf<RunnerObstacle>() }
-    val pickups = remember { mutableStateListOf<RunnerPickup>() }
-    val particles = remember { mutableStateListOf<ArcadeParticle>() }
-    val stars = remember {
-        List(44) { idx ->
-            Triple(
-                (idx * 7919 % 1000) / 1000f,
-                (idx * 3571 % 750) / 1000f,
-                1.5f + (idx % 3) * 1.1f
-            )
+    val bridge = remember {
+        DagDashJsBridge { newScore, newLevel, newCombo, shieldActive, newOverdriveSec, gameOver ->
+            score = newScore
+            level = newLevel
+            comboMultiplier = newCombo
+            hasShield = shieldActive
+            overdriveSec = newOverdriveSec
+            if (!isGameOver && gameOver) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            }
+            isGameOver = gameOver
+            onUpdateBest(newScore)
         }
     }
 
-    var renderTick by remember { mutableLongStateOf(0L) }
-
-    fun spawnBurst(cx: Float, cy: Float, color: Color, count: Int) {
-        repeat(count) { i ->
-            val angle = (i.toFloat() / count) * 6.283f + Random.nextFloat() * 0.4f
-            val speed = 110f + Random.nextFloat() * 240f
-            particles.add(
-                ArcadeParticle(
-                    x = cx,
-                    y = cy,
-                    vx = cos(angle) * speed,
-                    vy = sin(angle) * speed,
-                    life = 0.45f,
-                    maxLife = 0.45f,
-                    radius = 4f + Random.nextFloat() * 5f,
-                    color = color
-                )
-            )
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> {
+                    if (!isGameOver) isPaused = true
+                    webViewRef?.onPause()
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    webViewRef?.onResume()
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    fun triggerJump() {
-        if (isGameOver || isPaused) return
-        val playerSize = (min(arenaWidth, arenaHeight) * 0.068f).coerceIn(44f, 76f)
-        val floorY = groundY - playerSize / 2f
-        if (jumpsUsed < 2) {
-            isDiving = false
-            playerVy = if (jumpsUsed == 0) -arenaHeight * 0.88f else -arenaHeight * 0.78f
-            jumpsUsed += 1
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            spawnBurst(
-                cx = arenaWidth * 0.18f,
-                cy = playerY + playerSize * 0.4f,
-                color = if (jumpsUsed == 1) KaspaTea else ElectricCyan,
-                count = if (jumpsUsed == 2) 12 else 7
-            )
-        } else if (playerY < floorY - 20f) {
-            // 3rd air tap does a fast slam down
-            isDiving = true
-            playerVy = max(playerVy, arenaHeight * 1.15f)
-        }
+    LaunchedEffect(isPaused, webViewRef) {
+        webViewRef?.evaluateJavascript(
+            "window.kaspaDashControl && window.kaspaDashControl.setPaused(${if (isPaused) "true" else "false"})",
+            null
+        )
     }
 
-    fun triggerDive() {
-        if (isGameOver || isPaused) return
-        val playerSize = (min(arenaWidth, arenaHeight) * 0.068f).coerceIn(44f, 76f)
-        if (playerY < groundY - playerSize / 2f - 6f) {
-            isDiving = true
-            playerVy = max(playerVy, arenaHeight * 1.35f)
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                try {
+                    wv.evaluateJavascript(
+                        "window.kaspaDashControl && window.kaspaDashControl.destroy && window.kaspaDashControl.destroy()",
+                        null
+                    )
+                } catch (_: Exception) {}
+                try {
+                    wv.stopLoading()
+                    wv.onPause()
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.removeJavascriptInterface("KaspaArcadeBridge")
+                    wv.loadUrl("about:blank")
+                    wv.destroy()
+                } catch (_: Exception) {}
+            }
+            webViewRef = null
         }
     }
 
     fun resetGame() {
-        val playerSize = (min(arenaWidth, arenaHeight) * 0.068f).coerceIn(44f, 76f)
         isGameOver = false
         isPaused = false
         score = 0
         level = 1
         comboMultiplier = 1
         hasShield = false
-        magnetSec = 0f
         overdriveSec = 0f
-        playerY = groundY - playerSize / 2f
-        playerVy = 0f
-        jumpsUsed = 0
-        isDiving = false
-        invulnTimer = 0f
-        shakeTimer = 0f
-        distanceAccum = 0f
-        spawnCooldown = 0.65f
-        pickupCooldown = 0.9f
-        streakTimer = 0f
-        obstacles.clear()
-        pickups.clear()
-        particles.clear()
-        restartSignal += 1
-    }
-
-    LaunchedEffect(restartSignal, isPaused, isGameOver) {
-        if (isPaused || isGameOver) return@LaunchedEffect
-        var lastNanos = 0L
-        while (!isPaused && !isGameOver) {
-            withFrameNanos { now ->
-                if (lastNanos == 0L) {
-                    lastNanos = now
-                    return@withFrameNanos
-                }
-                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.045f)
-                lastNanos = now
-
-                val playerSize = (min(arenaWidth, arenaHeight) * 0.068f).coerceIn(44f, 76f)
-                val playerX = arenaWidth * 0.18f
-                val floorY = groundY - playerSize / 2f
-
-                // Level progression
-                level = 1 + (score / 250)
-                val overdriveMult = if (overdriveSec > 0f) 1.55f else 1f
-                val baseSpeed = arenaWidth * (0.44f + (level - 1) * 0.045f).coerceAtMost(0.95f) * overdriveMult
-
-                scrollOffset += baseSpeed * dt
-                distanceAccum += dt * 18f * comboMultiplier * (if (overdriveSec > 0f) 2f else 1f)
-                if (distanceAccum >= 1f) {
-                    val gained = distanceAccum.toInt()
-                    distanceAccum -= gained
-                    score += gained
-                    onUpdateBest(score)
-                }
-
-                // Timers
-                if (invulnTimer > 0f) invulnTimer = max(0f, invulnTimer - dt)
-                if (shakeTimer > 0f) shakeTimer = max(0f, shakeTimer - dt)
-                if (magnetSec > 0f) magnetSec = max(0f, magnetSec - dt)
-                if (overdriveSec > 0f) overdriveSec = max(0f, overdriveSec - dt)
-                if (streakTimer > 0f) {
-                    streakTimer = max(0f, streakTimer - dt)
-                    if (streakTimer == 0f && comboMultiplier > 1) {
-                        comboMultiplier = 1
-                    }
-                }
-
-                // Physics
-                val gravity = arenaHeight * (if (isDiving) 4.4f else 2.25f)
-                playerVy += gravity * dt
-                playerY += playerVy * dt
-                if (playerY >= floorY) {
-                    if (isDiving) {
-                        spawnBurst(playerX, groundY, KaspaTea.copy(alpha = 0.8f), 8)
-                    }
-                    playerY = floorY
-                    playerVy = 0f
-                    jumpsUsed = 0
-                    isDiving = false
-                }
-                val topCeiling = playerSize * 0.8f
-                if (playerY < topCeiling) {
-                    playerY = topCeiling
-                    if (playerVy < 0f) playerVy = 0f
-                }
-
-                // Spawning obstacles
-                spawnCooldown -= dt
-                if (spawnCooldown <= 0f) {
-                    val roll = Random.nextFloat()
-                    val kind = when {
-                        level >= 2 && roll > 0.68f -> RunnerObstacleKind.HOVER_DRONE
-                        level >= 3 && roll < 0.25f -> RunnerObstacleKind.LASER_GATE
-                        else -> RunnerObstacleKind.CRYSTAL_SPIKE
-                    }
-                    val obs = when (kind) {
-                        RunnerObstacleKind.CRYSTAL_SPIKE -> {
-                            val w = playerSize * (0.72f + Random.nextFloat() * 0.35f)
-                            val h = playerSize * (0.95f + Random.nextFloat() * 0.55f)
-                            RunnerObstacle(
-                                x = arenaWidth + w,
-                                baseY = groundY - h,
-                                width = w,
-                                height = h,
-                                kind = kind
-                            )
-                        }
-                        RunnerObstacleKind.HOVER_DRONE -> {
-                            val w = playerSize * 0.95f
-                            val h = playerSize * 0.72f
-                            RunnerObstacle(
-                                x = arenaWidth + w,
-                                baseY = groundY - playerSize * (1.8f + Random.nextFloat() * 1.15f),
-                                width = w,
-                                height = h,
-                                kind = kind,
-                                phase = Random.nextFloat() * 6.28f
-                            )
-                        }
-                        RunnerObstacleKind.LASER_GATE -> {
-                            val w = playerSize * 0.62f
-                            val h = playerSize * 1.55f
-                            RunnerObstacle(
-                                x = arenaWidth + w,
-                                baseY = groundY - playerSize * 1.15f - h,
-                                width = w,
-                                height = h,
-                                kind = kind
-                            )
-                        }
-                    }
-                    obstacles.add(obs)
-                    spawnCooldown = (1.32f - (level - 1) * 0.08f).coerceAtLeast(0.58f) + Random.nextFloat() * 0.48f
-                }
-
-                // Spawning KAS shards & power-ups
-                pickupCooldown -= dt
-                if (pickupCooldown <= 0f) {
-                    val roll = Random.nextFloat()
-                    val pKind = when {
-                        roll < 0.76f -> RunnerPickupKind.KAS_SHARD
-                        roll < 0.85f -> RunnerPickupKind.SHIELD_ORB
-                        roll < 0.94f -> RunnerPickupKind.MAGNET_ORB
-                        else -> RunnerPickupKind.OVERDRIVE_ORB
-                    }
-                    val heightTier = playerSize * (0.7f + Random.nextFloat() * 2.4f)
-                    pickups.add(
-                        RunnerPickup(
-                            x = arenaWidth + 60f,
-                            y = (groundY - heightTier).coerceAtLeast(playerSize * 1.1f),
-                            kind = pKind
-                        )
-                    )
-                    pickupCooldown = 0.65f + Random.nextFloat() * 0.65f
-                }
-
-                // Update obstacles & collision
-                val hitShrink = playerSize * 0.24f
-                val pLeft = playerX - playerSize * 0.5f + hitShrink
-                val pRight = playerX + playerSize * 0.5f - hitShrink
-                val pTop = playerY - playerSize * 0.5f + hitShrink
-                val pBottom = playerY + playerSize * 0.5f - hitShrink
-
-                val obsIter = obstacles.iterator()
-                while (obsIter.hasNext()) {
-                    val o = obsIter.next()
-                    o.x -= baseSpeed * dt
-                    if (o.kind == RunnerObstacleKind.HOVER_DRONE) {
-                        o.phase += dt * 4.2f
-                    }
-                    val actualY = if (o.kind == RunnerObstacleKind.HOVER_DRONE) {
-                        o.baseY + sin(o.phase) * playerSize * 0.45f
-                    } else {
-                        o.baseY
-                    }
-                    val oLeft = o.x + o.width * 0.14f
-                    val oRight = o.x + o.width * 0.86f
-                    val oTop = actualY + o.height * 0.12f
-                    val oBottom = actualY + o.height * 0.92f
-
-                    val overlaps = pRight > oLeft && pLeft < oRight && pBottom > oTop && pTop < oBottom
-                    if (overlaps) {
-                        if (overdriveSec > 0f) {
-                            spawnBurst(o.x + o.width / 2f, actualY + o.height / 2f, AmberCentral, 14)
-                            score += 25
-                            onUpdateBest(score)
-                            obsIter.remove()
-                            continue
-                        } else if (invulnTimer <= 0f) {
-                            if (hasShield) {
-                                hasShield = false
-                                invulnTimer = 1.25f
-                                shakeTimer = 0.28f
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                spawnBurst(playerX, playerY, ElectricCyan, 18)
-                                obsIter.remove()
-                                continue
-                            } else {
-                                shakeTimer = 0.35f
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                spawnBurst(playerX, playerY, RedTamper, 22)
-                                onUpdateBest(score)
-                                isGameOver = true
-                                break
-                            }
-                        }
-                    }
-
-                    if (o.x + o.width < -60f) {
-                        obsIter.remove()
-                    }
-                }
-
-                // Update pickups
-                val pickIter = pickups.iterator()
-                val magnetRadius = arenaWidth * 0.38f
-                val collectDistSq = (playerSize * 0.72f) * (playerSize * 0.72f)
-                while (pickIter.hasNext()) {
-                    val pk = pickIter.next()
-                    if (magnetSec > 0f) {
-                        val dx = playerX - pk.x
-                        val dy = playerY - pk.y
-                        val d2 = dx * dx + dy * dy
-                        if (d2 < magnetRadius * magnetRadius && d2 > 1f) {
-                            val inv = 1f / kotlin.math.sqrt(d2)
-                            pk.x += dx * inv * baseSpeed * 1.45f * dt
-                            pk.y += dy * inv * baseSpeed * 1.45f * dt
-                        } else {
-                            pk.x -= baseSpeed * dt
-                        }
-                    } else {
-                        pk.x -= baseSpeed * dt
-                    }
-
-                    val dx = playerX - pk.x
-                    val dy = playerY - pk.y
-                    if (dx * dx + dy * dy <= collectDistSq) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        when (pk.kind) {
-                            RunnerPickupKind.KAS_SHARD -> {
-                                comboMultiplier = (comboMultiplier + 1).coerceAtMost(5)
-                                streakTimer = 4.0f
-                                score += 15 * comboMultiplier
-                                onUpdateBest(score)
-                                spawnBurst(pk.x, pk.y, KaspaTea, 10)
-                            }
-                            RunnerPickupKind.SHIELD_ORB -> {
-                                hasShield = true
-                                score += 20
-                                onUpdateBest(score)
-                                spawnBurst(pk.x, pk.y, ElectricCyan, 14)
-                            }
-                            RunnerPickupKind.MAGNET_ORB -> {
-                                magnetSec = 7.0f
-                                score += 20
-                                onUpdateBest(score)
-                                spawnBurst(pk.x, pk.y, VioletBridge, 14)
-                            }
-                            RunnerPickupKind.OVERDRIVE_ORB -> {
-                                overdriveSec = 4.5f
-                                score += 35
-                                onUpdateBest(score)
-                                spawnBurst(pk.x, pk.y, AmberCentral, 16)
-                            }
-                        }
-                        pickIter.remove()
-                    } else if (pk.x < -80f) {
-                        pickIter.remove()
-                    }
-                }
-
-                // Update particles
-                val pIter = particles.iterator()
-                while (pIter.hasNext()) {
-                    val pt = pIter.next()
-                    pt.x += pt.vx * dt
-                    pt.y += pt.vy * dt
-                    pt.vy += arenaHeight * 0.45f * dt
-                    pt.life -= dt
-                    if (pt.life <= 0f) {
-                        pIter.remove()
-                    }
-                }
-
-                renderTick = now
-            }
-        }
+        webViewRef?.evaluateJavascript(
+            "window.kaspaDashControl && window.kaspaDashControl.reset()",
+            null
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -1103,243 +856,116 @@ private fun DagDashGameView(
             }
         }
 
-        // Main Playable Arena Canvas
+        // Main Playable 3D Three.js Arena (rectangular clipToBounds avoids HWUI rounded-clip WebGL blackouts)
         Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .border(1.5.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
+                .border(1.5.dp, SurfaceCardBorder)
                 .clipToBounds()
-                .onSizeChanged { intSize ->
-                    val w = intSize.width.toFloat()
-                    val h = intSize.height.toFloat()
-                    if (w > 0f && h > 0f) {
-                        arenaWidth = w
-                        arenaHeight = h
-                        groundY = h * 0.82f
-                    }
-                }
-                .pointerInput(isGameOver, isPaused) {
-                    detectTapGestures(
-                        onTap = { triggerJump() }
-                    )
-                }
-                .pointerInput(isGameOver, isPaused) {
-                    var dragY = 0f
-                    detectDragGestures(
-                        onDragStart = { dragY = 0f },
-                        onDrag = { _, dragAmount ->
-                            dragY += dragAmount.y
-                            if (dragY > 56f) {
-                                triggerDive()
-                                dragY = 0f
-                            }
-                        }
-                    )
-                }
         ) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val _tick = renderTick
-                val gY = size.height * 0.82f
-
-                val shakeOffset = if (shakeTimer > 0f) {
-                    Offset(
-                        x = (Random.nextFloat() - 0.5f) * 16f,
-                        y = (Random.nextFloat() - 0.5f) * 16f
-                    )
-                } else Offset.Zero
-
-                // Sky & DAG Grid Backdrop
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(Color(0xFF070B12), Color(0xFF0D1726), Color(0xFF101C2E))
-                    )
-                )
-
-                // Parallax stars
-                stars.forEach { (sx, sy, r) ->
-                    val px = ((sx * size.width - scrollOffset * (r * 0.08f)) % size.width + size.width) % size.width
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.25f + (r * 0.1f)),
-                        radius = r,
-                        center = Offset(px, sy * groundY) + shakeOffset
-                    )
-                }
-
-                // Scrolling BlockDAG grid lines
-                val gridSpacing = size.width * 0.14f
-                val gridShift = scrollOffset * 0.35f % gridSpacing
-                var gx = -gridShift
-                while (gx < size.width + gridSpacing) {
-                    drawLine(
-                        color = KaspaTea.copy(alpha = 0.08f),
-                        start = Offset(gx, groundY),
-                        end = Offset(gx - gridSpacing * 0.45f, size.height),
-                        strokeWidth = 2f
-                    )
-                    gx += gridSpacing
-                }
-
-                // Ground surface
-                drawRect(
-                    color = Color(0xFF0B111C),
-                    topLeft = Offset(0f, groundY) + shakeOffset,
-                    size = Size(size.width, size.height - groundY)
-                )
-                drawLine(
-                    color = if (overdriveSec > 0f) AmberCentral else KaspaTea,
-                    start = Offset(0f, groundY) + shakeOffset,
-                    end = Offset(size.width, groundY) + shakeOffset,
-                    strokeWidth = 4f
-                )
-
-                val playerSize = (min(size.width, size.height) * 0.068f).coerceIn(44f, 76f)
-                val playerX = size.width * 0.18f
-                val effectivePlayerY = playerY.coerceIn(playerSize * 0.6f, groundY - playerSize / 2f)
-
-                // Draw pickups
-                pickups.forEach { pk ->
-                    val center = Offset(pk.x, pk.y) + shakeOffset
-                    when (pk.kind) {
-                        RunnerPickupKind.KAS_SHARD -> {
-                            val r = playerSize * 0.27f
-                            val diamond = Path().apply {
-                                moveTo(center.x, center.y - r)
-                                lineTo(center.x + r * 0.85f, center.y)
-                                lineTo(center.x, center.y + r)
-                                lineTo(center.x - r * 0.85f, center.y)
-                                close()
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("dag_dash_3d_view"),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setLayerType(View.LAYER_TYPE_NONE, null)
+                        setBackgroundColor(android.graphics.Color.parseColor("#0B1628"))
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                        overScrollMode = View.OVER_SCROLL_NEVER
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                        }
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                            webViewRenderProcessClient = object : android.webkit.WebViewRenderProcessClient() {
+                                override fun onRenderProcessUnresponsive(view: WebView, renderer: android.webkit.WebViewRenderProcess?) {}
+                                override fun onRenderProcessResponsive(view: WebView, renderer: android.webkit.WebViewRenderProcess?) {}
                             }
-                            drawCircle(color = KaspaTea.copy(alpha = 0.22f), radius = r * 1.45f, center = center)
-                            drawPath(path = diamond, color = KaspaTea)
-                            drawPath(path = diamond, color = Color.White, style = Stroke(width = 2f))
                         }
-                        RunnerPickupKind.SHIELD_ORB -> {
-                            val r = playerSize * 0.3f
-                            drawCircle(color = ElectricCyan.copy(alpha = 0.26f), radius = r * 1.4f, center = center)
-                            drawCircle(color = ElectricCyan, radius = r, center = center)
-                            drawCircle(color = Color.White, radius = r * 0.55f, center = center, style = Stroke(width = 2.5f))
-                        }
-                        RunnerPickupKind.MAGNET_ORB -> {
-                            val r = playerSize * 0.3f
-                            drawCircle(color = VioletBridge.copy(alpha = 0.26f), radius = r * 1.4f, center = center)
-                            drawCircle(color = VioletBridge, radius = r, center = center)
-                        }
-                        RunnerPickupKind.OVERDRIVE_ORB -> {
-                            val r = playerSize * 0.32f
-                            drawCircle(color = AmberCentral.copy(alpha = 0.28f), radius = r * 1.5f, center = center)
-                            drawCircle(color = AmberCentral, radius = r, center = center)
-                        }
-                    }
-                }
-
-                // Draw obstacles
-                obstacles.forEach { o ->
-                    val actualY = if (o.kind == RunnerObstacleKind.HOVER_DRONE) {
-                        o.baseY + sin(o.phase) * playerSize * 0.45f
-                    } else {
-                        o.baseY
-                    }
-                    when (o.kind) {
-                        RunnerObstacleKind.CRYSTAL_SPIKE -> {
-                            val path = Path().apply {
-                                moveTo(o.x + o.width / 2f + shakeOffset.x, actualY + shakeOffset.y)
-                                lineTo(o.x + o.width + shakeOffset.x, actualY + o.height + shakeOffset.y)
-                                lineTo(o.x + shakeOffset.x, actualY + o.height + shakeOffset.y)
-                                close()
+                        @SuppressLint("ClickableViewAccessibility")
+                        setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN,
+                                MotionEvent.ACTION_MOVE -> {
+                                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                                }
                             }
-                            drawPath(path = path, color = RedTamper)
-                            drawPath(path = path, color = Color(0xFFFFA8A8), style = Stroke(width = 2.5f))
+                            false
                         }
-                        RunnerObstacleKind.HOVER_DRONE -> {
-                            val topLeft = Offset(o.x, actualY) + shakeOffset
-                            drawRoundRect(
-                                color = Color(0xFFE05252),
-                                topLeft = topLeft,
-                                size = Size(o.width, o.height),
-                                cornerRadius = CornerRadius(14f, 14f)
-                            )
-                            drawCircle(
-                                color = AmberCentral,
-                                radius = o.height * 0.22f,
-                                center = Offset(o.x + o.width * 0.32f, actualY + o.height * 0.5f) + shakeOffset
-                            )
-                        }
-                        RunnerObstacleKind.LASER_GATE -> {
-                            val topLeft = Offset(o.x, actualY) + shakeOffset
-                            drawRoundRect(
-                                color = Color(0xFF9E2A2B),
-                                topLeft = topLeft,
-                                size = Size(o.width, o.height),
-                                cornerRadius = CornerRadius(10f, 10f)
-                            )
-                            drawRoundRect(
-                                color = Color(0xFFFF6B6B),
-                                topLeft = Offset(o.x + o.width * 0.25f, actualY + 6f) + shakeOffset,
-                                size = Size(o.width * 0.5f, o.height - 12f),
-                                cornerRadius = CornerRadius(6f, 6f)
-                            )
-                        }
-                    }
-                }
+                        onResume()
+                        resumeTimers()
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                        settings.loadsImagesAutomatically = true
+                        settings.setSupportZoom(false)
+                        settings.builtInZoomControls = false
+                        settings.displayZoomControls = false
+                        settings.mediaPlaybackRequiresUserGesture = true
+                        addJavascriptInterface(bridge, "KaspaArcadeBridge")
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldInterceptRequest(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): WebResourceResponse? {
+                                val url = request?.url ?: return null
+                                val host = url.host
+                                val path = url.path
+                                if (url.scheme == "https" &&
+                                    host == "appassets.androidplatform.net" &&
+                                    path != null &&
+                                    path.startsWith("/assets/")
+                                ) {
+                                    val resp = assetLoader.shouldInterceptRequest(url) ?: return null
+                                    val forcedMime = when {
+                                        path.endsWith(".html", ignoreCase = true) -> "text/html"
+                                        path.endsWith(".js", ignoreCase = true) -> "application/javascript"
+                                        else -> resp.mimeType ?: "application/octet-stream"
+                                    }
+                                    resp.mimeType = forcedMime
+                                    if (resp.encoding.isNullOrBlank()) {
+                                        resp.encoding = "utf-8"
+                                    }
+                                    return resp
+                                }
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
+                            }
 
-                // Draw particles
-                particles.forEach { pt ->
-                    val alpha = (pt.life / pt.maxLife).coerceIn(0f, 1f)
-                    drawCircle(
-                        color = pt.color.copy(alpha = alpha),
-                        radius = pt.radius * alpha,
-                        center = Offset(pt.x, pt.y) + shakeOffset
-                    )
-                }
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean = true
 
-                // Draw Player Runner Craft
-                val pCenter = Offset(playerX, effectivePlayerY) + shakeOffset
-                val pitch = (playerVy / arenaHeight * 24f).coerceIn(-24f, 28f)
-                val playerBlink = invulnTimer > 0f && ((invulnTimer * 18f).toInt() % 2 == 0)
-                if (!playerBlink) {
-                    if (hasShield) {
-                        drawCircle(
-                            color = ElectricCyan.copy(alpha = 0.28f),
-                            radius = playerSize * 0.78f,
-                            center = pCenter,
-                            style = Stroke(width = 3.5f)
-                        )
-                    }
-                    if (overdriveSec > 0f) {
-                        drawCircle(
-                            color = AmberCentral.copy(alpha = 0.24f),
-                            radius = playerSize * 0.9f,
-                            center = pCenter
-                        )
-                    }
-                    // Thruster trail
-                    drawOval(
-                        color = (if (overdriveSec > 0f) AmberCentral else KaspaTea).copy(alpha = 0.55f),
-                        topLeft = Offset(pCenter.x - playerSize * 0.9f, pCenter.y - playerSize * 0.14f),
-                        size = Size(playerSize * 0.55f, playerSize * 0.28f)
-                    )
-                    rotate(degrees = pitch, pivot = pCenter) {
-                        val hull = Path().apply {
-                            moveTo(pCenter.x + playerSize * 0.52f, pCenter.y)
-                            lineTo(pCenter.x - playerSize * 0.42f, pCenter.y - playerSize * 0.42f)
-                            lineTo(pCenter.x - playerSize * 0.22f, pCenter.y)
-                            lineTo(pCenter.x - playerSize * 0.42f, pCenter.y + playerSize * 0.42f)
-                            close()
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                super.onPageFinished(view, url)
+                                view?.evaluateJavascript(
+                                    "window.kaspaDashControl && window.kaspaDashControl.setPaused(${if (isPaused) "true" else "false"})",
+                                    null
+                                )
+                            }
                         }
-                        drawPath(
-                            path = hull,
-                            color = if (overdriveSec > 0f) AmberCentral else ElectricCyan
-                        )
-                        drawPath(
-                            path = hull,
-                            color = Color.White,
-                            style = Stroke(width = 2.5f)
-                        )
+                        loadUrl("https://appassets.androidplatform.net/assets/dag_dash_3d.html")
+                        webViewRef = this
                     }
                 }
-            }
+            )
 
             // Bottom subtle live control hints
             if (!isGameOver && !isPaused) {
@@ -1351,7 +977,7 @@ private fun DagDashGameView(
                         .padding(bottom = 10.dp)
                 ) {
                     Text(
-                        text = "Tap to Jump / Double-Jump • Swipe Down to Dive",
+                        text = "Tap to Jump / Double-Jump • Swipe L/R Lanes • Swipe Down to Slide",
                         color = TextSecondary,
                         fontSize = 11.sp,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -1440,15 +1066,19 @@ private fun Kaspa2048GameView(
     val engine = remember { Kaspa2048Engine() }
     var boardVersion by remember { mutableIntStateOf(0) }
     var boardSnapshot by remember { mutableStateOf(engine.grid.copyOf()) }
+    var prevSnapshot by remember { mutableStateOf(IntArray(16)) }
     var currentScore by remember { mutableIntStateOf(engine.score) }
+    var lastScoreDelta by remember { mutableIntStateOf(0) }
     var highestTile by remember { mutableIntStateOf(engine.highestTile) }
     var canUndo by remember { mutableStateOf(engine.canUndo) }
     var showWinBanner by remember { mutableStateOf(false) }
     var isGameOver by remember { mutableStateOf(false) }
 
-    fun syncState() {
+    fun syncState(previousGrid: IntArray, previousScore: Int) {
         boardVersion += 1
+        prevSnapshot = previousGrid
         boardSnapshot = engine.grid.copyOf()
+        lastScoreDelta = (engine.score - previousScore).coerceAtLeast(0)
         currentScore = engine.score
         highestTile = engine.highestTile
         canUndo = engine.canUndo
@@ -1458,9 +1088,11 @@ private fun Kaspa2048GameView(
     }
 
     fun performMove(dir: MoveDirection) {
+        val beforeGrid = boardSnapshot.copyOf()
+        val beforeScore = currentScore
         if (engine.move(dir)) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            syncState()
+            syncState(beforeGrid, beforeScore)
         }
     }
 
@@ -1471,11 +1103,11 @@ private fun Kaspa2048GameView(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        // HUD Row
+        // Metallic HUD Row
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = SurfaceCard,
-            border = BorderStroke(1.dp, SurfaceCardBorder),
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF101624),
+            border = BorderStroke(1.25.dp, KaspaTea.copy(alpha = 0.28f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -1485,8 +1117,23 @@ private fun Kaspa2048GameView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    HudMetric(label = "SCORE", value = "$currentScore", accent = TextPrimary)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HudMetric(label = "SCORE", value = "$currentScore", accent = TextPrimary)
+                        if (lastScoreDelta > 0) {
+                            Text(
+                                text = "+$lastScoreDelta",
+                                color = EmeraldMesh,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(bottom = 2.dp)
+                            )
+                        }
+                    }
                     HudMetric(label = "MAX TILE", value = "$highestTile", accent = KaspaTea)
                     HudMetric(label = "BEST", value = "$bestScore", accent = AmberCentral)
                 }
@@ -1494,9 +1141,11 @@ private fun Kaspa2048GameView(
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     IconButton(
                         onClick = {
+                            val beforeGrid = boardSnapshot.copyOf()
+                            val beforeScore = currentScore
                             if (engine.undo()) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                syncState()
+                                syncState(beforeGrid, beforeScore)
                             }
                         },
                         enabled = canUndo,
@@ -1512,9 +1161,10 @@ private fun Kaspa2048GameView(
                     }
                     IconButton(
                         onClick = {
+                            val beforeGrid = boardSnapshot.copyOf()
                             engine.reset()
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            syncState()
+                            syncState(beforeGrid, 0)
                         },
                         modifier = Modifier
                             .size(48.dp)
@@ -1530,7 +1180,7 @@ private fun Kaspa2048GameView(
             }
         }
 
-        // Responsive 4x4 Tile Board with Swipe Input
+        // Responsive 4x4 3D Beveled Metallic Tray with Responsive Gesture Input
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
@@ -1546,11 +1196,21 @@ private fun Kaspa2048GameView(
             Box(
                 modifier = Modifier
                     .size(boardEdge)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF141824))
-                    .border(1.5.dp, SurfaceCardBorder, RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFF151C2B), Color(0xFF0C111C))
+                        )
+                    )
+                    .border(
+                        width = 1.75.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(Color.White.copy(alpha = 0.16f), Color(0xFF23304A))
+                        ),
+                        shape = RoundedCornerShape(20.dp)
+                    )
                     .padding(10.dp)
-                    .pointerInput(boardVersion) {
+                    .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = {
                                 dragX = 0f
@@ -1561,7 +1221,7 @@ private fun Kaspa2048GameView(
                                 if (swipeConsumed) return@detectDragGestures
                                 dragX += dragAmount.x
                                 dragY += dragAmount.y
-                                val threshold = 42f
+                                val threshold = 30f
                                 if (abs(dragX) > threshold || abs(dragY) > threshold) {
                                     swipeConsumed = true
                                     if (abs(dragX) > abs(dragY)) {
@@ -1587,28 +1247,106 @@ private fun Kaspa2048GameView(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             for (c in 0 until 4) {
-                                val value = boardSnapshot[r * 4 + c]
+                                val cellIndex = r * 4 + c
+                                val value = boardSnapshot[cellIndex]
+                                val prevValue = prevSnapshot[cellIndex]
+                                val popAnim = remember(cellIndex) { Animatable(1f) }
+                                LaunchedEffect(boardVersion, value) {
+                                    if (boardVersion > 0 && value > 0 && value != prevValue) {
+                                        popAnim.snapTo(if (value > prevValue && prevValue > 0) 1.12f else 0.82f)
+                                        popAnim.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        )
+                                    } else {
+                                        popAnim.snapTo(1f)
+                                    }
+                                }
                                 val (bg, fg) = tileColorsFor2048(value)
+                                val topSheen = lerp(bg, Color.White, 0.22f)
+                                val bottomLip = lerp(bg, Color.Black, 0.36f)
+                                val hasGlowRim = value >= 128
+
+                                // Recessed Tray Well
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxSize()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(bg),
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(Color(0xFF0A0E17))
+                                        .border(
+                                            width = 1.dp,
+                                            color = Color.White.copy(alpha = 0.05f),
+                                            shape = RoundedCornerShape(13.dp)
+                                        )
+                                        .padding(1.5.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (value > 0) {
-                                        Text(
-                                            text = value.toString(),
-                                            color = fg,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = when {
-                                                value >= 1024 -> 18.sp
-                                                value >= 128 -> 22.sp
-                                                else -> 26.sp
-                                            },
-                                            maxLines = 1
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .graphicsLayer {
+                                                    val s = popAnim.value
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(bottomLip)
+                                                .padding(bottom = 4.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    Brush.verticalGradient(
+                                                        listOf(topSheen, bg, lerp(bg, Color.Black, 0.14f))
+                                                    )
+                                                )
+                                                .border(
+                                                    width = if (hasGlowRim) 1.5.dp else 1.dp,
+                                                    color = if (hasGlowRim) {
+                                                        Color.White.copy(alpha = 0.45f)
+                                                    } else {
+                                                        Color.White.copy(alpha = 0.18f)
+                                                    },
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center
+                                            ) {
+                                                Text(
+                                                    text = value.toString(),
+                                                    color = fg,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = when {
+                                                        value >= 1024 -> 18.sp
+                                                        value >= 128 -> 22.sp
+                                                        else -> 26.sp
+                                                    },
+                                                    style = TextStyle(
+                                                        shadow = Shadow(
+                                                            color = Color.Black.copy(alpha = 0.32f),
+                                                            offset = Offset(0f, 2f),
+                                                            blurRadius = 3f
+                                                        )
+                                                    ),
+                                                    maxLines = 1
+                                                )
+                                                if (value >= 512) {
+                                                    Text(
+                                                        text = if (value >= 2048) "DAG" else "FORGE",
+                                                        color = fg.copy(alpha = 0.72f),
+                                                        fontSize = 8.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        letterSpacing = 0.8.sp
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1646,7 +1384,7 @@ private fun Kaspa2048GameView(
                                     FilledTonalButton(
                                         onClick = {
                                             engine.continueEndless()
-                                            syncState()
+                                            syncState(boardSnapshot, currentScore)
                                         },
                                         modifier = Modifier.height(48.dp)
                                     ) {
@@ -1655,8 +1393,9 @@ private fun Kaspa2048GameView(
                                 }
                                 Button(
                                     onClick = {
+                                        val beforeGrid = boardSnapshot.copyOf()
                                         engine.reset()
-                                        syncState()
+                                        syncState(beforeGrid, 0)
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = KaspaTea,
@@ -1712,40 +1451,70 @@ private class BreakerPowerUp(
     val isMultiBall: Boolean
 )
 
+private class BreakerShockwave(
+    val x: Float,
+    val y: Float,
+    var radius: Float,
+    var life: Float,
+    val maxLife: Float,
+    val color: Color
+)
+
+private class PrismBreakerSimState {
+    var wideTimer: Float = 0f
+    var paddleHitFlash: Float = 0f
+    var shakeTimer: Float = 0f
+    var arenaWidth: Float = 0f
+    var arenaHeight: Float = 0f
+    var paddleCenterX: Float = 0f
+    var initializedLevel: Int = 0
+
+    val bricks = ArrayList<BrickBreakerPhysics.Brick>(49)
+    val balls = ArrayList<BrickBreakerPhysics.Ball>(4)
+    val ballTrails = ArrayList<ArrayList<Offset>>(4)
+    val powerUps = ArrayList<BreakerPowerUp>(8)
+    val particles = ArrayList<ArcadeParticle>(72)
+    val shockwaves = ArrayList<BreakerShockwave>(16)
+    val crackPath = Path()
+}
+
 @Composable
 private fun PrismBreakerGameView(
     bestScore: Int,
     onUpdateBest: (Int) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val sim = remember { PrismBreakerSimState() }
 
     var isPaused by remember { mutableStateOf(false) }
     var isGameOver by remember { mutableStateOf(false) }
     var score by remember { mutableIntStateOf(0) }
     var lives by remember { mutableIntStateOf(5) }
     var level by remember { mutableIntStateOf(1) }
-    var wideTimer by remember { mutableFloatStateOf(0f) }
+    var comboStreak by remember { mutableIntStateOf(0) }
+    var wideSecondsLeft by remember { mutableIntStateOf(0) }
     var restartSignal by remember { mutableIntStateOf(0) }
-
-    var arenaWidth by remember { mutableFloatStateOf(0f) }
-    var arenaHeight by remember { mutableFloatStateOf(0f) }
-    var paddleCenterX by remember { mutableFloatStateOf(0f) }
-
-    val bricks = remember { mutableStateListOf<BrickBreakerPhysics.Brick>() }
-    val balls = remember { mutableStateListOf<BrickBreakerPhysics.Ball>() }
-    val powerUps = remember { mutableStateListOf<BreakerPowerUp>() }
-    val particles = remember { mutableStateListOf<ArcadeParticle>() }
-    var initializedLevel by remember { mutableIntStateOf(0) }
     var renderTick by remember { mutableLongStateOf(0L) }
 
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE && !isGameOver) {
+                isPaused = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     fun spawnBricksForLevel(lvl: Int, w: Float, h: Float) {
-        bricks.clear()
+        sim.bricks.clear()
         val cols = 7
         val rows = (4 + (lvl - 1)).coerceAtMost(7)
         val sidePad = w * 0.045f
-        val gap = w * 0.014f
+        val gap = w * 0.015f
         val brickW = (w - sidePad * 2f - gap * (cols - 1)) / cols
-        val brickH = (h * 0.044f).coerceIn(24f, 40f)
+        val brickH = (h * 0.046f).coerceIn(26f, 42f)
         val topOffset = h * 0.06f
 
         val rowColors = listOf(
@@ -1761,11 +1530,10 @@ private fun PrismBreakerGameView(
         for (r in 0 until rows) {
             val hp = if (r < (lvl / 2).coerceAtLeast(1) && r % 2 == 0 && lvl > 1) 2 else 1
             for (c in 0 until cols) {
-                // Create interesting cutout patterns on higher levels
                 if (lvl % 2 == 0 && r == 1 && (c == 1 || c == cols - 2)) continue
                 val left = sidePad + c * (brickW + gap)
                 val top = topOffset + r * (brickH + gap)
-                bricks.add(
+                sim.bricks.add(
                     BrickBreakerPhysics.Brick(
                         id = nextId++,
                         row = r,
@@ -1785,36 +1553,45 @@ private fun PrismBreakerGameView(
     }
 
     fun spawnServeBall(w: Float, h: Float) {
-        balls.clear()
-        val baseSpeed = min(w, h) * (0.62f + (level - 1) * 0.04f).coerceAtMost(0.95f)
+        sim.balls.clear()
+        sim.ballTrails.clear()
+        val baseSpeed = min(w, h) * (0.64f + (level - 1) * 0.045f).coerceAtMost(0.98f)
         val radius = (min(w, h) * 0.022f).coerceIn(11f, 18f)
-        balls.add(
+        val startX = sim.paddleCenterX.coerceIn(w * 0.15f, w * 0.85f)
+        val startY = h * 0.80f - radius * 1.5f
+        sim.balls.add(
             BrickBreakerPhysics.Ball(
-                x = paddleCenterX.coerceIn(w * 0.15f, w * 0.85f),
-                y = h * 0.80f - radius * 1.5f,
+                x = startX,
+                y = startY,
                 vx = baseSpeed * 0.48f,
                 vy = -baseSpeed * 0.88f,
                 radius = radius
             )
         )
+        sim.ballTrails.add(ArrayList<Offset>(8).apply { add(Offset(startX, startY)) })
     }
 
     fun resetGame() {
         score = 0
         lives = 5
         level = 1
-        wideTimer = 0f
+        comboStreak = 0
+        wideSecondsLeft = 0
+        sim.wideTimer = 0f
+        sim.paddleHitFlash = 0f
+        sim.shakeTimer = 0f
         isPaused = false
         isGameOver = false
-        powerUps.clear()
-        particles.clear()
-        if (arenaWidth > 0f && arenaHeight > 0f) {
-            paddleCenterX = arenaWidth / 2f
-            spawnBricksForLevel(1, arenaWidth, arenaHeight)
-            spawnServeBall(arenaWidth, arenaHeight)
-            initializedLevel = 1
+        sim.powerUps.clear()
+        sim.particles.clear()
+        sim.shockwaves.clear()
+        if (sim.arenaWidth > 0f && sim.arenaHeight > 0f) {
+            sim.paddleCenterX = sim.arenaWidth / 2f
+            spawnBricksForLevel(1, sim.arenaWidth, sim.arenaHeight)
+            spawnServeBall(sim.arenaWidth, sim.arenaHeight)
+            sim.initializedLevel = 1
         } else {
-            initializedLevel = 0
+            sim.initializedLevel = 0
         }
         restartSignal += 1
     }
@@ -1826,42 +1603,54 @@ private fun PrismBreakerGameView(
             withFrameNanos { now ->
                 if (lastNanos == 0L) {
                     lastNanos = now
+                    renderTick = now
                     return@withFrameNanos
                 }
-                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
+                val rawDt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.04f)
                 lastNanos = now
 
-                if (arenaWidth <= 10f || arenaHeight <= 10f) return@withFrameNanos
-                if (initializedLevel == 0) {
-                    paddleCenterX = arenaWidth / 2f
-                    spawnBricksForLevel(level, arenaWidth, arenaHeight)
-                    spawnServeBall(arenaWidth, arenaHeight)
-                    initializedLevel = level
+                val w = sim.arenaWidth
+                val h = sim.arenaHeight
+                if (w <= 10f || h <= 10f) return@withFrameNanos
+                if (sim.initializedLevel == 0) {
+                    sim.paddleCenterX = w / 2f
+                    spawnBricksForLevel(level, w, h)
+                    spawnServeBall(w, h)
+                    sim.initializedLevel = level
                 }
 
-                if (wideTimer > 0f) wideTimer = max(0f, wideTimer - dt)
+                if (sim.wideTimer > 0f) {
+                    sim.wideTimer = max(0f, sim.wideTimer - rawDt)
+                }
+                val secLeft = if (sim.wideTimer > 0f) ceil(sim.wideTimer).toInt() else 0
+                if (secLeft != wideSecondsLeft) {
+                    wideSecondsLeft = secLeft
+                }
+                if (sim.paddleHitFlash > 0f) sim.paddleHitFlash = max(0f, sim.paddleHitFlash - rawDt * 5.5f)
+                if (sim.shakeTimer > 0f) sim.shakeTimer = max(0f, sim.shakeTimer - rawDt)
 
-                val paddleWidth = arenaWidth * (if (wideTimer > 0f) 0.34f else 0.24f)
-                val paddleHeight = (arenaHeight * 0.028f).coerceIn(18f, 28f)
-                val paddleY = arenaHeight * 0.86f
-                paddleCenterX = paddleCenterX.coerceIn(paddleWidth / 2f + 6f, arenaWidth - paddleWidth / 2f - 6f)
+                val paddleWidth = w * (if (sim.wideTimer > 0f) 0.34f else 0.24f)
+                val paddleHeight = (h * 0.030f).coerceIn(20f, 30f)
+                val paddleY = h * 0.86f
+                sim.paddleCenterX = sim.paddleCenterX.coerceIn(paddleWidth / 2f + 8f, w - paddleWidth / 2f - 8f)
 
-                val pLeft = paddleCenterX - paddleWidth / 2f
-                val pRight = paddleCenterX + paddleWidth / 2f
+                val pLeft = sim.paddleCenterX - paddleWidth / 2f
+                val pRight = sim.paddleCenterX + paddleWidth / 2f
                 val pTop = paddleY
                 val pBottom = paddleY + paddleHeight
 
                 // Update powerups
-                val puIter = powerUps.iterator()
+                val puIter = sim.powerUps.iterator()
                 while (puIter.hasNext()) {
                     val pu = puIter.next()
-                    pu.y += pu.vy * dt
-                    val hitsPaddle = pu.x in pLeft..pRight && pu.y + 14f >= pTop && pu.y - 14f <= pBottom
+                    pu.y += pu.vy * rawDt
+                    val hitsPaddle = pu.x in pLeft..pRight && pu.y + 15f >= pTop && pu.y - 15f <= pBottom
                     if (hitsPaddle) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (pu.isMultiBall && balls.size < 3 && balls.isNotEmpty()) {
-                            val src = balls.first()
-                            balls.add(
+                        sim.paddleHitFlash = 1.0f
+                        if (pu.isMultiBall && sim.balls.size < 3 && sim.balls.isNotEmpty()) {
+                            val src = sim.balls.first()
+                            sim.balls.add(
                                 BrickBreakerPhysics.Ball(
                                     x = src.x,
                                     y = src.y,
@@ -1870,124 +1659,214 @@ private fun PrismBreakerGameView(
                                     radius = src.radius
                                 )
                             )
+                            sim.ballTrails.add(ArrayList<Offset>(8).apply { add(Offset(src.x, src.y)) })
                         } else {
-                            wideTimer = 10f
+                            sim.wideTimer = 10f
+                            wideSecondsLeft = 10
                         }
                         puIter.remove()
-                    } else if (pu.y > arenaHeight + 30f) {
+                    } else if (pu.y > h + 30f) {
                         puIter.remove()
                     }
                 }
 
-                // Update balls
-                val bIter = balls.iterator()
-                while (bIter.hasNext()) {
-                    val ball = bIter.next()
-                    ball.x += ball.vx * dt
-                    ball.y += ball.vy * dt
+                // Sub-stepped 60fps+ ball & brick physics to guarantee zero tunneling
+                val subSteps = if (rawDt > 0.019f) 2 else 1
+                val stepDt = rawDt / subSteps
+                for (step in 0 until subSteps) {
+                    var ballIdx = 0
+                    while (ballIdx < sim.balls.size) {
+                        val ball = sim.balls[ballIdx]
+                        ball.x += ball.vx * stepDt
+                        ball.y += ball.vy * stepDt
 
-                    // Wall bounces
-                    if (ball.x - ball.radius <= 0f) {
-                        ball.x = ball.radius
-                        ball.vx = abs(ball.vx)
-                    } else if (ball.x + ball.radius >= arenaWidth) {
-                        ball.x = arenaWidth - ball.radius
-                        ball.vx = -abs(ball.vx)
-                    }
-                    if (ball.y - ball.radius <= 0f) {
-                        ball.y = ball.radius
-                        ball.vy = abs(ball.vy)
-                    }
+                        if (step == subSteps - 1) {
+                            while (sim.ballTrails.size <= ballIdx) {
+                                sim.ballTrails.add(ArrayList(8))
+                            }
+                            val trail = sim.ballTrails[ballIdx]
+                            trail.add(0, Offset(ball.x, ball.y))
+                            if (trail.size > 7) trail.removeAt(trail.lastIndex)
+                        }
 
-                    // Paddle bounce with spin factor
-                    if (ball.vy > 0f &&
-                        ball.x + ball.radius >= pLeft &&
-                        ball.x - ball.radius <= pRight &&
-                        ball.y + ball.radius >= pTop &&
-                        ball.y - ball.radius <= pBottom
-                    ) {
-                        val hitRatio = ((ball.x - paddleCenterX) / (paddleWidth * 0.5f)).coerceIn(-1f, 1f)
-                        val speed = kotlin.math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy)
-                        val angle = hitRatio * 1.15f // up to ~66 deg
-                        ball.vx = sin(angle) * speed
-                        ball.vy = -cos(angle) * speed
-                        ball.y = pTop - ball.radius - 1f
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
+                        // Wall bounces
+                        if (ball.x - ball.radius <= 4f) {
+                            ball.x = ball.radius + 4f
+                            ball.vx = abs(ball.vx)
+                        } else if (ball.x + ball.radius >= w - 4f) {
+                            ball.x = w - 4f - ball.radius
+                            ball.vx = -abs(ball.vx)
+                        }
+                        if (ball.y - ball.radius <= 4f) {
+                            ball.y = ball.radius + 4f
+                            ball.vy = abs(ball.vy)
+                        }
 
-                    // Brick collision (one brick per substep per ball)
-                    for (idx in bricks.indices) {
-                        val br = bricks[idx]
-                        if (BrickBreakerPhysics.resolveCircleRectCollision(ball, br.left, br.top, br.right, br.bottom)) {
-                            br.hp -= 1
-                            if (br.hp <= 0) {
-                                score += br.points
-                                onUpdateBest(score)
-                                val bc = Color(br.colorArgb)
-                                repeat(9) { pIdx ->
-                                    val ang = (pIdx / 9f) * 6.283f
-                                    particles.add(
-                                        ArcadeParticle(
-                                            x = (br.left + br.right) / 2f,
-                                            y = (br.top + br.bottom) / 2f,
-                                            vx = cos(ang) * 190f,
-                                            vy = sin(ang) * 190f,
-                                            life = 0.4f,
-                                            maxLife = 0.4f,
-                                            radius = 5f,
-                                            color = bc
+                        // Paddle bounce with spin factor & thruster flash
+                        if (ball.vy > 0f &&
+                            ball.x + ball.radius >= pLeft &&
+                            ball.x - ball.radius <= pRight &&
+                            ball.y + ball.radius >= pTop &&
+                            ball.y - ball.radius <= pBottom
+                        ) {
+                            val hitRatio = ((ball.x - sim.paddleCenterX) / (paddleWidth * 0.5f)).coerceIn(-1f, 1f)
+                            val speed = kotlin.math.sqrt(ball.vx * ball.vx + ball.vy * ball.vy)
+                            val angle = hitRatio * 1.12f
+                            ball.vx = sin(angle) * speed
+                            ball.vy = -cos(angle) * speed
+                            ball.y = pTop - ball.radius - 1f
+                            if (comboStreak != 0) comboStreak = 0
+                            sim.paddleHitFlash = 1.0f
+                            if (sim.particles.size < 72) {
+                                repeat(6) { sIdx ->
+                                    if (sim.particles.size < 72) {
+                                        val ang = -0.3f - (sIdx / 5f) * 2.5f
+                                        sim.particles.add(
+                                            ArcadeParticle(
+                                                x = ball.x,
+                                                y = pTop,
+                                                vx = cos(ang) * 140f,
+                                                vy = sin(ang) * 140f,
+                                                life = 0.25f,
+                                                maxLife = 0.25f,
+                                                radius = 3.5f,
+                                                color = ElectricCyan
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                                if (Random.nextFloat() < 0.18f) {
-                                    powerUps.add(
-                                        BreakerPowerUp(
-                                            x = (br.left + br.right) / 2f,
-                                            y = br.bottom,
-                                            vy = arenaHeight * 0.28f,
-                                            isMultiBall = Random.nextBoolean()
-                                        )
-                                    )
-                                }
-                                bricks.removeAt(idx)
-                            } else {
-                                bricks[idx] = br.copy()
                             }
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            break
                         }
-                    }
 
-                    if (ball.y - ball.radius > arenaHeight) {
-                        bIter.remove()
+                        // Brick collision
+                        for (idx in sim.bricks.indices) {
+                            val br = sim.bricks[idx]
+                            if (BrickBreakerPhysics.resolveCircleRectCollision(ball, br.left, br.top, br.right, br.bottom)) {
+                                br.hp -= 1
+                                val cx = (br.left + br.right) / 2f
+                                val cy = (br.top + br.bottom) / 2f
+                                val bc = Color(br.colorArgb)
+                                if (br.hp <= 0) {
+                                    comboStreak += 1
+                                    val streakBonus = (comboStreak - 1).coerceAtMost(4) * 5
+                                    score += br.points + streakBonus
+                                    onUpdateBest(score)
+                                    sim.shakeTimer = if (br.maxHp > 1) 0.14f else 0.06f
+                                    if (sim.shockwaves.size < 16) {
+                                        sim.shockwaves.add(
+                                            BreakerShockwave(
+                                                x = cx,
+                                                y = cy,
+                                                radius = (br.right - br.left) * 0.3f,
+                                                life = 0.28f,
+                                                maxLife = 0.28f,
+                                                color = bc
+                                            )
+                                        )
+                                    }
+                                    if (sim.particles.size < 72) {
+                                        repeat(10) { pIdx ->
+                                            if (sim.particles.size < 72) {
+                                                val ang = (pIdx / 10f) * 6.283f + Random.nextFloat() * 0.35f
+                                                val spd = 150f + Random.nextFloat() * 140f
+                                                sim.particles.add(
+                                                    ArcadeParticle(
+                                                        x = cx,
+                                                        y = cy,
+                                                        vx = cos(ang) * spd,
+                                                        vy = sin(ang) * spd - 40f,
+                                                        life = 0.42f,
+                                                        maxLife = 0.42f,
+                                                        radius = 4.6f,
+                                                        color = if (pIdx % 3 == 0) Color.White else bc
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (Random.nextFloat() < 0.19f && sim.powerUps.size < 6) {
+                                        sim.powerUps.add(
+                                            BreakerPowerUp(
+                                                x = cx,
+                                                y = br.bottom,
+                                                vy = h * 0.28f,
+                                                isMultiBall = Random.nextBoolean()
+                                            )
+                                        )
+                                    }
+                                    sim.bricks.removeAt(idx)
+                                } else {
+                                    if (sim.particles.size < 72) {
+                                        repeat(5) { pIdx ->
+                                            if (sim.particles.size < 72) {
+                                                val ang = (pIdx / 5f) * 6.283f
+                                                sim.particles.add(
+                                                    ArcadeParticle(
+                                                        x = ball.x,
+                                                        y = ball.y,
+                                                        vx = cos(ang) * 110f,
+                                                        vy = sin(ang) * 110f,
+                                                        life = 0.22f,
+                                                        maxLife = 0.22f,
+                                                        radius = 3.2f,
+                                                        color = Color.White
+                                                    )
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                break
+                            }
+                        }
+
+                        if (ball.y - ball.radius > h) {
+                            sim.balls.removeAt(ballIdx)
+                            if (ballIdx < sim.ballTrails.size) sim.ballTrails.removeAt(ballIdx)
+                        } else {
+                            ballIdx++
+                        }
                     }
                 }
 
-                // Update particles
-                val pIter = particles.iterator()
+                // Update particles with gravity
+                val pIter = sim.particles.iterator()
                 while (pIter.hasNext()) {
                     val pt = pIter.next()
-                    pt.x += pt.vx * dt
-                    pt.y += pt.vy * dt
-                    pt.life -= dt
+                    pt.x += pt.vx * rawDt
+                    pt.y += pt.vy * rawDt
+                    pt.vy += 420f * rawDt
+                    pt.life -= rawDt
                     if (pt.life <= 0f) pIter.remove()
                 }
 
-                if (bricks.isEmpty()) {
+                // Update shockwave rings
+                val swIter = sim.shockwaves.iterator()
+                while (swIter.hasNext()) {
+                    val sw = swIter.next()
+                    sw.radius += 260f * rawDt
+                    sw.life -= rawDt
+                    if (sw.life <= 0f) swIter.remove()
+                }
+
+                if (sim.bricks.isEmpty()) {
                     level += 1
                     score += 100 * level
                     onUpdateBest(score)
-                    spawnBricksForLevel(level, arenaWidth, arenaHeight)
-                    spawnServeBall(arenaWidth, arenaHeight)
-                    initializedLevel = level
-                } else if (balls.isEmpty()) {
+                    spawnBricksForLevel(level, w, h)
+                    spawnServeBall(w, h)
+                    sim.initializedLevel = level
+                } else if (sim.balls.isEmpty()) {
                     lives -= 1
+                    comboStreak = 0
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     if (lives <= 0) {
                         onUpdateBest(score)
                         isGameOver = true
                     } else {
-                        spawnServeBall(arenaWidth, arenaHeight)
+                        spawnServeBall(w, h)
                     }
                 }
 
@@ -1998,9 +1877,9 @@ private fun PrismBreakerGameView(
 
     Column(modifier = Modifier.fillMaxSize()) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = SurfaceCard,
-            border = BorderStroke(1.dp, SurfaceCardBorder),
+            shape = RoundedCornerShape(16.dp),
+            color = Color(0xFF101624),
+            border = BorderStroke(1.25.dp, KaspaTea.copy(alpha = 0.28f)),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(bottom = 8.dp)
@@ -2019,9 +1898,18 @@ private fun PrismBreakerGameView(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (wideTimer > 0f) {
+                    if (comboStreak >= 2) {
                         Text(
-                            text = "WIDE ${wideTimer.toInt() + 1}s",
+                            text = "x$comboStreak",
+                            color = AmberCentral,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
+                    }
+                    if (wideSecondsLeft > 0) {
+                        Text(
+                            text = "WIDE ${wideSecondsLeft}s",
                             color = ElectricCyan,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
@@ -2042,6 +1930,9 @@ private fun PrismBreakerGameView(
             }
         }
 
+        val bgBrush = remember {
+            Brush.verticalGradient(listOf(Color(0xFF060A12), Color(0xFF0D1628), Color(0xFF070C15)))
+        }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -2053,94 +1944,278 @@ private fun PrismBreakerGameView(
                     val w = intSize.width.toFloat()
                     val h = intSize.height.toFloat()
                     if (w > 0f && h > 0f) {
-                        arenaWidth = w
-                        arenaHeight = h
+                        sim.arenaWidth = w
+                        sim.arenaHeight = h
                     }
                 }
+                // Zero-slop instant pointer tracking: snaps on press & glides on drag
                 .pointerInput(isGameOver, isPaused) {
-                    detectDragGestures { change, _ ->
-                        paddleCenterX = change.position.x
-                    }
-                }
-                .pointerInput(isGameOver, isPaused) {
-                    detectTapGestures { offset ->
-                        paddleCenterX = offset.x
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!isGameOver && !isPaused) {
+                            sim.paddleCenterX = down.position.x
+                        }
+                        do {
+                            val event = awaitPointerEvent()
+                            if (!isGameOver && !isPaused) {
+                                event.changes.firstOrNull { it.id == down.id }?.let { change ->
+                                    if (event.type == PointerEventType.Move || change.pressed) {
+                                        sim.paddleCenterX = change.position.x
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
                     }
                 }
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val _tick = renderTick
+                val shakeOffset = if (sim.shakeTimer > 0f) {
+                    Offset((Random.nextFloat() - 0.5f) * 6f, (Random.nextFloat() - 0.5f) * 6f)
+                } else Offset.Zero
 
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        listOf(Color(0xFF070B12), Color(0xFF0E1525), Color(0xFF090D16))
+                // Deep cyber arena backdrop + subtle blueprint grid + metallic rail frame (zero per-frame shaders)
+                drawRect(brush = bgBrush)
+                val gridStep = size.width / 8f
+                var gx = gridStep
+                while (gx < size.width) {
+                    drawLine(
+                        color = Color(0xFF70C7BA).copy(alpha = 0.05f),
+                        start = Offset(gx, 0f),
+                        end = Offset(gx, size.height),
+                        strokeWidth = 1f
                     )
-                )
+                    gx += gridStep
+                }
+                var gy = gridStep
+                while (gy < size.height) {
+                    drawLine(
+                        color = Color(0xFF70C7BA).copy(alpha = 0.04f),
+                        start = Offset(0f, gy),
+                        end = Offset(size.width, gy),
+                        strokeWidth = 1f
+                    )
+                    gy += gridStep
+                }
+                // Brushed alloy side/top arena bumper rails
+                drawRect(color = Color(0xFF28354B), topLeft = Offset.Zero, size = Size(4f, size.height))
+                drawRect(color = Color(0xFF28354B), topLeft = Offset(size.width - 4f, 0f), size = Size(4f, size.height))
+                drawRect(color = Color(0xFF33435E), topLeft = Offset.Zero, size = Size(size.width, 4f))
 
-                // Bricks
-                bricks.forEach { br ->
+                // 3D Faceted Crystal/Metallic Bricks (shader-free zero-allocation layers)
+                for (i in 0 until sim.bricks.size) {
+                    val br = sim.bricks[i]
                     val base = Color(br.colorArgb)
-                    val color = if (br.hp > 1) base.copy(alpha = 0.95f) else base.copy(alpha = 0.85f)
+                    val bw = br.right - br.left
+                    val bh = br.bottom - br.top
+                    val tl = Offset(br.left + shakeOffset.x, br.top + shakeOffset.y)
+                    val topLit = lerp(base, Color.White, 0.30f)
+                    val botDark = lerp(base, Color.Black, 0.42f)
+
                     drawRoundRect(
-                        color = color,
-                        topLeft = Offset(br.left, br.top),
-                        size = Size(br.right - br.left, br.bottom - br.top),
-                        cornerRadius = CornerRadius(8f, 8f)
+                        color = Color.Black.copy(alpha = 0.45f),
+                        topLeft = tl + Offset(0f, 3f),
+                        size = Size(bw, bh),
+                        cornerRadius = CornerRadius(7f, 7f)
                     )
-                    if (br.hp > 1) {
+                    drawRoundRect(
+                        color = base,
+                        topLeft = tl,
+                        size = Size(bw, bh),
+                        cornerRadius = CornerRadius(7f, 7f)
+                    )
+                    drawRoundRect(
+                        color = topLit,
+                        topLeft = tl + Offset(1f, 1f),
+                        size = Size((bw - 2f).coerceAtLeast(1f), bh * 0.34f),
+                        cornerRadius = CornerRadius(6f, 6f)
+                    )
+                    drawRoundRect(
+                        color = botDark,
+                        topLeft = tl + Offset(1f, bh * 0.72f),
+                        size = Size((bw - 2f).coerceAtLeast(1f), bh * 0.28f),
+                        cornerRadius = CornerRadius(5f, 5f)
+                    )
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.58f),
+                        start = Offset(tl.x + 6f, tl.y + 2f),
+                        end = Offset(tl.x + bw - 6f, tl.y + 2f),
+                        strokeWidth = 2f,
+                        cap = StrokeCap.Round
+                    )
+                    if (br.maxHp > 1) {
                         drawRoundRect(
-                            color = Color.White.copy(alpha = 0.65f),
-                            topLeft = Offset(br.left + 2f, br.top + 2f),
-                            size = Size(br.right - br.left - 4f, br.bottom - br.top - 4f),
+                            color = if (br.hp > 1) Color.White.copy(alpha = 0.72f) else AmberCentral.copy(alpha = 0.85f),
+                            topLeft = tl + Offset(1.5f, 1.5f),
+                            size = Size(bw - 3f, bh - 3f),
                             cornerRadius = CornerRadius(6f, 6f),
-                            style = Stroke(width = 2.5f)
+                            style = Stroke(width = 2.2f)
+                        )
+                    }
+                    if (br.hp < br.maxHp) {
+                        sim.crackPath.reset()
+                        sim.crackPath.apply {
+                            moveTo(tl.x + bw * 0.25f, tl.y + 2f)
+                            lineTo(tl.x + bw * 0.44f, tl.y + bh * 0.48f)
+                            lineTo(tl.x + bw * 0.36f, tl.y + bh * 0.72f)
+                            lineTo(tl.x + bw * 0.64f, tl.y + bh - 2f)
+                            moveTo(tl.x + bw * 0.44f, tl.y + bh * 0.48f)
+                            lineTo(tl.x + bw * 0.72f, tl.y + bh * 0.32f)
+                        }
+                        drawPath(
+                            path = sim.crackPath,
+                            color = Color(0xFF060A12).copy(alpha = 0.88f),
+                            style = Stroke(width = 2.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = sim.crackPath,
+                            color = Color.White.copy(alpha = 0.50f),
+                            style = Stroke(width = 1.0f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
                 }
 
-                // Falling powerups
-                powerUps.forEach { pu ->
-                    val puColor = if (pu.isMultiBall) AmberCentral else ElectricCyan
-                    drawRoundRect(
-                        color = puColor,
-                        topLeft = Offset(pu.x - 16f, pu.y - 10f),
-                        size = Size(32f, 20f),
-                        cornerRadius = CornerRadius(10f, 10f)
+                // Shockwave rings
+                for (i in 0 until sim.shockwaves.size) {
+                    val sw = sim.shockwaves[i]
+                    val alpha = (sw.life / sw.maxLife).coerceIn(0f, 1f)
+                    drawCircle(
+                        color = sw.color.copy(alpha = alpha * 0.65f),
+                        radius = sw.radius,
+                        center = Offset(sw.x, sw.y),
+                        style = Stroke(width = 3f * alpha + 1f)
                     )
                 }
 
-                // Paddle
-                val paddleWidth = size.width * (if (wideTimer > 0f) 0.34f else 0.24f)
-                val paddleHeight = (size.height * 0.028f).coerceIn(18f, 28f)
-                val paddleY = size.height * 0.86f
-                val safePaddleCenter = if (paddleCenterX <= 0f) size.width / 2f else paddleCenterX
+                // Metallic Powerup Capsules
+                for (i in 0 until sim.powerUps.size) {
+                    val pu = sim.powerUps[i]
+                    val puColor = if (pu.isMultiBall) AmberCentral else ElectricCyan
+                    val puLeft = pu.x - 18f
+                    val puTop = pu.y - 10f
+                    drawRoundRect(
+                        color = puColor.copy(alpha = 0.28f),
+                        topLeft = Offset(puLeft - 3f, puTop - 3f),
+                        size = Size(42f, 26f),
+                        cornerRadius = CornerRadius(13f, 13f)
+                    )
+                    drawRoundRect(
+                        color = puColor,
+                        topLeft = Offset(puLeft, puTop),
+                        size = Size(36f, 20f),
+                        cornerRadius = CornerRadius(10f, 10f)
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.30f),
+                        topLeft = Offset(puLeft + 2f, puTop + 2f),
+                        size = Size(32f, 7f),
+                        cornerRadius = CornerRadius(6f, 6f)
+                    )
+                    drawRoundRect(
+                        color = Color.White.copy(alpha = 0.7f),
+                        topLeft = Offset(puLeft, puTop),
+                        size = Size(36f, 20f),
+                        cornerRadius = CornerRadius(10f, 10f),
+                        style = Stroke(width = 1.5f)
+                    )
+                    if (pu.isMultiBall) {
+                        drawCircle(Color(0xFF0A1018), radius = 3.5f, center = Offset(pu.x - 5.5f, pu.y))
+                        drawCircle(Color(0xFF0A1018), radius = 3.5f, center = Offset(pu.x + 5.5f, pu.y))
+                    } else {
+                        drawLine(Color(0xFF0A1018), Offset(pu.x - 9f, pu.y), Offset(pu.x + 9f, pu.y), strokeWidth = 2.6f, cap = StrokeCap.Round)
+                    }
+                }
+
+                // Realistic Metallic Thruster Paddle with recoil & hit-flash
+                val paddleWidth = size.width * (if (sim.wideTimer > 0f) 0.34f else 0.24f)
+                val paddleHeight = (size.height * 0.030f).coerceIn(20f, 30f)
+                val recoilY = sim.paddleHitFlash * 3.5f
+                val paddleY = size.height * 0.86f + recoilY
+                val safePaddleCenter = if (sim.paddleCenterX <= 0f) size.width / 2f else sim.paddleCenterX
+                val pTopLeft = Offset(safePaddleCenter - paddleWidth / 2f, paddleY)
+
                 drawRoundRect(
-                    brush = Brush.horizontalGradient(listOf(CyanGlow, KaspaTea, ElectricCyan)),
-                    topLeft = Offset(safePaddleCenter - paddleWidth / 2f, paddleY),
+                    color = ElectricCyan.copy(alpha = 0.22f + sim.paddleHitFlash * 0.38f),
+                    topLeft = pTopLeft + Offset(-4f, paddleHeight * 0.45f),
+                    size = Size(paddleWidth + 8f, paddleHeight * 0.85f),
+                    cornerRadius = CornerRadius(16f, 16f)
+                )
+                drawRoundRect(
+                    color = Color(0xFF1E293B),
+                    topLeft = pTopLeft,
                     size = Size(paddleWidth, paddleHeight),
                     cornerRadius = CornerRadius(14f, 14f)
                 )
+                drawRoundRect(
+                    color = Color(0xFF64748B),
+                    topLeft = pTopLeft + Offset(2f, 1.5f),
+                    size = Size(paddleWidth - 4f, paddleHeight * 0.38f),
+                    cornerRadius = CornerRadius(10f, 10f)
+                )
+                drawRoundRect(
+                    color = lerp(KaspaTea, Color.White, sim.paddleHitFlash * 0.65f),
+                    topLeft = pTopLeft + Offset(12f, 2.5f),
+                    size = Size(paddleWidth - 24f, paddleHeight * 0.34f),
+                    cornerRadius = CornerRadius(6f, 6f)
+                )
+                drawRoundRect(
+                    color = ElectricCyan,
+                    topLeft = pTopLeft + Offset(2f, 3f),
+                    size = Size(8f, paddleHeight - 6f),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
+                drawRoundRect(
+                    color = ElectricCyan,
+                    topLeft = Offset(pTopLeft.x + paddleWidth - 10f, pTopLeft.y + 3f),
+                    size = Size(8f, paddleHeight - 6f),
+                    cornerRadius = CornerRadius(4f, 4f)
+                )
 
-                // Balls
-                balls.forEach { b ->
+                // Energy Balls with Tapered Motion Trails & Specular Core
+                for (idx in 0 until sim.balls.size) {
+                    val b = sim.balls[idx]
+                    val trail = if (idx < sim.ballTrails.size) sim.ballTrails[idx] else null
+                    if (trail != null) {
+                        for (tIdx in trail.size - 1 downTo 0) {
+                            val pt = trail[tIdx]
+                            val frac = 1f - (tIdx.toFloat() / trail.size.coerceAtLeast(1))
+                            drawCircle(
+                                color = ElectricCyan.copy(alpha = 0.24f * frac),
+                                radius = b.radius * (0.45f + 0.55f * frac),
+                                center = pt
+                            )
+                        }
+                    }
                     drawCircle(
-                        color = Color.White.copy(alpha = 0.25f),
-                        radius = b.radius * 1.4f,
+                        color = ElectricCyan.copy(alpha = 0.34f),
+                        radius = b.radius * 1.55f,
                         center = Offset(b.x, b.y)
                     )
                     drawCircle(
-                        color = Color.White,
+                        color = KaspaTea,
                         radius = b.radius,
                         center = Offset(b.x, b.y)
                     )
+                    drawCircle(
+                        color = Color(0xFFBFFCF0),
+                        radius = b.radius * 0.72f,
+                        center = Offset(b.x - b.radius * 0.14f, b.y - b.radius * 0.14f)
+                    )
+                    drawCircle(
+                        color = Color.White,
+                        radius = b.radius * 0.34f,
+                        center = Offset(b.x - b.radius * 0.30f, b.y - b.radius * 0.30f)
+                    )
                 }
 
-                // Particles
-                particles.forEach { pt ->
+                // Sparks & debris particles
+                for (i in 0 until sim.particles.size) {
+                    val pt = sim.particles[i]
                     val alpha = (pt.life / pt.maxLife).coerceIn(0f, 1f)
                     drawCircle(
                         color = pt.color.copy(alpha = alpha),
-                        radius = pt.radius * alpha,
+                        radius = pt.radius * (0.35f + 0.65f * alpha),
                         center = Offset(pt.x, pt.y)
                     )
                 }
