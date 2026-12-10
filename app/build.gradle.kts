@@ -130,9 +130,24 @@ android {
     }
   }
 
+  // Use exactly one signer JNI source directory. CI builds all Android ABIs
+  // into build/rustJniLibs; local builds can use the checked-in JNI libraries.
+  // Never merge both directories because they contain the same library paths.
+  val generatedSignerJniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+  val signerAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+  val generatedSignerLibrariesComplete = signerAbis.all { abi ->
+    file("$generatedSignerJniDir/$abi/libkaspawallet_signer.so").isFile
+  }
+  val selectedSignerJniDir = if (generatedSignerLibrariesComplete) {
+    generatedSignerJniDir
+  } else {
+    file("src/main/jniLibs")
+  }
+
   sourceSets {
     getByName("main") {
-      jniLibs.srcDirs("src/main/jniLibs", "build/rustJniLibs")
+      // Replace Android's default JNI directory; srcDir() would append to it.
+      jniLibs.setSrcDirs(listOf(selectedSignerJniDir))
     }
   }
   val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
