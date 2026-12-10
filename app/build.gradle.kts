@@ -146,7 +146,8 @@ android {
 
   sourceSets {
     getByName("main") {
-      jniLibs.srcDir(selectedSignerJniDir)
+      // Replace Android's default JNI directory; srcDir() would append to it.
+      jniLibs.setSrcDirs(listOf(selectedSignerJniDir))
     }
   }
   val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
