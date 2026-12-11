@@ -1393,8 +1393,11 @@ fun KaspaTestnetWalletScreen(
 
     // Seed Phrase Backup Dialog (Secure Click-to-Reveal)
     if (showSeedPhraseDialog) {
-        val seedPhrase = viewModel.getActiveSeedPhrase() ?: ""
         var isSeedRevealed by remember { mutableStateOf(false) }
+        var seedRefreshEpoch by remember { mutableStateOf(0) }
+        val seedPhrase = remember(showSeedPhraseDialog, isSeedRevealed, seedRefreshEpoch) {
+            viewModel.getActiveSeedPhrase() ?: ""
+        }
         var passwordInput by remember { mutableStateOf("") }
         var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -1426,6 +1429,40 @@ fun KaspaTestnetWalletScreen(
                         val words = remember(seedPhrase) {
                             if (seedPhrase.isNotBlank()) seedPhrase.trim().split(Regex("\\s+")) else emptyList()
                         }
+                        if (words.isEmpty()) {
+                            Text(
+                                text = "Device biometric or PIN authentication is required to unlock the Keystore wallet key.",
+                                fontSize = 12.sp,
+                                color = AmberCentral
+                            )
+                            if (BiometricAuthHelper.isDeviceLockAvailable(context)) {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                            context = context,
+                                            title = "Unlock Recovery Phrase",
+                                            subtitle = "Authenticate with biometric or device PIN to decrypt Keystore key",
+                                            onSuccess = {
+                                                errorText = null
+                                                seedRefreshEpoch++
+                                            },
+                                            onError = { err -> errorText = err }
+                                        )
+                                    },
+                                    border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.6f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Default.Fingerprint, null, tint = KaspaTea, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Authenticate Device Lock", color = KaspaTea)
+                                }
+                            }
+                            if (errorText != null) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(errorText!!, color = RedTamper, fontSize = 11.sp)
+                            }
+                        } else {
                         var isMasked by remember { mutableStateOf(false) }
                         Surface(
                             color = SurfaceDark,
@@ -1501,6 +1538,7 @@ fun KaspaTestnetWalletScreen(
                                     Spacer(modifier = Modifier.height(6.dp))
                                 }
                             }
+                        }
                         }
                     } else {
                         Column {
@@ -6131,12 +6169,16 @@ private fun RecoveryScreenOverlay(
     val biometricsEnabled by viewModel.biometricsEnabled.collectAsState()
 
     var isRevealed by remember { mutableStateOf(isPreUnlocked) }
+    var seedRefreshEpoch by remember { mutableStateOf(0) }
     var passwordInput by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var copyNotice by remember { mutableStateOf(false) }
 
-    val words = remember(seedPhrase) {
-        if (seedPhrase.isNotBlank()) seedPhrase.trim().split(Regex("\\s+")) else emptyList()
+    val resolvedSeedPhrase = remember(seedPhrase, isRevealed, seedRefreshEpoch) {
+        if (isRevealed) (viewModel.getActiveSeedPhrase() ?: seedPhrase) else seedPhrase
+    }
+    val words = remember(resolvedSeedPhrase) {
+        if (resolvedSeedPhrase.isNotBlank()) resolvedSeedPhrase.trim().split(Regex("\\s+")) else emptyList()
     }
 
     Box(
@@ -6358,7 +6400,7 @@ private fun RecoveryScreenOverlay(
                                         TextButton(
                                             onClick = {
                                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                clipboard.setPrimaryClip(ClipData.newPlainText("Kaspa Recovery Phrase", seedPhrase))
+                                                clipboard.setPrimaryClip(ClipData.newPlainText("Kaspa Recovery Phrase", resolvedSeedPhrase))
                                                 copyNotice = true
                                             }
                                         ) {
@@ -6369,6 +6411,42 @@ private fun RecoveryScreenOverlay(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(12.dp))
+
+                                if (words.isEmpty()) {
+                                    Text(
+                                        text = "Device biometric or PIN authentication is required to unlock the Keystore wallet key.",
+                                        fontSize = 12.sp,
+                                        color = AmberCentral
+                                    )
+                                    if (BiometricAuthHelper.isDeviceLockAvailable(context)) {
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        OutlinedButton(
+                                            onClick = {
+                                                BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                                    context = context,
+                                                    title = "Authorize Seed Reveal",
+                                                    subtitle = "Authenticate with biometric or device PIN to decrypt Keystore key",
+                                                    onSuccess = {
+                                                        errorMessage = null
+                                                        seedRefreshEpoch++
+                                                    },
+                                                    onError = { err -> errorMessage = err }
+                                                )
+                                            },
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, KaspaTea.copy(alpha = 0.5f)),
+                                            modifier = Modifier.fillMaxWidth().height(44.dp)
+                                        ) {
+                                            Icon(Icons.Default.Fingerprint, null, tint = KaspaTea, modifier = Modifier.size(18.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Unlock Keystore with Biometrics", color = KaspaTea)
+                                        }
+                                    }
+                                    if (!errorMessage.isNullOrBlank()) {
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text(errorMessage ?: "", color = RedTamper, fontSize = 11.sp)
+                                    }
+                                }
 
                                 // Numbered Grid of Words
                                 for (rowIdx in 0 until (words.size + 1) / 2) {

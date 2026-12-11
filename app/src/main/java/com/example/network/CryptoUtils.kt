@@ -343,11 +343,32 @@ object CryptoUtils {
         val unlockedDeviceRequired: Boolean
     )
 
-    private fun isDeviceLockSecure(): Boolean {
-        val ctx = appContextRef.get() ?: return false
+    private enum class DeviceLockState {
+        SECURE,
+        UNSECURED,
+        UNKNOWN_NO_CONTEXT
+    }
+
+    private fun getDeviceLockState(): DeviceLockState {
+        val ctx = appContextRef.get() ?: return DeviceLockState.UNKNOWN_NO_CONTEXT
         return try {
             val km = ctx.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
-            km?.isDeviceSecure == true
+            when {
+                km == null -> DeviceLockState.UNKNOWN_NO_CONTEXT
+                km.isDeviceSecure -> DeviceLockState.SECURE
+                else -> DeviceLockState.UNSECURED
+            }
+        } catch (_: Throwable) {
+            DeviceLockState.UNKNOWN_NO_CONTEXT
+        }
+    }
+
+    private fun isDeviceLockSecure(): Boolean = getDeviceLockState() == DeviceLockState.SECURE
+
+    private fun isAndroidKeyStoreAvailable(): Boolean {
+        return try {
+            java.security.KeyStore.getInstance(ANDROID_KEYSTORE_NAME).apply { load(null) }
+            true
         } catch (_: Throwable) {
             false
         }
@@ -376,7 +397,8 @@ object CryptoUtils {
         return try {
             val keyStore = java.security.KeyStore.getInstance(ANDROID_KEYSTORE_NAME).apply { load(null) }
             if (keyStore.containsAlias(alias)) {
-                (keyStore.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry)?.secretKey
+                (keyStore.getKey(alias, null) as? javax.crypto.SecretKey)
+                    ?: (keyStore.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry)?.secretKey
             } else {
                 null
             }
@@ -427,40 +449,50 @@ object CryptoUtils {
     }
 
     private fun getOrCreateHardwareKeyV2(requireUserAuth: Boolean = false): Pair<String, javax.crypto.SecretKey>? {
-        val canAuthBind = requireUserAuth && isDeviceLockSecure()
+        if (!isAndroidKeyStoreAvailable()) return null
+
+        val lockState = getDeviceLockState()
+        if (requireUserAuth && lockState == DeviceLockState.UNKNOWN_NO_CONTEXT) {
+            throw IllegalStateException(
+                "Application context must be initialized before creating an authenticated Keystore key"
+            )
+        }
+        val canAuthBind = requireUserAuth && (lockState == DeviceLockState.SECURE)
         val alias = if (canAuthBind) MASTER_KEY_V2_AUTH_ALIAS else MASTER_KEY_V2_ALIAS
         val prefix = if (canAuthBind) HARDWARE_KEY_V2_AUTH_PREFIX else HARDWARE_KEY_V2_PREFIX
 
-        getExistingHardwareKey(alias)?.let { return prefix to it }
+        val keyStore = java.security.KeyStore.getInstance(ANDROID_KEYSTORE_NAME).apply { load(null) }
+        if (keyStore.containsAlias(alias)) {
+            val existingKey = (keyStore.getKey(alias, null) as? javax.crypto.SecretKey)
+                ?: (keyStore.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry)?.secretKey
+                ?: throw IllegalStateException("Existing Keystore key '$alias' could not be loaded")
+            return prefix to existingKey
+        }
 
-        return try {
-            val keyGen = javax.crypto.KeyGenerator.getInstance(
-                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
-                ANDROID_KEYSTORE_NAME
-            )
-            if (isStrongBoxHardwareAvailable()) {
-                try {
-                    keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = true, requireUserAuth = canAuthBind))
-                    val key = keyGen.generateKey()
-                    strongBoxSupportCache = true
-                    return prefix to key
-                } catch (e: Throwable) {
-                    val isStrongBoxUnavailable =
-                        (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
-                            e is android.security.keystore.StrongBoxUnavailableException) ||
-                            e is java.security.ProviderException
-                    if (isStrongBoxUnavailable) {
-                        strongBoxSupportCache = false
-                    } else {
-                        throw e
-                    }
+        val keyGen = javax.crypto.KeyGenerator.getInstance(
+            android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+            ANDROID_KEYSTORE_NAME
+        )
+        if (isStrongBoxHardwareAvailable()) {
+            try {
+                keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = true, requireUserAuth = canAuthBind))
+                val key = keyGen.generateKey()
+                strongBoxSupportCache = true
+                return prefix to key
+            } catch (e: Throwable) {
+                val isStrongBoxUnavailable =
+                    (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                        e is android.security.keystore.StrongBoxUnavailableException) ||
+                        e is java.security.ProviderException
+                if (isStrongBoxUnavailable) {
+                    strongBoxSupportCache = false
+                } else {
+                    throw e
                 }
             }
-            keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = false, requireUserAuth = canAuthBind))
-            prefix to keyGen.generateKey()
-        } catch (_: Throwable) {
-            null
         }
+        keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = false, requireUserAuth = canAuthBind))
+        return prefix to keyGen.generateKey()
     }
 
     fun evaluateKeystoreSecurity(alias: String = MASTER_KEY_V2_ALIAS): KeystoreSecurityStatus {
@@ -544,15 +576,28 @@ object CryptoUtils {
         prefix: String,
         hwKey: javax.crypto.SecretKey
     ): String {
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, hwKey)
-        val iv = cipher.iv
-        val encrypted = cipher.doFinal(plainBytes)
-        val combined = ByteArray(iv.size + encrypted.size)
+        var iv = ByteArray(0)
+        var encrypted = ByteArray(0)
+        var combined = ByteArray(0)
         return try {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, hwKey)
+            iv = cipher.iv ?: throw IllegalStateException("Keystore cipher did not return an IV")
+            encrypted = cipher.doFinal(plainBytes)
+            combined = ByteArray(iv.size + encrypted.size)
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
             prefix + encodeBase64(combined)
+        } catch (authError: android.security.keystore.UserNotAuthenticatedException) {
+            throw IllegalStateException(
+                "Device biometric or PIN authentication is required to unlock the Keystore wallet key",
+                authError
+            )
+        } catch (invalidatedError: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            throw IllegalStateException(
+                "Keystore wallet key was invalidated after device lock changes; restore wallet with recovery phrase",
+                invalidatedError
+            )
         } finally {
             iv.fill(0)
             encrypted.fill(0)
@@ -608,23 +653,16 @@ object CryptoUtils {
     ): String {
         val plainBytes = plainText.toByteArray(Charsets.UTF_8)
         try {
-            val v2Entry = getOrCreateHardwareKeyV2(requireUserAuth = requireUserAuth)
-            if (v2Entry != null) {
-                try {
-                    return encryptWithHardwareKey(plainBytes, v2Entry.first, v2Entry.second)
-                } catch (_: Throwable) {}
-            }
-
-            val hwKey = getOrCreateHardwareKey()
-            if (hwKey != null) {
-                try {
-                    return encryptWithHardwareKey(plainBytes, HARDWARE_KEY_PREFIX, hwKey)
-                } catch (_: Throwable) {}
+            if (isAndroidKeyStoreAvailable()) {
+                val v2Entry = getOrCreateHardwareKeyV2(requireUserAuth = requireUserAuth)
+                    ?: throw IllegalStateException("Android Keystore key is unavailable")
+                return encryptWithHardwareKey(plainBytes, v2Entry.first, v2Entry.second)
             }
 
             // Fail closed when Android Keystore is unavailable. Never encrypt wallet secrets
-            // with a source-code-known fallback key. Explicit phrases are retained only for
-            // controlled legacy/test workflows; production callers must use the Keystore.
+            // with a source-code-known fallback key or downgrade authenticated Keystore keys
+            // to legacy unauthenticated aliases. Explicit phrases are retained only for
+            // controlled non-Android unit-test workflows.
             require(keyPhrase.isNotBlank()) {
                 "Android Keystore is unavailable; refusing to encrypt wallet secrets with a fallback key"
             }
@@ -1955,7 +1993,8 @@ object CryptoUtils {
         networkPrefix: String = "kaspatest",
         passphrase: String = "",
         encryptionKeyPhrase: String = "",
-        accountType: String = "DECENTRALIZED_NATIVE"
+        accountType: String = "DECENTRALIZED_NATIVE",
+        requireUserAuth: Boolean = true
     ): com.example.data.AccountEntity {
         val plainMnemonic = seedMnemonic?.let { getDecryptedSeed(it, keyPhrase = encryptionKeyPhrase) } ?: generateMnemonic()
         val kaspaKey = deriveKaspaKeyPair(plainMnemonic, prefix = networkPrefix, passphrase = passphrase, isAuthorizedMigration = true)
@@ -1968,7 +2007,11 @@ object CryptoUtils {
         val handle = customHandle?.trim()?.ifBlank { null }
             ?: "Kaspa Account (${kaspaKey.kaspaAddress.takeLast(6)})"
 
-        val encryptedMnemonic = encryptAes256(plainMnemonic, keyPhrase = encryptionKeyPhrase)
+        val encryptedMnemonic = encryptAes256(
+            plainMnemonic,
+            keyPhrase = encryptionKeyPhrase,
+            requireUserAuth = requireUserAuth
+        )
 
         val zkProof = com.example.network.zk.ZkProofEngine.generateZkProof(
             privateKey = kaspaKey.privateKey,

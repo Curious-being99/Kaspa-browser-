@@ -752,6 +752,192 @@ class SecurityFixesVerificationTest {
             assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), mobileMeta.formFactors)
         }
     }
+
+    @Test
+    fun deriveDecentralizedAccountEnablesRequireUserAuthAndNeverFallsBackToUnauthenticatedKeys() {
+        val context = RuntimeEnvironment.getApplication()
+        CryptoUtils.initAppContext(context)
+        val km = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+        org.robolectric.Shadows.shadowOf(km).setIsDeviceSecure(true)
+
+        val keys = java.util.concurrent.ConcurrentHashMap<String, java.security.Key>()
+        val capturedSpecs = mutableListOf<android.security.keystore.KeyGenParameterSpec>()
+        var failKeyGen = false
+
+        val testProvider = object : java.security.Provider("AndroidKeyStore", 1.0, "Unit test AndroidKeyStore") {
+            init {
+                put("KeyStore.AndroidKeyStore", TestAndroidKeyStoreSpi::class.java.name)
+                put("KeyGenerator.AES", TestAndroidKeyGeneratorSpi::class.java.name)
+            }
+        }
+        TestAndroidKeyStoreState.keys = keys
+        TestAndroidKeyStoreState.capturedSpecs = capturedSpecs
+        TestAndroidKeyStoreState.failKeyGen = { failKeyGen }
+
+        java.security.Security.removeProvider("AndroidKeyStore")
+        java.security.Security.insertProviderAt(testProvider, 1)
+        try {
+            val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+            val account = CryptoUtils.deriveDecentralizedAccount(
+                customHandle = "Auth Bound Wallet",
+                seedMnemonic = mnemonic,
+                networkPrefix = "kaspa",
+                encryptionKeyPhrase = "must-not-downgrade-to-software"
+            )
+
+            assertTrue(
+                "Account seed must be encrypted with authenticated hw2a Keystore key, got: ${account.seedPhrase.take(8)}",
+                account.seedPhrase.startsWith("hw2a:")
+            )
+            val authSpec = capturedSpecs.lastOrNull { it.keystoreAlias == "KaspaWalletMasterKey_v2_auth" }
+            assertNotNull("Expected KaspaWalletMasterKey_v2_auth key spec to be generated", authSpec)
+            assertTrue("KeyGenParameterSpec must require user authentication", authSpec!!.isUserAuthenticationRequired)
+            assertFalse("Legacy v1 key alias must never be created", keys.containsKey("KaspaWalletMasterKey_v1"))
+            assertFalse("Unauthenticated v2 key alias must not be created when device lock is secure", keys.containsKey("KaspaWalletMasterKey_v2"))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(account.seedPhrase))
+
+            // Simulate hw2a key existing but Cipher.init failing (e.g., UserNotAuthenticatedException / invalidated key)
+            keys["KaspaWalletMasterKey_v2_auth"] = object : javax.crypto.SecretKey {
+                override fun getAlgorithm(): String = "AES"
+                override fun getFormat(): String? = null
+                override fun getEncoded(): ByteArray? = null
+            }
+            var threwCipherFailClosed = false
+            try {
+                CryptoUtils.encryptAes256(
+                    plainText = mnemonic,
+                    keyPhrase = "must-not-fall-back-to-software",
+                    requireUserAuth = true
+                )
+            } catch (_: Throwable) {
+                threwCipherFailClosed = true
+            }
+            assertTrue("encryptAes256(requireUserAuth=true) must fail closed when hw2a Cipher.init fails", threwCipherFailClosed)
+            assertFalse("Must never fall back to KaspaWalletMasterKey_v2", keys.containsKey("KaspaWalletMasterKey_v2"))
+            assertFalse("Must never fall back to legacy KaspaWalletMasterKey_v1", keys.containsKey("KaspaWalletMasterKey_v1"))
+
+            // Now simulate an authenticated Keystore KeyGen failure
+            keys.clear()
+            capturedSpecs.clear()
+            failKeyGen = true
+            var threwFailClosed = false
+            try {
+                CryptoUtils.encryptAes256(
+                    plainText = mnemonic,
+                    keyPhrase = "must-not-fall-back-to-software",
+                    requireUserAuth = true
+                )
+            } catch (_: Throwable) {
+                threwFailClosed = true
+            }
+            assertTrue("encryptAes256(requireUserAuth=true) must fail closed on Keystore error", threwFailClosed)
+            assertFalse("Must never fall back to KaspaWalletMasterKey_v2", keys.containsKey("KaspaWalletMasterKey_v2"))
+            assertFalse("Must never fall back to legacy KaspaWalletMasterKey_v1", keys.containsKey("KaspaWalletMasterKey_v1"))
+
+            // Even with requireUserAuth=false, Keystore errors must never fall back to legacy hw1
+            var threwV2FailClosed = false
+            try {
+                CryptoUtils.encryptAes256(
+                    plainText = mnemonic,
+                    keyPhrase = "must-not-fall-back-to-software",
+                    requireUserAuth = false
+                )
+            } catch (_: Throwable) {
+                threwV2FailClosed = true
+            }
+            assertTrue("encryptAes256(requireUserAuth=false) must fail closed rather than downgrading to hw1", threwV2FailClosed)
+            assertFalse("Legacy KaspaWalletMasterKey_v1 must never be created as a fallback", keys.containsKey("KaspaWalletMasterKey_v1"))
+        } finally {
+            java.security.Security.removeProvider("AndroidKeyStore")
+            TestAndroidKeyStoreState.reset()
+        }
+    }
+
+    object TestAndroidKeyStoreState {
+        var keys: java.util.concurrent.ConcurrentHashMap<String, java.security.Key> =
+            java.util.concurrent.ConcurrentHashMap()
+        var capturedSpecs: MutableList<android.security.keystore.KeyGenParameterSpec> = mutableListOf()
+        var failKeyGen: () -> Boolean = { false }
+
+        fun reset() {
+            keys = java.util.concurrent.ConcurrentHashMap()
+            capturedSpecs = mutableListOf()
+            failKeyGen = { false }
+        }
+    }
+
+    class TestAndroidKeyStoreSpi : java.security.KeyStoreSpi() {
+        override fun engineGetKey(alias: String?, password: CharArray?): java.security.Key? =
+            if (alias == null) null else TestAndroidKeyStoreState.keys[alias]
+
+        override fun engineGetCertificateChain(alias: String?): Array<java.security.cert.Certificate>? = null
+        override fun engineGetCertificate(alias: String?): java.security.cert.Certificate? = null
+        override fun engineGetCreationDate(alias: String?): java.util.Date? = null
+        override fun engineSetKeyEntry(
+            alias: String?,
+            key: java.security.Key?,
+            password: CharArray?,
+            chain: Array<out java.security.cert.Certificate>?
+        ) {
+            if (alias != null && key != null) {
+                TestAndroidKeyStoreState.keys[alias] = key
+            }
+        }
+
+        override fun engineSetKeyEntry(
+            alias: String?,
+            key: ByteArray?,
+            chain: Array<out java.security.cert.Certificate>?
+        ) {}
+
+        override fun engineSetCertificateEntry(alias: String?, cert: java.security.cert.Certificate?) {}
+        override fun engineDeleteEntry(alias: String?) {
+            if (alias != null) TestAndroidKeyStoreState.keys.remove(alias)
+        }
+
+        override fun engineAliases(): java.util.Enumeration<String> =
+            java.util.Collections.enumeration(TestAndroidKeyStoreState.keys.keys)
+
+        override fun engineContainsAlias(alias: String?): Boolean =
+            alias != null && TestAndroidKeyStoreState.keys.containsKey(alias)
+
+        override fun engineSize(): Int = TestAndroidKeyStoreState.keys.size
+        override fun engineIsKeyEntry(alias: String?): Boolean = engineContainsAlias(alias)
+        override fun engineIsCertificateEntry(alias: String?): Boolean = false
+        override fun engineGetCertificateAlias(cert: java.security.cert.Certificate?): String? = null
+        override fun engineStore(stream: java.io.OutputStream?, password: CharArray?) {}
+        override fun engineLoad(stream: java.io.InputStream?, password: CharArray?) {}
+    }
+
+    class TestAndroidKeyGeneratorSpi : javax.crypto.KeyGeneratorSpi() {
+        private var currentSpec: android.security.keystore.KeyGenParameterSpec? = null
+
+        override fun engineInit(random: java.security.SecureRandom?) {}
+
+        override fun engineInit(
+            params: java.security.spec.AlgorithmParameterSpec?,
+            random: java.security.SecureRandom?
+        ) {
+            if (TestAndroidKeyStoreState.failKeyGen()) {
+                throw java.security.ProviderException("Simulated Keystore failure")
+            }
+            val spec = params as? android.security.keystore.KeyGenParameterSpec
+                ?: throw java.security.InvalidAlgorithmParameterException("Expected KeyGenParameterSpec")
+            currentSpec = spec
+            TestAndroidKeyStoreState.capturedSpecs.add(spec)
+        }
+
+        override fun engineInit(keysize: Int, random: java.security.SecureRandom?) {}
+
+        override fun engineGenerateKey(): javax.crypto.SecretKey {
+            if (TestAndroidKeyStoreState.failKeyGen()) {
+                throw java.security.ProviderException("Simulated Keystore failure")
+            }
+            val spec = currentSpec ?: throw IllegalStateException("KeyGenerator not initialized")
+            val raw = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+            val key = javax.crypto.spec.SecretKeySpec(raw, "AES")
+            TestAndroidKeyStoreState.keys[spec.keystoreAlias] = key
+            return key
+        }
+    }
 }
-
-

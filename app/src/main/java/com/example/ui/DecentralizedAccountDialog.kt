@@ -348,6 +348,7 @@ private fun ActiveProfileTab(
     }
 
     var showMnemonic by remember { mutableStateOf(false) }
+    var seedUnlockEpoch by remember { mutableStateOf(0) }
     var showSeedVerify by remember { mutableStateOf(false) }
     var seedVerifyPasswordInput by remember { mutableStateOf("") }
     var seedVerifyError by remember { mutableStateOf<String?>(null) }
@@ -473,6 +474,11 @@ private fun ActiveProfileTab(
                         }
                     }
 
+                    val decryptedSeedResult = remember(account.seedPhrase, showMnemonic, seedUnlockEpoch) {
+                        if (showMnemonic) runCatching { CryptoUtils.getDecryptedSeed(account.seedPhrase) } else null
+                    }
+                    val decryptedMnemonic = decryptedSeedResult?.getOrNull()
+
                     Row {
                         IconButton(
                             onClick = { 
@@ -495,8 +501,7 @@ private fun ActiveProfileTab(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        if (showMnemonic) {
-                            val decryptedMnemonic = CryptoUtils.getDecryptedSeed(account.seedPhrase)
+                        if (showMnemonic && decryptedMnemonic != null) {
                             IconButton(
                                 onClick = { onCopy("12-Word Seed Phrase", decryptedMnemonic) },
                                 modifier = Modifier.size(28.dp)
@@ -514,37 +519,74 @@ private fun ActiveProfileTab(
 
                 if (showMnemonic) {
                     Spacer(modifier = Modifier.height(10.dp))
-                    val decryptedMnemonic = CryptoUtils.getDecryptedSeed(account.seedPhrase)
-                    val words = decryptedMnemonic.split(" ")
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        words.forEachIndexed { i, word ->
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = SurfaceCard,
-                                border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                    val decryptedMnemonic = remember(account.seedPhrase, showMnemonic, seedUnlockEpoch) {
+                        runCatching { CryptoUtils.getDecryptedSeed(account.seedPhrase) }
+                    }
+                    val plainSeed = decryptedMnemonic.getOrNull()
+                    if (plainSeed != null) {
+                        val words = plainSeed.split(" ")
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            words.forEachIndexed { i, word ->
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = SurfaceCard,
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, SurfaceCardBorder)
                                 ) {
-                                    Text("${i + 1}.", fontSize = 9.sp, color = TextMuted)
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text(word, fontSize = 11.sp, color = ElectricCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("${i + 1}.", fontSize = 9.sp, color = TextMuted)
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text(word, fontSize = 11.sp, color = ElectricCyan, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Warning: Never share these 12 words with anyone. They allow full recovery of your identity.",
+                            fontSize = 10.sp,
+                            color = AmberCentral,
+                            lineHeight = 13.sp
+                        )
+                    } else {
+                        val context = androidx.compose.ui.platform.LocalContext.current
+                        var keystoreAuthError by remember { mutableStateOf<String?>(null) }
+                        Text(
+                            text = keystoreAuthError
+                                ?: decryptedMnemonic.exceptionOrNull()?.message
+                                ?: "Device biometric or PIN authentication is required to unlock the Keystore wallet key.",
+                            fontSize = 11.sp,
+                            color = AmberCentral,
+                            lineHeight = 15.sp
+                        )
+                        if (com.example.utils.BiometricAuthHelper.isDeviceLockAvailable(context)) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = {
+                                    com.example.utils.BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                        context = context,
+                                        title = "Unlock Recovery Phrase",
+                                        subtitle = "Authenticate with biometric or device PIN to decrypt Keystore key",
+                                        onSuccess = {
+                                            keystoreAuthError = null
+                                            seedUnlockEpoch++
+                                        },
+                                        onError = { err -> keystoreAuthError = err }
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, ElectricCyan)
+                            ) {
+                                Text("Authenticate Device Lock", color = ElectricCyan, fontSize = 12.sp)
+                            }
+                        }
                     }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Warning: Never share these 12 words with anyone. They allow full recovery of your identity.",
-                        fontSize = 10.sp,
-                        color = AmberCentral,
-                        lineHeight = 13.sp
-                    )
                 } else {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text("•••• •••• •••• •••• •••• •••• •••• •••• •••• •••• •••• ••••", fontSize = 12.sp, color = TextMuted, fontFamily = FontFamily.Monospace)
