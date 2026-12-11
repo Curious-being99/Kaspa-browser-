@@ -309,19 +309,41 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
         }
 
         outDir.mkdirs()
-        val hasCargoNdk = runCatching {
-            execOperations.exec {
-                commandLine(cargoCandidates.absolutePath, "ndk", "--version")
-                isIgnoreExitValue = true
-            }.exitValue == 0
-        }.getOrDefault(false)
-
-        if (!hasCargoNdk) {
-            logger.info("Skipping cargo ndk build: cargo-ndk subcommand is not installed.")
-            return
+        // Cargo discovers subcommands (such as cargo-ndk) through PATH, not
+        // relative to the cargo executable. Gradle/Android Studio/CI may locate
+        // ~/.cargo/bin/cargo while omitting ~/.cargo/bin from PATH.
+        val cargoBinDir = cargoCandidates.parentFile
+        val inheritedPath = System.getenv("PATH").orEmpty()
+        val cargoPath = if (inheritedPath.split(File.pathSeparator).contains(cargoBinDir.absolutePath)) {
+            inheritedPath
+        } else {
+            cargoBinDir.absolutePath + File.pathSeparator + inheritedPath
         }
 
+        fun runCargo(vararg args: String, ignoreExitValue: Boolean = false): Int {
+            return execOperations.exec {
+                environment("PATH", cargoPath)
+                commandLine(cargoCandidates.absolutePath, *args)
+                isIgnoreExitValue = ignoreExitValue
+            }.exitValue
+        }
+
+        // Ensure the required subcommand exists. Do not silently skip the signer
+        // build: verifyRustSignerJniLibs must only see real, freshly-built outputs.
+        if (runCargo("ndk", "--version", ignoreExitValue = true) != 0) {
+            logger.lifecycle("cargo-ndk is missing; installing it with cargo install cargo-ndk --locked.")
+            runCargo("install", "cargo-ndk", "--locked")
+        }
+        if (runCargo("ndk", "--version", ignoreExitValue = true) != 0) {
+            throw GradleException(
+                "cargo-ndk is still unavailable after installation. Ensure ${cargoBinDir.absolutePath} is writable and on PATH."
+            )
+        }
+
+        outDir.deleteRecursively()
+        outDir.mkdirs()
         execOperations.exec {
+            environment("PATH", cargoPath)
             environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
             environment("CARGO_NDK_ANDROID_PLATFORM", "24")
             commandLine(
