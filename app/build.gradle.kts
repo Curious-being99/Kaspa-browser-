@@ -393,6 +393,11 @@ tasks.matching {
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Isolate each test class in its own worker JVM so Robolectric sandboxes and plain
+    // JUnit tests never try to load the native signer library into two ClassLoaders in
+    // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
+    forkEvery = 1
+
     // Cargo writes the host JNI library to the repository-level target directory,
     // or CI copies it to app/build/testRustJniLibs/linux-x86_64/.
     val hostSignerLibrary = sequenceOf(
