@@ -328,6 +328,28 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
             }.exitValue
         }
 
+        // Install the Rust standard-library targets explicitly. The Gradle task
+        // must not assume that rustup targets configured by a separate CI step are
+        // present in local Android Studio or other build environments.
+        val rustup = File(cargoBinDir, "rustup").takeIf { it.isFile && it.canExecute() }
+            ?: inheritedPath.split(File.pathSeparator)
+                .map { File(it, "rustup") }
+                .firstOrNull { it.isFile && it.canExecute() }
+            ?: throw GradleException(
+                "rustup was not found. Install Rust with rustup and ensure its bin directory is on PATH."
+            )
+        execOperations.exec {
+            environment("PATH", cargoPath)
+            commandLine(
+                rustup.absolutePath,
+                "target",
+                "add",
+                "aarch64-linux-android",
+                "armv7-linux-androideabi",
+                "x86_64-linux-android"
+            )
+        }
+
         // Ensure the required subcommand exists. Do not silently skip the signer
         // build: verifyRustSignerJniLibs must only see real, freshly-built outputs.
         if (runCargo("ndk", "--version", ignoreExitValue = true) != 0) {
