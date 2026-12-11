@@ -128,6 +128,9 @@ internal object EvmWalletEngine {
         expectedAddress: String? = null,
         block: (EvmSigner) -> T
     ): T {
+        if (!isSignerNativeLoaded && com.example.network.NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            com.example.network.NativeWalletSignerLibrary.requireLoaded("EVM wallet signing")
+        }
         val mnemonic = (if (account != null) {
             CryptoUtils.getDecryptedSeedForSigning(account)
         } else {
@@ -156,20 +159,32 @@ internal object EvmWalletEngine {
                             override fun signPrefixedMessage(message: ByteArray): String {
                                 check(!closed) { "Ephemeral EVM signing session has already been closed" }
                                 val rawSig = nativeEvmSignPrefixedMessage(handle, message)
-                                return format65ByteSignature(rawSig)
+                                return try {
+                                    format65ByteSignature(rawSig)
+                                } finally {
+                                    rawSig.fill(0)
+                                }
                             }
 
                             override fun signTypedData(typedDataJson: String): String {
                                 check(!closed) { "Ephemeral EVM signing session has already been closed" }
                                 val hash32 = org.web3j.crypto.StructuredDataEncoder(typedDataJson).hashStructuredData()
-                                return signRawHash(hash32)
+                                return try {
+                                    signRawHash(hash32)
+                                } finally {
+                                    hash32.fill(0)
+                                }
                             }
 
                             override fun signRawHash(hash32: ByteArray): String {
                                 check(!closed) { "Ephemeral EVM signing session has already been closed" }
                                 require(hash32.size == 32) { "Hash to sign must be exactly 32 bytes" }
                                 val rawSig = nativeEvmSignRawHash(handle, hash32)
-                                return format65ByteSignature(rawSig)
+                                return try {
+                                    format65ByteSignature(rawSig)
+                                } finally {
+                                    rawSig.fill(0)
+                                }
                             }
 
                             override fun signTransaction(rawTx: RawTransaction, chainId: Long): ByteArray {
@@ -180,18 +195,35 @@ internal object EvmWalletEngine {
                                     isLegacy -> TransactionEncoder.encode(rawTx, chainId)
                                     else -> TransactionEncoder.encode(rawTx)
                                 }
-                                val txHash = org.web3j.crypto.Hash.sha3(txBytesWithoutSig)
-                                val rawSig = nativeEvmSignRawHash(handle, txHash)
-                                require(rawSig.size == 65) { "EVM signature must be 65 bytes (r, s, v)" }
-                                val r = rawSig.copyOfRange(0, 32)
-                                val s = rawSig.copyOfRange(32, 64)
-                                val baseSig = Sign.SignatureData(rawSig[64], r, s)
-                                val finalSig = if (isLegacy) {
-                                    TransactionEncoder.createEip155SignatureData(baseSig, chainId)
-                                } else {
-                                    baseSig
+                                val txHash = try {
+                                    org.web3j.crypto.Hash.sha3(txBytesWithoutSig)
+                                } finally {
+                                    txBytesWithoutSig.fill(0)
                                 }
-                                return TransactionEncoder.encode(rawTx, finalSig)
+                                val rawSig = try {
+                                    nativeEvmSignRawHash(handle, txHash)
+                                } finally {
+                                    txHash.fill(0)
+                                }
+                                return try {
+                                    require(rawSig.size == 65) { "EVM signature must be 65 bytes (r, s, v)" }
+                                    val r = rawSig.copyOfRange(0, 32)
+                                    val s = rawSig.copyOfRange(32, 64)
+                                    val baseSig = Sign.SignatureData(rawSig[64], r, s)
+                                    val finalSig = if (isLegacy) {
+                                        TransactionEncoder.createEip155SignatureData(baseSig, chainId)
+                                    } else {
+                                        baseSig
+                                    }
+                                    try {
+                                        TransactionEncoder.encode(rawTx, finalSig)
+                                    } finally {
+                                        r.fill(0)
+                                        s.fill(0)
+                                    }
+                                } finally {
+                                    rawSig.fill(0)
+                                }
                             }
                         }
                         return block(signer)
@@ -216,6 +248,9 @@ internal object EvmWalletEngine {
             }
         }
 
+        check(!com.example.network.NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            "Production Kotlin EVM signing fallback is disabled"
+        }
         var credentials: Credentials? = Credentials.create(deriveEvmKeyPair(mnemonic, passphrase))
         var closed = false
         return try {
@@ -304,6 +339,9 @@ internal object EvmWalletEngine {
     }
 
     fun address(seedPhrase: String, passphrase: String = ""): String {
+        if (!isSignerNativeLoaded && com.example.network.NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            com.example.network.NativeWalletSignerLibrary.requireLoaded("EVM address derivation")
+        }
         val mnemonic = CryptoUtils.getDecryptedSeed(seedPhrase)
             .trim().replace("\\s+".toRegex(), " ").lowercase(Locale.ROOT)
         require(mnemonic.isNotBlank()) { "Wallet recovery phrase is unavailable" }
@@ -316,11 +354,16 @@ internal object EvmWalletEngine {
                 if (res.startsWith("OK:")) {
                     return res.substring(3).lowercase(Locale.ROOT)
                 }
-            } catch (_: Throwable) {
+                throw IllegalStateException(
+                    res.removePrefix("ERR:").ifBlank { "Native EVM address derivation failed" }
+                )
             } finally {
                 mBytes.fill(0)
                 pBytes.fill(0)
             }
+        }
+        check(!com.example.network.NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            "Production Kotlin EVM address fallback is disabled"
         }
         val derived = deriveEvmKeyPair(mnemonic, passphrase)
         return "0x" + org.web3j.crypto.Keys.getAddress(derived.publicKey).lowercase(Locale.ROOT)

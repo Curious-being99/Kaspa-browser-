@@ -475,17 +475,25 @@ class DappSigningAndBackupAuditTest {
 
     @Test
     fun nativeRustSignerBoundaryIntegratesSafelyAndProducesVerifiableSignatures() {
-        org.junit.Assume.assumeTrue(
-            "Native Rust signer library not loaded in this environment: " +
-                (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "not found"),
-            com.example.network.NativeWalletSignerLibrary.isLoaded
-        )
+        val isCiEnvironment = System.getenv("CI")
+            ?.trim()
+            ?.let { it.isNotEmpty() && !it.equals("false", ignoreCase = true) && it != "0" }
+            ?: false
+        if (!isCiEnvironment) {
+            org.junit.Assume.assumeTrue(
+                "Skipping native Rust signer test because CI is not set (library not loaded: " +
+                    (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "not found") + ")",
+                com.example.network.NativeWalletSignerLibrary.isLoaded
+            )
+        }
         assertTrue(
-            "Expected native Kaspa Rust signer to be loaded",
+            "Expected native Kaspa Rust signer to be loaded; loader failure: " +
+                (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "unknown"),
             CryptoUtils.isNativeSignerLoaded()
         )
         assertTrue(
-            "Expected native EVM Rust signer to be loaded",
+            "Expected native EVM Rust signer to be loaded; loader failure: " +
+                (com.example.network.NativeWalletSignerLibrary.loadFailure ?: "unknown"),
             EvmWalletEngine.isNativeSignerLoaded()
         )
 
@@ -689,6 +697,26 @@ class DappSigningAndBackupAuditTest {
             passphrase = ""
         )
         assertFalse(CryptoUtils.verifyTransaction(txPayload, sigHex, wrongIdentity.publicKeyBytes))
+    }
+
+    @Test
+    fun keystoreCiphertextRecognitionAndFailClosedNativeSignerCheckWork() {
+        assertTrue(CryptoUtils.isHardwareKeystoreCiphertext("hw1:abc"))
+        assertTrue(CryptoUtils.isHardwareKeystoreCiphertext("hw2:abc"))
+        assertTrue(CryptoUtils.isHardwareKeystoreCiphertext("hw2a:abc"))
+        assertFalse(CryptoUtils.isHardwareKeystoreCiphertext("plain words here"))
+        assertFalse(CryptoUtils.isHardwareKeystoreCiphertext("hws1:site"))
+
+        val mnemonic = CryptoUtils.generateMnemonic()
+        val encrypted = CryptoUtils.encryptAes256(mnemonic, keyPhrase = "recovery-passphrase")
+        val decrypted = CryptoUtils.decryptAes256(encrypted, keyPhrase = "recovery-passphrase")
+        assertEquals(mnemonic, decrypted)
+
+        if (!com.example.network.NativeWalletSignerLibrary.isLoaded) {
+            assertThrows(IllegalStateException::class.java) {
+                com.example.network.NativeWalletSignerLibrary.requireLoaded("unit-test check")
+            }
+        }
     }
 }
 

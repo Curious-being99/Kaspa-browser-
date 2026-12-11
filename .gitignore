@@ -16,3 +16,5 @@
 local.properties
 .env
 debug.keystore
+app/src/main/jniLibs/*/libkaspawallet_signer.so
+app/src/test/jniLibs/linux-x86_64/libkaspawallet_signer.so

@@ -245,6 +245,10 @@ class DecentralViewModel(
     private val savedStateHandle: SavedStateHandle
 ) : AndroidViewModel(application) {
 
+    init {
+        CryptoUtils.initAppContext(application)
+    }
+
     class Kcc20BroadcastTimeoutException(
         val txId: String = "",
         message: String = KaspaWalletService.KCC20_BROADCAST_TIMEOUT_MESSAGE,
@@ -887,9 +891,10 @@ class DecentralViewModel(
 
     private fun saveDerivedWalletPassword(password: String, enableBiometrics: Boolean): Boolean {
         val salt = ByteArray(WALLET_PASSWORD_SALT_BYTES)
+        var derivedHash: ByteArray? = null
         return try {
             java.security.SecureRandom().nextBytes(salt)
-            val derivedHash = deriveWalletPasswordHash(password, salt, WALLET_PASSWORD_ITERATIONS)
+            derivedHash = deriveWalletPasswordHash(password, salt, WALLET_PASSWORD_ITERATIONS)
                 ?: return false
             securityPrefs.edit()
                 .putString("wallet_pwd_hash", android.util.Base64.encodeToString(derivedHash, android.util.Base64.NO_WRAP))
@@ -901,6 +906,9 @@ class DecentralViewModel(
             true
         } catch (_: Exception) {
             false
+        } finally {
+            salt.fill(0)
+            derivedHash?.fill(0)
         }
     }
 
@@ -970,13 +978,21 @@ class DecentralViewModel(
             val salt = try {
                 android.util.Base64.decode(saltEncoded, android.util.Base64.NO_WRAP)
             } catch (_: IllegalArgumentException) {
+                expectedHash.fill(0)
                 return false
             }
-            if (salt.size != WALLET_PASSWORD_SALT_BYTES || expectedHash.size != WALLET_PASSWORD_KEY_BYTES) {
-                return false
+            var derivedHash: ByteArray? = null
+            try {
+                if (salt.size != WALLET_PASSWORD_SALT_BYTES || expectedHash.size != WALLET_PASSWORD_KEY_BYTES) {
+                    return false
+                }
+                derivedHash = deriveWalletPasswordHash(password, salt, iterations) ?: return false
+                java.security.MessageDigest.isEqual(derivedHash, expectedHash)
+            } finally {
+                expectedHash.fill(0)
+                salt.fill(0)
+                derivedHash?.fill(0)
             }
-            val derivedHash = deriveWalletPasswordHash(password, salt, iterations) ?: return false
-            java.security.MessageDigest.isEqual(derivedHash, expectedHash)
         } else if (kdf.isNullOrBlank()) {
             val legacyHash = CryptoUtils.sha256(password + LEGACY_WALLET_PASSWORD_SALT)
             val legacyMatches = java.security.MessageDigest.isEqual(
@@ -3857,7 +3873,7 @@ class DecentralViewModel(
                         isActive = false,
                         accountType = "DECENTRALIZED_NATIVE"
                     )
-                    require(generated.seedPhrase.startsWith("hw1:")) {
+                    require(CryptoUtils.isHardwareKeystoreCiphertext(generated.seedPhrase)) {
                         "Android Keystore encryption is required for a replacement wallet. Nothing was transferred."
                     }
                     require(generated.kaspaAddress.startsWith("$prefix:")) {

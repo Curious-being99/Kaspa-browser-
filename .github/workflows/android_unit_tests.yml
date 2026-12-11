@@ -105,7 +105,7 @@ jobs:
           set -euo pipefail
           export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264"
           export CARGO_NDK_ANDROID_PLATFORM=24
-          cargo ndk -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
       - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.7.0'

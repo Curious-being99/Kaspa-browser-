@@ -312,9 +312,206 @@ object CryptoUtils {
 
     private const val ANDROID_KEYSTORE_NAME = "AndroidKeyStore"
     private const val MASTER_KEY_ALIAS = "KaspaWalletMasterKey_v1"
+    private const val MASTER_KEY_V2_ALIAS = "KaspaWalletMasterKey_v2"
+    private const val MASTER_KEY_V2_AUTH_ALIAS = "KaspaWalletMasterKey_v2_auth"
     private const val HARDWARE_KEY_PREFIX = "hw1:"
+    private const val HARDWARE_KEY_V2_PREFIX = "hw2:"
+    private const val HARDWARE_KEY_V2_AUTH_PREFIX = "hw2a:"
     private const val SITE_ISOLATED_HW_PREFIX = "hws1:"
     private const val SITE_ISOLATED_SW_PREFIX = "sws1:"
+    private const val KEYSTORE_USER_AUTH_VALIDITY_SECONDS = 300
+
+    private val appContextRef = java.util.concurrent.atomic.AtomicReference<android.content.Context?>(null)
+    @Volatile
+    private var strongBoxSupportCache: Boolean? = null
+
+    fun initAppContext(context: android.content.Context) {
+        appContextRef.compareAndSet(null, context.applicationContext)
+    }
+
+    fun isHardwareKeystoreCiphertext(cipherText: String): Boolean =
+        cipherText.startsWith(HARDWARE_KEY_PREFIX) ||
+            cipherText.startsWith(HARDWARE_KEY_V2_PREFIX) ||
+            cipherText.startsWith(HARDWARE_KEY_V2_AUTH_PREFIX)
+
+    data class KeystoreSecurityStatus(
+        val keyAlias: String,
+        val keyAvailable: Boolean,
+        val isHardwareBacked: Boolean,
+        val isStrongBoxBacked: Boolean,
+        val userAuthenticationRequired: Boolean,
+        val unlockedDeviceRequired: Boolean
+    )
+
+    private fun isDeviceLockSecure(): Boolean {
+        val ctx = appContextRef.get() ?: return false
+        return try {
+            val km = ctx.getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
+            km?.isDeviceSecure == true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun isStrongBoxHardwareAvailable(): Boolean {
+        strongBoxSupportCache?.let { return it }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            strongBoxSupportCache = false
+            return false
+        }
+        val ctx = appContextRef.get()
+        if (ctx != null) {
+            val hasFeature = runCatching {
+                ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+            }.getOrDefault(false)
+            if (!hasFeature) {
+                strongBoxSupportCache = false
+                return false
+            }
+        }
+        return true
+    }
+
+    private fun getExistingHardwareKey(alias: String): javax.crypto.SecretKey? {
+        return try {
+            val keyStore = java.security.KeyStore.getInstance(ANDROID_KEYSTORE_NAME).apply { load(null) }
+            if (keyStore.containsAlias(alias)) {
+                (keyStore.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry)?.secretKey
+            } else {
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun buildKeyGenSpecV2(
+        alias: String,
+        useStrongBox: Boolean,
+        requireUserAuth: Boolean
+    ): android.security.keystore.KeyGenParameterSpec {
+        val builder = android.security.keystore.KeyGenParameterSpec.Builder(
+            alias,
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setRandomizedEncryptionRequired(true)
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            if (isDeviceLockSecure()) {
+                builder.setUnlockedDeviceRequired(true)
+            }
+            if (useStrongBox) {
+                builder.setIsStrongBoxBacked(true)
+            }
+        }
+        if (requireUserAuth && isDeviceLockSecure()) {
+            builder.setUserAuthenticationRequired(true)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                builder.setInvalidatedByBiometricEnrollment(false)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(
+                    KEYSTORE_USER_AUTH_VALIDITY_SECONDS,
+                    android.security.keystore.KeyProperties.AUTH_BIOMETRIC_STRONG or
+                        android.security.keystore.KeyProperties.AUTH_DEVICE_CREDENTIAL
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                builder.setUserAuthenticationValidityDurationSeconds(KEYSTORE_USER_AUTH_VALIDITY_SECONDS)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun getOrCreateHardwareKeyV2(requireUserAuth: Boolean = false): Pair<String, javax.crypto.SecretKey>? {
+        val canAuthBind = requireUserAuth && isDeviceLockSecure()
+        val alias = if (canAuthBind) MASTER_KEY_V2_AUTH_ALIAS else MASTER_KEY_V2_ALIAS
+        val prefix = if (canAuthBind) HARDWARE_KEY_V2_AUTH_PREFIX else HARDWARE_KEY_V2_PREFIX
+
+        getExistingHardwareKey(alias)?.let { return prefix to it }
+
+        return try {
+            val keyGen = javax.crypto.KeyGenerator.getInstance(
+                android.security.keystore.KeyProperties.KEY_ALGORITHM_AES,
+                ANDROID_KEYSTORE_NAME
+            )
+            if (isStrongBoxHardwareAvailable()) {
+                try {
+                    keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = true, requireUserAuth = canAuthBind))
+                    val key = keyGen.generateKey()
+                    strongBoxSupportCache = true
+                    return prefix to key
+                } catch (e: Throwable) {
+                    val isStrongBoxUnavailable =
+                        (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                            e is android.security.keystore.StrongBoxUnavailableException) ||
+                            e is java.security.ProviderException
+                    if (isStrongBoxUnavailable) {
+                        strongBoxSupportCache = false
+                    } else {
+                        throw e
+                    }
+                }
+            }
+            keyGen.init(buildKeyGenSpecV2(alias, useStrongBox = false, requireUserAuth = canAuthBind))
+            prefix to keyGen.generateKey()
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun evaluateKeystoreSecurity(alias: String = MASTER_KEY_V2_ALIAS): KeystoreSecurityStatus {
+        val key = getExistingHardwareKey(alias)
+            ?: return KeystoreSecurityStatus(
+                keyAlias = alias,
+                keyAvailable = false,
+                isHardwareBacked = false,
+                isStrongBoxBacked = false,
+                userAuthenticationRequired = false,
+                unlockedDeviceRequired = false
+            )
+        return try {
+            val factory = javax.crypto.SecretKeyFactory.getInstance(key.algorithm, ANDROID_KEYSTORE_NAME)
+            val info = factory.getKeySpec(key, android.security.keystore.KeyInfo::class.java) as android.security.keystore.KeyInfo
+            val strongBox = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                info.securityLevel == android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX
+            } else {
+                false
+            }
+            val hardwareBacked = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                info.securityLevel == android.security.keystore.KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                    info.securityLevel == android.security.keystore.KeyProperties.SECURITY_LEVEL_STRONGBOX
+            } else {
+                @Suppress("DEPRECATION")
+                info.isInsideSecureHardware
+            }
+            val unlockedRequired = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                isDeviceLockSecure() && alias != MASTER_KEY_ALIAS
+            } else {
+                false
+            }
+            KeystoreSecurityStatus(
+                keyAlias = alias,
+                keyAvailable = true,
+                isHardwareBacked = hardwareBacked,
+                isStrongBoxBacked = strongBox,
+                userAuthenticationRequired = info.isUserAuthenticationRequired,
+                unlockedDeviceRequired = unlockedRequired
+            )
+        } catch (_: Throwable) {
+            KeystoreSecurityStatus(
+                keyAlias = alias,
+                keyAvailable = true,
+                isHardwareBacked = false,
+                isStrongBoxBacked = false,
+                userAuthenticationRequired = false,
+                unlockedDeviceRequired = false
+            )
+        }
+    }
 
     private fun getOrCreateHardwareKey(): javax.crypto.SecretKey? {
         return try {
@@ -342,67 +539,139 @@ object CryptoUtils {
         }
     }
 
-    fun encryptAes256(plainText: String, keyPhrase: String = ""): String {
-        val hwKey = getOrCreateHardwareKey()
-        if (hwKey != null) {
+    private fun encryptWithHardwareKey(
+        plainBytes: ByteArray,
+        prefix: String,
+        hwKey: javax.crypto.SecretKey
+    ): String {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, hwKey)
+        val iv = cipher.iv
+        val encrypted = cipher.doFinal(plainBytes)
+        val combined = ByteArray(iv.size + encrypted.size)
+        return try {
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            prefix + encodeBase64(combined)
+        } finally {
+            iv.fill(0)
+            encrypted.fill(0)
+            combined.fill(0)
+        }
+    }
+
+    private fun decryptWithHardwareKey(
+        rawBase64: String,
+        hwKey: javax.crypto.SecretKey
+    ): String {
+        val combined = decodeBase64(rawBase64)
+        if (combined.size < 12) {
+            combined.fill(0)
+            throw IllegalArgumentException("Invalid cipher text length")
+        }
+        val iv = ByteArray(12)
+        val encryptedSize = combined.size - 12
+        val encrypted = ByteArray(encryptedSize)
+        return try {
+            System.arraycopy(combined, 0, iv, 0, 12)
+            System.arraycopy(combined, 12, encrypted, 0, encryptedSize)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            val gcmSpec = javax.crypto.spec.GCMParameterSpec(128, iv)
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, hwKey, gcmSpec)
+            val decryptedBytes = cipher.doFinal(encrypted)
             try {
-                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, hwKey)
-                val iv = cipher.iv
-                val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-                val combined = ByteArray(iv.size + encrypted.size)
+                String(decryptedBytes, Charsets.UTF_8)
+            } finally {
+                decryptedBytes.fill(0)
+            }
+        } catch (authError: android.security.keystore.UserNotAuthenticatedException) {
+            throw IllegalStateException(
+                "Device biometric or PIN authentication is required to unlock the Keystore wallet key",
+                authError
+            )
+        } catch (invalidatedError: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            throw IllegalStateException(
+                "Keystore wallet key was invalidated after device lock changes; restore wallet with recovery phrase",
+                invalidatedError
+            )
+        } finally {
+            iv.fill(0)
+            encrypted.fill(0)
+            combined.fill(0)
+        }
+    }
+
+    fun encryptAes256(
+        plainText: String,
+        keyPhrase: String = "",
+        requireUserAuth: Boolean = false
+    ): String {
+        val plainBytes = plainText.toByteArray(Charsets.UTF_8)
+        try {
+            val v2Entry = getOrCreateHardwareKeyV2(requireUserAuth = requireUserAuth)
+            if (v2Entry != null) {
+                try {
+                    return encryptWithHardwareKey(plainBytes, v2Entry.first, v2Entry.second)
+                } catch (_: Throwable) {}
+            }
+
+            val hwKey = getOrCreateHardwareKey()
+            if (hwKey != null) {
+                try {
+                    return encryptWithHardwareKey(plainBytes, HARDWARE_KEY_PREFIX, hwKey)
+                } catch (_: Throwable) {}
+            }
+
+            // Fail closed when Android Keystore is unavailable. Never encrypt wallet secrets
+            // with a source-code-known fallback key. Explicit phrases are retained only for
+            // controlled legacy/test workflows; production callers must use the Keystore.
+            require(keyPhrase.isNotBlank()) {
+                "Android Keystore is unavailable; refusing to encrypt wallet secrets with a fallback key"
+            }
+            val keyPhraseBytes = keyPhrase.toByteArray(Charsets.UTF_8)
+            val keyBytes = try {
+                sha256Raw(keyPhraseBytes)
+            } finally {
+                keyPhraseBytes.fill(0)
+            }
+            val iv = ByteArray(12)
+            java.security.SecureRandom().nextBytes(iv)
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            val keySpec = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
+            val gcmSpec = javax.crypto.spec.GCMParameterSpec(128, iv)
+            cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec, gcmSpec)
+            val encrypted = cipher.doFinal(plainBytes)
+            val combined = ByteArray(iv.size + encrypted.size)
+            return try {
                 System.arraycopy(iv, 0, combined, 0, iv.size)
                 System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-                return HARDWARE_KEY_PREFIX + encodeBase64(combined)
-            } catch (_: Throwable) {}
+                encodeBase64(combined)
+            } finally {
+                keyBytes.fill(0)
+                iv.fill(0)
+                encrypted.fill(0)
+                combined.fill(0)
+            }
+        } finally {
+            plainBytes.fill(0)
         }
-
-        // Fail closed when Android Keystore is unavailable. Never encrypt wallet secrets
-        // with a source-code-known fallback key. Explicit phrases are retained only for
-        // controlled legacy/test workflows; production callers must use the Keystore.
-        require(keyPhrase.isNotBlank()) {
-            "Android Keystore is unavailable; refusing to encrypt wallet secrets with a fallback key"
-        }
-        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-        val keyBytes = sha256Raw(keyPhrase.toByteArray(Charsets.UTF_8))
-        val keySpec = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
-
-        val secureRandom = java.security.SecureRandom()
-        val iv = ByteArray(12)
-        secureRandom.nextBytes(iv)
-
-        val gcmSpec = javax.crypto.spec.GCMParameterSpec(128, iv)
-        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, keySpec, gcmSpec)
-
-        val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-
-        val combined = ByteArray(iv.size + encrypted.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-
-        return encodeBase64(combined)
     }
 
     fun decryptAes256(cipherTextBase64: String, keyPhrase: String = ""): String {
+        if (cipherTextBase64.startsWith(HARDWARE_KEY_V2_AUTH_PREFIX)) {
+            val hwKey = getExistingHardwareKey(MASTER_KEY_V2_AUTH_ALIAS)
+                ?: throw IllegalStateException("Authenticated Keystore wallet key is unavailable")
+            return decryptWithHardwareKey(cipherTextBase64.removePrefix(HARDWARE_KEY_V2_AUTH_PREFIX), hwKey)
+        }
+        if (cipherTextBase64.startsWith(HARDWARE_KEY_V2_PREFIX)) {
+            val hwKey = getExistingHardwareKey(MASTER_KEY_V2_ALIAS)
+                ?: throw IllegalStateException("Hardened Keystore wallet key is unavailable")
+            return decryptWithHardwareKey(cipherTextBase64.removePrefix(HARDWARE_KEY_V2_PREFIX), hwKey)
+        }
         if (cipherTextBase64.startsWith(HARDWARE_KEY_PREFIX)) {
             val hwKey = getOrCreateHardwareKey()
             if (hwKey != null) {
-                val rawBase64 = cipherTextBase64.removePrefix(HARDWARE_KEY_PREFIX)
-                val combined = decodeBase64(rawBase64)
-                if (combined.size < 12) {
-                    throw IllegalArgumentException("Invalid cipher text length")
-                }
-                val iv = ByteArray(12)
-                System.arraycopy(combined, 0, iv, 0, 12)
-                val encryptedSize = combined.size - 12
-                val encrypted = ByteArray(encryptedSize)
-                System.arraycopy(combined, 12, encrypted, 0, encryptedSize)
-
-                val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
-                val gcmSpec = javax.crypto.spec.GCMParameterSpec(128, iv)
-                cipher.init(javax.crypto.Cipher.DECRYPT_MODE, hwKey, gcmSpec)
-                val decryptedBytes = cipher.doFinal(encrypted)
-                return String(decryptedBytes, Charsets.UTF_8)
+                return decryptWithHardwareKey(cipherTextBase64.removePrefix(HARDWARE_KEY_PREFIX), hwKey)
             }
         }
 
@@ -414,6 +683,7 @@ object CryptoUtils {
         val cleanCipher = cipherTextBase64.removePrefix(HARDWARE_KEY_PREFIX)
         val combined = decodeBase64(cleanCipher)
         if (combined.size < 12) {
+            combined.fill(0)
             throw IllegalArgumentException("Invalid cipher text length")
         }
 
@@ -424,7 +694,12 @@ object CryptoUtils {
         val encrypted = ByteArray(encryptedSize)
         System.arraycopy(combined, 12, encrypted, 0, encryptedSize)
 
-        val keyBytes = sha256Raw(keyPhrase.toByteArray(Charsets.UTF_8))
+        val keyPhraseBytes = keyPhrase.toByteArray(Charsets.UTF_8)
+        val keyBytes = try {
+            sha256Raw(keyPhraseBytes)
+        } finally {
+            keyPhraseBytes.fill(0)
+        }
         try {
             val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
             val keySpec = javax.crypto.spec.SecretKeySpec(keyBytes, "AES")
@@ -832,6 +1107,9 @@ object CryptoUtils {
         prefix: String = "kaspa",
         passphrase: String = ""
     ): KaspaPublicIdentity {
+        if (!isSignerNativeLoaded && NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            NativeWalletSignerLibrary.requireLoaded("Kaspa identity derivation")
+        }
         val decryptedSeed = getDecryptedSeed(seedPhrase)
         if (isSignerNativeLoaded) {
             val mBytes = decryptedSeed.toByteArray(Charsets.UTF_8)
@@ -850,12 +1128,18 @@ object CryptoUtils {
                             kaspaAddress = addr
                         )
                     }
+                    throw IllegalStateException("Malformed native Kaspa identity response")
                 }
-            } catch (_: Throwable) {
+                throw IllegalStateException(
+                    res.removePrefix("ERR:").ifBlank { "Native Kaspa identity derivation failed" }
+                )
             } finally {
                 mBytes.fill(0)
                 pBytes.fill(0)
             }
+        }
+        check(!NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            "Production Kotlin identity derivation fallback is disabled"
         }
         val kp = deriveKaspaKeyPair(decryptedSeed, prefix = prefix, passphrase = passphrase)
         return try {
@@ -901,6 +1185,9 @@ object CryptoUtils {
         isAuthorizedMigration: Boolean = false,
         block: (KaspaSighashSigner) -> T
     ): T {
+        if (!isSignerNativeLoaded && NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            NativeWalletSignerLibrary.requireLoaded("Kaspa transaction/message signing")
+        }
         val authorizedSeed = getDecryptedSeedForSigning(
             seedPhrase,
             isAuthorizedMigration = isAuthorizedMigration
@@ -969,6 +1256,9 @@ object CryptoUtils {
             }
         }
 
+        check(!NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
+            "Production Kotlin signing fallback is disabled"
+        }
         val kp = deriveKaspaKeyPair(
             authorizedSeed,
             prefix = prefix,
@@ -1556,24 +1846,48 @@ object CryptoUtils {
     }
 
     fun signMessage(message: String, seedPhrase: String, passphrase: String = ""): String {
-        return withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
-            signer.signPersonalMessage(message.toByteArray(Charsets.UTF_8))
+        val msgBytes = message.toByteArray(Charsets.UTF_8)
+        return try {
+            withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
+                signer.signPersonalMessage(msgBytes)
+            }
+        } finally {
+            msgBytes.fill(0)
         }
     }
 
     fun verifyMessage(message: String, signatureHex: String, pubKey32Bytes: ByteArray): Boolean {
-        return verifyKaspaPersonalMessage(signatureHex, message.toByteArray(Charsets.UTF_8), pubKey32Bytes)
+        val msgBytes = message.toByteArray(Charsets.UTF_8)
+        return try {
+            verifyKaspaPersonalMessage(signatureHex, msgBytes, pubKey32Bytes)
+        } finally {
+            msgBytes.fill(0)
+        }
     }
 
     fun signTransaction(txPayload: String, seedPhrase: String, passphrase: String = ""): String {
-        val sighash = kaspaTransactionSigningHash(txPayload.toByteArray(Charsets.UTF_8))
-        return withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
-            signer.signSighash(sighash)
+        val payloadBytes = txPayload.toByteArray(Charsets.UTF_8)
+        val sighash = try {
+            kaspaTransactionSigningHash(payloadBytes)
+        } finally {
+            payloadBytes.fill(0)
+        }
+        return try {
+            withEphemeralKaspaSigner(seedPhrase = seedPhrase, passphrase = passphrase) { signer ->
+                signer.signSighash(sighash)
+            }
+        } finally {
+            sighash.fill(0)
         }
     }
 
     fun verifyTransaction(txPayload: String, signatureHex: String, pubKey32Bytes: ByteArray): Boolean {
-        return verifyKaspaTransaction(signatureHex, txPayload.toByteArray(Charsets.UTF_8), pubKey32Bytes)
+        val payloadBytes = txPayload.toByteArray(Charsets.UTF_8)
+        return try {
+            verifyKaspaTransaction(signatureHex, payloadBytes, pubKey32Bytes)
+        } finally {
+            payloadBytes.fill(0)
+        }
     }
 
     fun hasLegacyMnemonicFingerprint(decryptedSeed: String): Boolean {

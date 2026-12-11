@@ -130,24 +130,15 @@ android {
     }
   }
 
-  // Use exactly one signer JNI source directory. CI builds all Android ABIs
-  // into build/rustJniLibs; local builds can use the checked-in JNI libraries.
-  // Never merge both directories because they contain the same library paths.
+  // Package ONLY the freshly built Rust signer JNI libraries from build/rustJniLibs.
+  // Never fall back to checked-in src/main/jniLibs binaries.
   val generatedSignerJniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
   val signerAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-  val generatedSignerLibrariesComplete = signerAbis.all { abi ->
-    file("$generatedSignerJniDir/$abi/libkaspawallet_signer.so").isFile
-  }
-  val selectedSignerJniDir = if (generatedSignerLibrariesComplete) {
-    generatedSignerJniDir
-  } else {
-    file("src/main/jniLibs")
-  }
 
   sourceSets {
     getByName("main") {
       // Replace Android's default JNI directory; srcDir() would append to it.
-      jniLibs.setSrcDirs(listOf(selectedSignerJniDir))
+      jniLibs.setSrcDirs(listOf(generatedSignerJniDir))
     }
   }
   val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
@@ -265,14 +256,150 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
+abstract class CargoBuildRustSignerTask : DefaultTask() {
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustManifestDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputJniDir: DirectoryProperty
+
+    @TaskAction
+    fun buildNativeSigners() {
+        val outDir = outputJniDir.get().asFile
+        val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val cargoManifest = File(rustManifestDir.get().asFile, "Cargo.toml")
+        val rustSource = File(rustManifestDir.get().asFile, "src/lib.rs")
+        val newestInputMillis = maxOf(
+            if (cargoManifest.isFile) cargoManifest.lastModified() else 0L,
+            if (rustSource.isFile) rustSource.lastModified() else 0L
+        )
+        val allUpToDate = requiredAbis.all { abi ->
+            val so = File(outDir, "$abi/libkaspawallet_signer.so")
+            so.isFile && so.length() > 0L && so.lastModified() >= newestInputMillis
+        }
+        if (allUpToDate) {
+            return
+        }
+
+        val cargoCandidates = sequenceOf(
+            System.getenv("CARGO_HOME")?.let { File(it, "bin/cargo") },
+            File(System.getProperty("user.home"), ".cargo/bin/cargo"),
+            System.getenv("PATH")?.split(File.pathSeparator)?.map { File(it, "cargo") }?.firstOrNull { it.canExecute() }
+        ).filterNotNull().firstOrNull { it.isFile && it.canExecute() }
+
+        val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+        val ndkDir = sequenceOf(
+            System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let(::File),
+            System.getenv("ANDROID_NDK_ROOT")?.takeIf { it.isNotBlank() }?.let(::File),
+            sdkRoot?.takeIf { it.isNotBlank() }?.let { root ->
+                File(root, "ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+            }
+        ).filterNotNull().firstOrNull { it.isDirectory }
+
+        if (cargoCandidates == null || ndkDir == null) {
+            logger.info(
+                "Skipping cargo ndk build for kaspawallet-signer " +
+                    "(cargo=${cargoCandidates != null}, ndk=${ndkDir != null})."
+            )
+            return
+        }
+
+        outDir.mkdirs()
+        val hasCargoNdk = runCatching {
+            execOperations.exec {
+                commandLine(cargoCandidates.absolutePath, "ndk", "--version")
+                isIgnoreExitValue = true
+            }.exitValue == 0
+        }.getOrDefault(false)
+
+        if (!hasCargoNdk) {
+            logger.info("Skipping cargo ndk build: cargo-ndk subcommand is not installed.")
+            return
+        }
+
+        execOperations.exec {
+            environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
+            environment("CARGO_NDK_ANDROID_PLATFORM", "24")
+            commandLine(
+                cargoCandidates.absolutePath,
+                "ndk",
+                "-t", "arm64-v8a",
+                "-t", "armeabi-v7a",
+                "-t", "x86_64",
+                "-o", outDir.absolutePath,
+                "build",
+                "--release",
+                "--manifest-path", cargoManifest.absolutePath
+            )
+        }
+    }
+}
+
+val cargoBuildRustSigner = tasks.register<CargoBuildRustSignerTask>("cargoBuildRustSigner") {
+    group = "build"
+    description = "Compiles the kaspawallet-signer Rust crate for arm64-v8a, armeabi-v7a, and x86_64."
+    rustManifestDir.set(rootProject.layout.projectDirectory.dir("kaspawallet-signer"))
+    outputJniDir.set(layout.buildDirectory.dir("rustJniLibs"))
+}
+
+val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
+    group = "verification"
+    description = "Fails the build if build/rustJniLibs is missing any required kaspawallet_signer ABI."
+    dependsOn(cargoBuildRustSigner)
+    val jniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+    val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    val isCiEnvironment = System.getenv("CI")
+        ?.trim()
+        ?.let { it.isNotEmpty() && !it.equals("false", ignoreCase = true) && it != "0" }
+        ?: false
+    val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
+    val hasNdkInstalled = !sdkRoot.isNullOrBlank() &&
+        File(sdkRoot, "ndk").listFiles()?.isNotEmpty() == true
+    val isReleaseBuild = gradle.startParameter.taskNames.any { taskName ->
+        taskName.contains("release", ignoreCase = true) ||
+            taskName.contains("bundle", ignoreCase = true)
+    }
+    doLast {
+        val presentAbis = requiredAbis.filter { abi ->
+            val libFile = File(jniDir, "$abi/libkaspawallet_signer.so")
+            libFile.isFile && libFile.length() > 0L
+        }
+        val missingAbis = requiredAbis - presentAbis.toSet()
+        if (missingAbis.isNotEmpty()) {
+            val message =
+                "Missing Rust wallet signer JNI library in ${jniDir.absolutePath} for ABI(s): " +
+                    "${missingAbis.joinToString(", ")}. " +
+                    "Build all three ABIs before assembling the app: " +
+                    "cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml"
+            if (isCiEnvironment || hasNdkInstalled || isReleaseBuild || presentAbis.isNotEmpty()) {
+                throw GradleException(message)
+            } else {
+                logger.warn(
+                    "$message (Allowing NDK-less local debug build because CI is not set and no Android NDK is installed.)"
+                )
+            }
+        }
+    }
+}
+
+tasks.matching {
+    it.name.startsWith("merge") && it.name.endsWith("JniLibFolders")
+}.configureEach {
+    dependsOn(verifyRustSignerJniLibs)
+}
+
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    val existingLibPath = systemProperties["java.library.path"] as? String ?: ""
-    // Cargo writes the host JNI library to the repository-level target directory in CI.
-    // In local builds, fall back to the bundled test jniLibs so no 1.3GB target/ cache is required.
+    // Cargo writes the host JNI library to the repository-level target directory,
+    // or CI copies it to app/build/testRustJniLibs/linux-x86_64/.
     val hostSignerLibrary = sequenceOf(
         rootProject.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"),
-        file("src/test/jniLibs/linux-x86_64/libkaspawallet_signer.so")
-    ).firstOrNull { it.isFile } ?: file("src/test/jniLibs/linux-x86_64/libkaspawallet_signer.so")
+        layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    ).firstOrNull { it.isFile }
+        ?: rootProject.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so")
 
     systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
     // Use the exact file path; System.load() does not depend on a cached java.library.path.

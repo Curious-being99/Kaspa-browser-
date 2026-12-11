@@ -42,4 +42,19 @@ internal object NativeWalletSignerLibrary {
 
     val loadFailure: String?
         get() = loadResult.failure
+
+    fun isCiEnvironment(): Boolean = System.getenv("CI")
+        ?.trim()
+        ?.let { it.isNotEmpty() && !it.equals("false", ignoreCase = true) && it != "0" }
+        ?: false
+
+    fun isProductionNativeSignerRequired(): Boolean =
+        !com.example.BuildConfig.DEBUG || isCiEnvironment()
+
+    fun requireLoaded(operation: String = "wallet signing") {
+        check(isLoaded) {
+            "Native Rust wallet signer is required for $operation and failed to load: " +
+                (loadFailure ?: "library unavailable")
+        }
+    }
 }

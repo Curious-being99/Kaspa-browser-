@@ -11,7 +11,9 @@ import javax.crypto.spec.GCMParameterSpec
 
 internal object EvmPassphraseVault {
     private const val KEYSTORE = "AndroidKeyStore"
-    private const val KEY_ALIAS = "kaspa_browser_evm_passphrase_v1"
+    private const val KEY_ALIAS_V1 = "kaspa_browser_evm_passphrase_v1"
+    private const val KEY_ALIAS_V2 = "kaspa_browser_evm_passphrase_v2"
+    private const val V2_PREFIX = "v2:"
     private const val PREFS = "evm_passphrase_vault"
     private const val IV_SIZE = 12
 
@@ -23,31 +25,61 @@ internal object EvmPassphraseVault {
             prefs.edit().remove(key).apply()
             return
         }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
-        val encrypted = cipher.doFinal(passphrase.toByteArray(Charsets.UTF_8))
-        val iv = cipher.iv
-        require(iv.size == IV_SIZE)
-        val combined = ByteArray(iv.size + encrypted.size)
-        System.arraycopy(iv, 0, combined, 0, iv.size)
-        System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
-        prefs.edit().putString(key, android.util.Base64.encodeToString(combined, android.util.Base64.NO_WRAP)).apply()
+        val plainBytes = passphrase.toByteArray(Charsets.UTF_8)
+        var iv = ByteArray(0)
+        var encrypted = ByteArray(0)
+        var combined = ByteArray(0)
+        try {
+            val (prefix, secretKey) = getOrCreatePreferredKey(context)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey)
+            encrypted = cipher.doFinal(plainBytes)
+            iv = cipher.iv
+            require(iv.size == IV_SIZE)
+            combined = ByteArray(iv.size + encrypted.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
+            val encoded = prefix + android.util.Base64.encodeToString(combined, android.util.Base64.NO_WRAP)
+            prefs.edit().putString(key, encoded).apply()
+        } finally {
+            plainBytes.fill(0)
+            iv.fill(0)
+            encrypted.fill(0)
+            combined.fill(0)
+        }
     }
 
     @Synchronized
     fun load(context: Context, accountId: String): String {
-        val encoded = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(preferenceKey(accountId), null) ?: return ""
+        val isV2 = raw.startsWith(V2_PREFIX)
+        val encoded = if (isV2) raw.removePrefix(V2_PREFIX) else raw
+        var combined = ByteArray(0)
+        var iv = ByteArray(0)
+        var ciphertext = ByteArray(0)
+        var decrypted = ByteArray(0)
         return try {
-            val combined = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
+            combined = android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP)
             require(combined.size > IV_SIZE)
-            val iv = combined.copyOfRange(0, IV_SIZE)
-            val ciphertext = combined.copyOfRange(IV_SIZE, combined.size)
+            iv = combined.copyOfRange(0, IV_SIZE)
+            ciphertext = combined.copyOfRange(IV_SIZE, combined.size)
+            val key = if (isV2) {
+                getExistingKey(KEY_ALIAS_V2) ?: getOrCreateKeyV2(context)
+            } else {
+                getOrCreateLegacyKey()
+            }
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            decrypted = cipher.doFinal(ciphertext)
+            String(decrypted, Charsets.UTF_8)
         } catch (_: Exception) {
             throw IllegalStateException("Saved EVM passphrase could not be decrypted; re-enter it to continue")
+        } finally {
+            combined.fill(0)
+            iv.fill(0)
+            ciphertext.fill(0)
+            decrypted.fill(0)
         }
     }
 
@@ -89,13 +121,71 @@ internal object EvmPassphraseVault {
         return "passphrase_" + digest.joinToString("") { "%02x".format(it) }
     }
 
-    private fun getOrCreateKey(): SecretKey {
+    private fun getExistingKey(alias: String): SecretKey? =
+        runCatching {
+            val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            store.getKey(alias, null) as? SecretKey
+        }.getOrNull()
+
+    private fun getOrCreatePreferredKey(context: Context): Pair<String, SecretKey> {
+        return runCatching { V2_PREFIX to getOrCreateKeyV2(context) }
+            .getOrElse { "" to getOrCreateLegacyKey() }
+    }
+
+    private fun getOrCreateKeyV2(context: Context): SecretKey {
+        getExistingKey(KEY_ALIAS_V2)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+        val isDeviceSecure = runCatching {
+            (context.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isDeviceSecure == true
+        }.getOrDefault(false)
+        val hasStrongBox = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+            runCatching {
+                context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+            }.getOrDefault(false)
+
+        fun buildSpec(useStrongBox: Boolean): KeyGenParameterSpec {
+            val builder = KeyGenParameterSpec.Builder(
+                KEY_ALIAS_V2,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                if (isDeviceSecure) {
+                    builder.setUnlockedDeviceRequired(true)
+                }
+                if (useStrongBox) {
+                    builder.setIsStrongBoxBacked(true)
+                }
+            }
+            return builder.build()
+        }
+
+        if (hasStrongBox) {
+            try {
+                generator.init(buildSpec(useStrongBox = true))
+                return generator.generateKey()
+            } catch (e: Throwable) {
+                val isStrongBoxUnavailable =
+                    (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P &&
+                        e is android.security.keystore.StrongBoxUnavailableException) ||
+                        e is java.security.ProviderException
+                if (!isStrongBoxUnavailable) throw e
+            }
+        }
+        generator.init(buildSpec(useStrongBox = false))
+        return generator.generateKey()
+    }
+
+    private fun getOrCreateLegacyKey(): SecretKey {
         val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+        (store.getKey(KEY_ALIAS_V1, null) as? SecretKey)?.let { return it }
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                KEY_ALIAS_V1,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)

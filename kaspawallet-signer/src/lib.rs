@@ -40,6 +40,28 @@ enum SessionKind {
     },
 }
 
+impl Drop for SessionKind {
+    fn drop(&mut self) {
+        match self {
+            SessionKind::Kaspa {
+                scalar,
+                pub_key,
+                pub_key_hex,
+                address,
+            } => {
+                scalar.zeroize();
+                pub_key.zeroize();
+                pub_key_hex.zeroize();
+                address.zeroize();
+            }
+            SessionKind::Evm { scalar, address } => {
+                scalar.zeroize();
+                address.zeroize();
+            }
+        }
+    }
+}
+
 struct EphemeralSession {
     created_at: Instant,
     kind: SessionKind,
@@ -52,9 +74,9 @@ fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
 }
 
 fn next_session_handle() -> Result<i64, &'static str> {
-    let mut bytes = [0u8; 8];
-    getrandom::getrandom(&mut bytes).map_err(|_| "OS CSPRNG unavailable for session handle")?;
-    let val = (i64::from_le_bytes(bytes) & i64::MAX).max(1);
+    let mut bytes = Zeroizing::new([0u8; 8]);
+    getrandom::getrandom(bytes.as_mut()).map_err(|_| "OS CSPRNG unavailable for session handle")?;
+    let val = (i64::from_le_bytes(*bytes) & i64::MAX).max(1);
     Ok(val)
 }
 
@@ -336,10 +358,12 @@ pub fn blake2b_256(data: &[u8], key: &[u8]) -> Result<[u8; 32], &'static str> {
     buf[buf_len..128].fill(0);
     compress(&mut h, &buf, t0, t1, true);
 
+    buf.zeroize();
     let mut out = [0u8; 32];
     for i in 0..4 {
         out[i * 8..(i + 1) * 8].copy_from_slice(&h[i].to_le_bytes());
     }
+    h.zeroize();
     Ok(out)
 }
 
@@ -376,10 +400,13 @@ fn derive_kaspa_materials(
         .map_err(|_| "Unexpected scalar length")?;
     let mut even_zeroizing = Zeroizing::new(even_arr);
 
-    let schnorr_field_bytes = FieldBytes::try_from(even_zeroizing.as_slice())
-        .map_err(|_| "Invalid BIP-340 private scalar length")?;
-    let signing_key = k256::schnorr::SigningKey::from_bytes(&schnorr_field_bytes)
+    let mut schnorr_field_bytes = Zeroizing::new(
+        FieldBytes::try_from(even_zeroizing.as_slice())
+            .map_err(|_| "Invalid BIP-340 private scalar length")?,
+    );
+    let signing_key = k256::schnorr::SigningKey::from_bytes(&*schnorr_field_bytes)
         .map_err(|_| "Failed to initialize BIP-340 Schnorr signing key")?;
+    schnorr_field_bytes.zeroize();
     let pub_key: [u8; 32] = signing_key
         .verifying_key()
         .to_bytes()
@@ -523,24 +550,33 @@ pub fn kaspa_sign_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'sta
     if sighash32.len() != 32 {
         return Err("Schnorr sighash must be exactly 32 bytes");
     }
-    let store = session_store()
+    let mut store = session_store()
         .lock()
         .map_err(|_| "Native signing store lock poisoned")?;
-    let session = store
-        .get(&handle)
-        .ok_or("Ephemeral signing session has already been closed and scrubbed")?;
-    if Instant::now().duration_since(session.created_at) > SESSION_TTL {
-        return Err("Ephemeral signing session has expired");
-    }
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => {
+            return Err(if had_handle {
+                "Ephemeral signing session has expired and been scrubbed"
+            } else {
+                "Ephemeral signing session has already been closed and scrubbed"
+            });
+        }
+    };
     let (scalar, pub_key) = match &session.kind {
         SessionKind::Kaspa { scalar, pub_key, .. } => (&scalar.0, pub_key),
         SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
     };
 
-    let schnorr_field_bytes = FieldBytes::try_from(scalar.as_slice())
-        .map_err(|_| "Invalid BIP-340 private scalar length")?;
-    let signing_key = k256::schnorr::SigningKey::from_bytes(&schnorr_field_bytes)
+    let mut schnorr_field_bytes = Zeroizing::new(
+        FieldBytes::try_from(scalar.as_slice())
+            .map_err(|_| "Invalid BIP-340 private scalar length")?,
+    );
+    let signing_key = k256::schnorr::SigningKey::from_bytes(&*schnorr_field_bytes)
         .map_err(|_| "Failed to reconstruct BIP-340 signing key")?;
+    schnorr_field_bytes.zeroize();
     let mut aux_rand = Zeroizing::new([0u8; 32]);
     getrandom::getrandom(aux_rand.as_mut()).map_err(|_| "OS CSPRNG unavailable for BIP-340 nonce")?;
     let signature = signing_key
@@ -570,15 +606,21 @@ pub fn evm_sign_raw_hash(handle: i64, hash32: &[u8]) -> Result<[u8; 65], &'stati
     if hash32.len() != 32 {
         return Err("EVM prehash must be exactly 32 bytes");
     }
-    let store = session_store()
+    let mut store = session_store()
         .lock()
         .map_err(|_| "Native signing store lock poisoned")?;
-    let session = store
-        .get(&handle)
-        .ok_or("Ephemeral EVM signing session has already been closed")?;
-    if Instant::now().duration_since(session.created_at) > SESSION_TTL {
-        return Err("Ephemeral EVM signing session has expired");
-    }
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => {
+            return Err(if had_handle {
+                "Ephemeral EVM signing session has expired and been scrubbed"
+            } else {
+                "Ephemeral EVM signing session has already been closed"
+            });
+        }
+    };
     let scalar = match &session.kind {
         SessionKind::Evm { scalar, .. } => &scalar.0,
         SessionKind::Kaspa { .. } => return Err("Handle does not refer to an EVM signing session"),
@@ -720,7 +762,7 @@ pub fn close_session(handle: i64) -> bool {
             return jni_result_string(&mut env, Err("Sighash byte array cannot be null"));
         }
         let bytes = match env.convert_byte_array(&sighash32) {
-            Ok(b) => b,
+            Ok(b) => Zeroizing::new(b),
             Err(_) => return jni_result_string(&mut env, Err("Failed to read sighash bytes")),
         };
         let res = kaspa_sign_sighash(handle as i64, &bytes);
@@ -738,7 +780,7 @@ pub fn close_session(handle: i64) -> bool {
             return jni_result_string(&mut env, Err("Message byte array cannot be null"));
         }
         let bytes = match env.convert_byte_array(&message_bytes) {
-            Ok(b) => b,
+            Ok(b) => Zeroizing::new(b),
             Err(_) => return jni_result_string(&mut env, Err("Failed to read message bytes")),
         };
         let res = kaspa_sign_personal_message(handle as i64, &bytes);
@@ -817,7 +859,7 @@ pub fn close_session(handle: i64) -> bool {
             return std::ptr::null_mut();
         }
         let bytes = match env.convert_byte_array(&message_bytes) {
-            Ok(b) => b,
+            Ok(b) => Zeroizing::new(b),
             Err(_) => {
                 let _ = env.throw_new("java/lang/IllegalArgumentException", "Failed to read message bytes");
                 return std::ptr::null_mut();
@@ -847,7 +889,7 @@ pub fn close_session(handle: i64) -> bool {
             return std::ptr::null_mut();
         }
         let bytes = match env.convert_byte_array(&hash32) {
-            Ok(b) => b,
+            Ok(b) => Zeroizing::new(b),
             Err(_) => {
                 let _ = env.throw_new("java/lang/IllegalArgumentException", "Failed to read hash bytes");
                 return std::ptr::null_mut();
@@ -1006,5 +1048,31 @@ pub fn close_session(handle: i64) -> bool {
 
             assert!(close_session(handle));
             assert!(evm_sign_prefixed_message(handle, b"after close").is_err());
+        }
+
+        #[test]
+        fn test_expired_sessions_are_removed_and_zeroized_on_signing_attempts() {
+            let (kaspa_handle, _, _) =
+                open_kaspa_session(BIP39_TEST_MNEMONIC, "", "kaspa", None).unwrap();
+            let (evm_handle, _) =
+                open_evm_session(BIP39_TEST_MNEMONIC, "", None).unwrap();
+
+            {
+                let mut store = session_store().lock().unwrap();
+                let expired_at = Instant::now() - SESSION_TTL - Duration::from_secs(5);
+                store.get_mut(&kaspa_handle).unwrap().created_at = expired_at;
+                store.get_mut(&evm_handle).unwrap().created_at = expired_at;
+            }
+
+            let err_kaspa = kaspa_sign_sighash(kaspa_handle, &[0x11u8; 32]).unwrap_err();
+            assert!(err_kaspa.contains("expired"));
+
+            let store = session_store().lock().unwrap();
+            assert!(!store.contains_key(&kaspa_handle));
+            assert!(!store.contains_key(&evm_handle));
+            drop(store);
+
+            let err_evm = evm_sign_raw_hash(evm_handle, &[0x22u8; 32]).unwrap_err();
+            assert!(err_evm.contains("already been closed") || err_evm.contains("expired"));
         }
     }
