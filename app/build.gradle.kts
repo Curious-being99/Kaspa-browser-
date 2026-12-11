@@ -301,11 +301,11 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
         ).filterNotNull().firstOrNull { it.isDirectory }
 
         if (cargoCandidates == null || ndkDir == null) {
-            logger.info(
-                "Skipping cargo ndk build for kaspawallet-signer " +
-                    "(cargo=${cargoCandidates != null}, ndk=${ndkDir != null})."
+            throw GradleException(
+                "Cannot build kaspawallet-signer: Cargo available=${cargoCandidates != null}, " +
+                    "Android NDK available=${ndkDir != null}. Install Rust/rustup and the Android NDK. " +
+                    "The signer libraries must be generated under app/build/rustJniLibs."
             )
-            return
         }
 
         outDir.mkdirs()
@@ -396,17 +396,6 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
     dependsOn(cargoBuildRustSigner)
     val jniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
     val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-    val isCiEnvironment = System.getenv("CI")
-        ?.trim()
-        ?.let { it.isNotEmpty() && !it.equals("false", ignoreCase = true) && it != "0" }
-        ?: false
-    val sdkRoot = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
-    val hasNdkInstalled = !sdkRoot.isNullOrBlank() &&
-        File(sdkRoot, "ndk").listFiles()?.isNotEmpty() == true
-    val isReleaseBuild = gradle.startParameter.taskNames.any { taskName ->
-        taskName.contains("release", ignoreCase = true) ||
-            taskName.contains("bundle", ignoreCase = true)
-    }
     doLast {
         val presentAbis = requiredAbis.filter { abi ->
             val libFile = File(jniDir, "$abi/libkaspawallet_signer.so")
@@ -419,13 +408,7 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
                     "${missingAbis.joinToString(", ")}. " +
                     "Build all three ABIs before assembling the app: " +
                     "cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml"
-            if (isCiEnvironment || hasNdkInstalled || isReleaseBuild || presentAbis.isNotEmpty()) {
-                throw GradleException(message)
-            } else {
-                logger.warn(
-                    "$message (Allowing NDK-less local debug build because CI is not set and no Android NDK is installed.)"
-                )
-            }
+            throw GradleException(message)
         }
     }
 }
