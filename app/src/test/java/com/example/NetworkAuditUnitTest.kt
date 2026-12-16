@@ -167,14 +167,29 @@ class NetworkAuditUnitTest {
     fun testRustyKaspaPersonalMessageSigningAndVerification() {
         val mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
         val message = "Login to Kaspa Decentralized Gateway"
-        val sigHex = CryptoUtils.signMessage(message, mnemonic)
+        val msgBytes = message.toByteArray(Charsets.UTF_8)
+        val msgReviewHash = com.example.network.SigningAuthorizationManager.computeKaspaMsgReview(msgBytes)
+        org.junit.Assert.assertThrows(SecurityException::class.java) {
+            CryptoUtils.signMessage(message, mnemonic)
+        }
+        val sigHex = CryptoUtils.withEphemeralKaspaSigner(seedPhrase = mnemonic) { signer ->
+            com.example.network.SigningAuthorizationManager.withTicket(
+                receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
+                opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
+                walletIdentity = signer.publicKeyHex,
+                networkId = "kaspa",
+                reviewHash = msgReviewHash
+            ) { ticket ->
+                signer.signPersonalMessageAuthorized(ticket, "kaspa", msgBytes)
+            }
+        }
         assertEquals(128, sigHex.length)
 
-        val kaspaKey = CryptoUtils.deriveKaspaKeyPair(mnemonic)
-        val isValid = CryptoUtils.verifyMessage(message, sigHex, kaspaKey.publicKeyBytes)
+        val kaspaId = CryptoUtils.deriveKaspaPublicIdentity(mnemonic)
+        val isValid = CryptoUtils.verifyMessage(message, sigHex, kaspaId.publicKeyBytes)
         assertTrue("Personal message signature must verify under rusty-kaspa standard", isValid)
 
-        val isTampered = CryptoUtils.verifyMessage("Tampered Login Request", sigHex, kaspaKey.publicKeyBytes)
+        val isTampered = CryptoUtils.verifyMessage("Tampered Login Request", sigHex, kaspaId.publicKeyBytes)
         assertFalse("Tampered personal message must fail verification", isTampered)
     }
 
@@ -182,15 +197,42 @@ class NetworkAuditUnitTest {
     fun testRustyKaspaTransactionSigningAndVerification() {
         val mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
         val txPayload = "kaspa:qpm2qsznhks23z7629mms6s4cwef74vcwvi22gd86a_to_kaspa:qq366y5g29q58zfq2y5g29q58zfq2y5g29q58zfq2y5g29q58zfq27w9g4y_100000000_sompis"
-        val sigHex = CryptoUtils.signTransaction(txPayload, mnemonic)
+        org.junit.Assert.assertThrows(SecurityException::class.java) {
+            CryptoUtils.signTransaction(txPayload, mnemonic)
+        }
+
+        val kaspaId = CryptoUtils.deriveKaspaPublicIdentity(mnemonic)
+        val senderScript = com.example.network.kaspa.KaspaTransactionEngine.decodeAddressToScriptPublicKey(kaspaId.kaspaAddress)
+        val utxoEntry = com.example.network.kaspa.KaspaTransactionEngine.KaspaUtxoEntry(10_000_000L, senderScript)
+        val tx = com.example.network.kaspa.KaspaTransactionEngine.KaspaTransaction(
+            version = 0,
+            inputs = listOf(
+                com.example.network.kaspa.KaspaTransactionEngine.KaspaTransactionInput(
+                    com.example.network.kaspa.KaspaTransactionEngine.KaspaOutpoint("12".repeat(32), 0L)
+                )
+            ),
+            outputs = listOf(
+                com.example.network.kaspa.KaspaTransactionEngine.KaspaTransactionOutput(9_900_000L, senderScript)
+            )
+        )
+        val reviewHash = com.example.network.kaspa.KaspaTransactionEngine.computeReviewHash(tx, listOf(utxoEntry))
+        CryptoUtils.withEphemeralKaspaSigner(seedPhrase = mnemonic, expectedPublicKeyHex = kaspaId.publicKeyHex) { signer ->
+            com.example.network.SigningAuthorizationManager.withTicket(
+                receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
+                opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_TX,
+                walletIdentity = signer.publicKeyHex,
+                networkId = "kaspa",
+                reviewHash = reviewHash
+            ) { ticket ->
+                com.example.network.kaspa.KaspaTransactionEngine.signTransactionAuthorized(tx, listOf(utxoEntry), signer, ticket, "kaspa")
+            }
+        }
+        val sigHex = tx.inputs[0].signatureScript.substring(2, 130)
         assertEquals(128, sigHex.length)
-
-        val kaspaKey = CryptoUtils.deriveKaspaKeyPair(mnemonic)
-        val isValid = CryptoUtils.verifyTransaction(txPayload, sigHex, kaspaKey.publicKeyBytes)
-        assertTrue("Transaction signature must verify under rusty-kaspa standard", isValid)
-
-        val isTampered = CryptoUtils.verifyTransaction(txPayload + "_tampered", sigHex, kaspaKey.publicKeyBytes)
-        assertFalse("Tampered transaction must fail verification", isTampered)
+        val sighash = com.example.network.kaspa.KaspaTransactionEngine.calcSchnorrSignatureHash(
+            tx, 0, com.example.network.kaspa.KaspaTransactionEngine.SIGHASH_ALL, utxoEntry
+        )
+        assertTrue("Transaction signature must verify under rusty-kaspa standard", CryptoUtils.verifySchnorrSignature(sigHex, sighash, kaspaId.publicKeyBytes))
     }
 
     @Test
@@ -241,9 +283,9 @@ class NetworkAuditUnitTest {
 
     @Test
     fun testKaspaTransactionSigningAndIdGeneration() {
-        val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-        val keyPair = CryptoUtils.deriveKaspaKeyPair(mnemonic)
-        val senderAddress = keyPair.kaspaAddress
+        val mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        val senderId = CryptoUtils.deriveKaspaPublicIdentity(mnemonic)
+        val senderAddress = senderId.kaspaAddress
         val recipientAddress = "kaspa:qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqkx9awp4e"
         
         val senderScript = com.example.network.kaspa.KaspaTransactionEngine.decodeAddressToScriptPublicKey(senderAddress)
@@ -275,11 +317,24 @@ class NetworkAuditUnitTest {
             lockTime = 0L
         )
 
-        val signedTx = com.example.network.kaspa.KaspaTransactionEngine.signTransaction(
-            tx = tx,
-            utxoEntries = listOf(utxoEntry),
-            privateKey = keyPair.privateKey
-        )
+        val reviewHash = com.example.network.kaspa.KaspaTransactionEngine.computeReviewHash(tx, listOf(utxoEntry))
+        val signedTx = CryptoUtils.withEphemeralKaspaSigner(seedPhrase = mnemonic, expectedPublicKeyHex = senderId.publicKeyHex) { signer ->
+            com.example.network.SigningAuthorizationManager.withTicket(
+                receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
+                opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_TX,
+                walletIdentity = signer.publicKeyHex,
+                networkId = "kaspa",
+                reviewHash = reviewHash
+            ) { ticket ->
+                com.example.network.kaspa.KaspaTransactionEngine.signTransactionAuthorized(
+                    tx = tx,
+                    utxoEntries = listOf(utxoEntry),
+                    signer = signer,
+                    ticket = ticket,
+                    networkId = "kaspa"
+                )
+            }
+        }
 
         val sigScript = signedTx.inputs[0].signatureScript
         assertTrue("Signature script must start with OP_DATA_65 (0x41)", sigScript.startsWith("41"))
@@ -496,9 +551,9 @@ class NetworkAuditUnitTest {
 
     @Test
     fun testAuthenticKaspaDomainTransactionIdGeneration() {
-        val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-        val keyPair = CryptoUtils.deriveKaspaKeyPair(mnemonic)
-        val senderAddress = keyPair.kaspaAddress
+        val mnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        val senderId = CryptoUtils.deriveKaspaPublicIdentity(mnemonic)
+        val senderAddress = senderId.kaspaAddress
         val domain = "alice.k"
 
         val senderScript = com.example.network.kaspa.KaspaTransactionEngine.decodeAddressToScriptPublicKey(senderAddress)
@@ -510,7 +565,7 @@ class NetworkAuditUnitTest {
             put("op", "register")
             put("domain", domain)
             put("owner", senderAddress)
-            put("pubkey", keyPair.publicKeyHex)
+            put("pubkey", senderId.publicKeyHex)
             put("timestamp", 1700000000000L)
         }
         val payloadHex = knsJson.toString().toByteArray(Charsets.UTF_8).joinToString("") { "%02x".format(it) }
@@ -523,7 +578,18 @@ class NetworkAuditUnitTest {
             payload = payloadHex
         )
 
-        val signedTx = com.example.network.kaspa.KaspaTransactionEngine.signTransaction(tx, listOf(utxoEntry), keyPair.privateKey)
+        val reviewHash = com.example.network.kaspa.KaspaTransactionEngine.computeReviewHash(tx, listOf(utxoEntry))
+        val signedTx = CryptoUtils.withEphemeralKaspaSigner(seedPhrase = mnemonic, expectedPublicKeyHex = senderId.publicKeyHex) { signer ->
+            com.example.network.SigningAuthorizationManager.withTicket(
+                receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
+                opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_TX,
+                walletIdentity = signer.publicKeyHex,
+                networkId = "kaspa",
+                reviewHash = reviewHash
+            ) { ticket ->
+                com.example.network.kaspa.KaspaTransactionEngine.signTransactionAuthorized(tx, listOf(utxoEntry), signer, ticket, "kaspa")
+            }
+        }
         val txId = com.example.network.kaspa.KaspaTransactionEngine.calcTransactionId(signedTx)
 
         assertEquals("On-chain transaction ID must be 64 hexadecimal characters", 64, txId.length)
@@ -700,10 +766,9 @@ class NetworkAuditUnitTest {
         // The signing key and locking-script owner must be the same key.
         // A fabricated unrelated public key only tested serialization and now
         // correctly fails local Schnorr verification.
-        val testKeyPair = com.example.network.CryptoUtils.deriveKaspaKeyPair(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-        )
-        val pubKeyHex = testKeyPair.publicKeyHex
+        val testMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+        val testIdentity = CryptoUtils.deriveKaspaPublicIdentity(testMnemonic)
+        val pubKeyHex = testIdentity.publicKeyHex
         val userScript = "20" + pubKeyHex + "ac"
         val txId = "e89322b6a098cb595fbb6f147b590d26478d5e1b3ebd8528d71c029011dd571a"
 
@@ -732,11 +797,24 @@ class NetworkAuditUnitTest {
         assertEquals(0L, prepared.transaction.inputs[0].previousOutpoint.index)
         assertEquals(50000000L, prepared.utxoEntries[0].amount)
 
-        // Sign with the matching private key for the UTXO locking script.
-        val signedResult = com.example.dapp.DappPsktTransaction.signForDapp(
-            prepared,
-            testKeyPair.privateKey
-        )
+        // Sign with the ticket-authorized native signer matching the UTXO locking script.
+        val reviewHash = requireNotNull(prepared.reviewSummary).reviewHash
+        val signedResult = CryptoUtils.withEphemeralKaspaSigner(seedPhrase = testMnemonic, expectedPublicKeyHex = pubKeyHex) { signer ->
+            com.example.network.SigningAuthorizationManager.withTicket(
+                receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
+                opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_TX,
+                walletIdentity = signer.publicKeyHex,
+                networkId = "kaspa",
+                reviewHash = reviewHash
+            ) { ticket ->
+                com.example.dapp.DappPsktTransaction.signForDapp(
+                    prepared,
+                    signer,
+                    ticket = ticket,
+                    networkId = "kaspa"
+                )
+            }
+        }
         val signedTx = org.json.JSONObject(signedResult)
         val firstInput = signedTx.getJSONArray("inputs").getJSONObject(0)
         assertTrue(firstInput.getString("signatureScript").startsWith("41"))

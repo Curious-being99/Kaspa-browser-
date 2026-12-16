@@ -242,7 +242,9 @@ object KaspaTransactionEngine {
     const val MASS_PER_TX_BYTE = 1L
     const val MASS_PER_SCRIPT_PUB_KEY_BYTE = 10L
     const val MASS_PER_SIG_OP = 1000L
-    // Rusty-Kaspa v2.1.0 transaction v1 compute budget & mass limits (consensus/core/src/mass & config/params.rs)
+    // Rusty-Kaspa v2.3.0 transaction v1 compute budget & mass limits (consensus/core/src/mass & config/params.rs)
+    const val DEFAULT_V1_COMPUTE_BUDGET = 10
+    const val DEFAULT_KCC20_COMPUTE_BUDGET = 12
     const val MASS_PER_COMPUTE_BUDGET_UNIT = 100L
     const val SCRIPT_UNITS_FREE_PER_INPUT = 9_999L
     const val SCRIPT_UNITS_PER_BUDGET_UNIT = 10_000L
@@ -735,30 +737,172 @@ object KaspaTransactionEngine {
     // Transaction Signing (BIP-340 Schnorr + 0x41 signatureScript)
     // ==========================================
 
+    data class KaspaSignInput(
+        val index: Int,
+        val sighashType: Int = SIGHASH_ALL,
+        val redeemScript: String = "",
+        val isDappSigning: Boolean = false
+    )
+
+    data class KaspaTxReview(
+        val transaction: KaspaTransaction,
+        val utxoEntries: List<KaspaUtxoEntry>,
+        val signInputs: List<KaspaSignInput>,
+        val networkId: String,
+        val reviewHash: ByteArray
+    ) {
+        val shortReviewFingerprint: String
+            get() = reviewHash.take(6).joinToString("") { "%02x".format(it) }
+
+        override fun equals(other: Any?): Boolean {
+            if (this === other) return true
+            if (other !is KaspaTxReview) return false
+            return reviewHash.contentEquals(other.reviewHash) &&
+                networkId == other.networkId &&
+                signInputs == other.signInputs
+        }
+
+        override fun hashCode(): Int {
+            var result = reviewHash.contentHashCode()
+            result = 31 * result + networkId.hashCode()
+            result = 31 * result + signInputs.hashCode()
+            return result
+        }
+    }
+
+    fun txJsonForNativeSigning(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>
+    ): String {
+        require(utxoEntries.size == tx.inputs.size) {
+            "UTXO entries list size must match transaction inputs size"
+        }
+        val inputsArr = JSONArray()
+        tx.inputs.forEachIndexed { idx, input ->
+            val inpObj = input.toJson(tx.version)
+            inpObj.put("utxoEntry", utxoEntries[idx].toJson())
+            inputsArr.put(inpObj)
+        }
+        val outputsArr = JSONArray()
+        tx.outputs.forEach { outputsArr.put(it.toJson()) }
+        return JSONObject().apply {
+            put("version", tx.version)
+            put("inputs", inputsArr)
+            put("outputs", outputsArr)
+            put("lockTime", tx.lockTime)
+            put("subnetworkId", tx.subnetworkId)
+            put("gas", tx.gas)
+            put("payload", tx.payload)
+        }.toString()
+    }
+
+    fun buildSignInputsJson(
+        indices: List<Int>,
+        redeemScripts: Map<Int, String> = emptyMap(),
+        isDappSigning: Boolean = false,
+        sigHashTypes: Map<Int, Int> = emptyMap()
+    ): String {
+        val arr = JSONArray()
+        for (idx in indices) {
+            val obj = JSONObject()
+                .put("index", idx)
+                .put("sighashType", sigHashTypes[idx] ?: SIGHASH_ALL)
+                .put("isDappSigning", isDappSigning)
+            val rs = redeemScripts[idx]?.trim()?.takeIf { it.isNotEmpty() }
+            if (rs != null) {
+                obj.put("redeemScript", rs.lowercase())
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
+
+    fun computeReviewHash(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>,
+        inputIndices: List<Int> = tx.inputs.indices.toList(),
+        redeemScripts: Map<Int, String> = emptyMap(),
+        isDappSigning: Boolean = false,
+        sigHashTypes: Map<Int, Int> = emptyMap()
+    ): ByteArray {
+        val txJson = txJsonForNativeSigning(tx, utxoEntries)
+        val signInputsJson = buildSignInputsJson(inputIndices, redeemScripts, isDappSigning, sigHashTypes)
+        return CryptoUtils.computeKaspaTxReviewHash(txJson, signInputsJson)
+    }
+
+    fun signTransactionAuthorized(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>,
+        signer: CryptoUtils.KaspaSighashSigner,
+        ticket: String,
+        networkId: String,
+        redeemScripts: Map<Int, String> = emptyMap()
+    ): KaspaTransaction {
+        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
+        val indices = tx.inputs.indices.toList()
+        val txJson = txJsonForNativeSigning(tx, utxoEntries)
+        val signInputsJson = buildSignInputsJson(indices, redeemScripts, isDappSigning = false)
+        val nativeRes = signer.signTransactionAuthorized(ticket, networkId, txJson, signInputsJson)
+        val sigs = nativeRes.getJSONArray("signatures")
+        for (sIdx in 0 until sigs.length()) {
+            val entry = sigs.getJSONObject(sIdx)
+            val idx = entry.getInt("index")
+            val sigHex = entry.getString("signatureHex")
+            val sigScript = entry.optString("signatureScript", "")
+            val sighash = calcSchnorrSignatureHash(tx, idx, SIGHASH_ALL, utxoEntries[idx])
+            require(CryptoUtils.verifySchnorrSignature(sigHex, sighash, signer.publicKeyBytes)) {
+                "Input $idx signature failed local Schnorr verification"
+            }
+            tx.inputs[idx].signatureScript = sigScript.ifBlank { "41" + sigHex + "01" }
+        }
+        tx.mass = calculateMass(tx, utxoEntries)
+        return tx
+    }
+
+    fun signUserInputsOnlyAuthorized(
+        tx: KaspaTransaction,
+        utxoEntries: List<KaspaUtxoEntry>,
+        signer: CryptoUtils.KaspaSighashSigner,
+        ticket: String,
+        networkId: String,
+        redeemScripts: Map<Int, String> = emptyMap()
+    ): KaspaTransaction {
+        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
+        val indices = tx.inputs.indices.filter { tx.inputs[it].signatureScript.isEmpty() }
+        if (indices.isEmpty()) {
+            tx.mass = calculateMass(tx, utxoEntries)
+            return tx
+        }
+        val txJson = txJsonForNativeSigning(tx, utxoEntries)
+        val signInputsJson = buildSignInputsJson(indices, redeemScripts, isDappSigning = false)
+        val nativeRes = signer.signTransactionAuthorized(ticket, networkId, txJson, signInputsJson)
+        val sigs = nativeRes.getJSONArray("signatures")
+        for (sIdx in 0 until sigs.length()) {
+            val entry = sigs.getJSONObject(sIdx)
+            val idx = entry.getInt("index")
+            val sigHex = entry.getString("signatureHex")
+            val sigScript = entry.optString("signatureScript", "")
+            val sighash = calcSchnorrSignatureHash(tx, idx, SIGHASH_ALL, utxoEntries[idx])
+            require(CryptoUtils.verifySchnorrSignature(sigHex, sighash, signer.publicKeyBytes)) {
+                "Input $idx signature failed local Schnorr verification"
+            }
+            tx.inputs[idx].signatureScript = sigScript.ifBlank { "41" + sigHex + "01" }
+        }
+        tx.mass = calculateMass(tx, utxoEntries)
+        return tx
+    }
+
     /**
-     * Signs each input of a KaspaTransaction with BIP-340 Schnorr signature,
-     * and sets signatureScript = OP_DATA_65 (0x41) + 64 bytes Schnorr signature + SIGHASH_ALL (0x01).
+     * Unticketed Kaspa transaction signing is permanently disabled; use [signTransactionAuthorized].
      */
     fun signTransaction(
         tx: KaspaTransaction,
         utxoEntries: List<KaspaUtxoEntry>,
         signer: CryptoUtils.KaspaSighashSigner
     ): KaspaTransaction {
-        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
-
-        for (i in tx.inputs.indices) {
-            val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-            val sig64Hex = signer.signSighash(sighash)
-            require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, signer.publicKeyBytes)) {
-                "Input $i signature failed local Schnorr verification"
-            }
-            // Kaspa P2PK Schnorr signature script format:
-            // 0x41 (OP_DATA_65) + 64-byte Schnorr sig (128 hex chars) + 0x01 (SIGHASH_ALL)
-            tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
-        }
-
-        tx.mass = calculateMass(tx)
-        return tx
+        throw SecurityException(
+            "Unticketed Kaspa transaction signing is disabled; use signTransactionAuthorized with a verified ticket"
+        )
     }
 
     fun signTransaction(
@@ -766,49 +910,22 @@ object KaspaTransactionEngine {
         utxoEntries: List<KaspaUtxoEntry>,
         privateKey: BigInteger
     ): KaspaTransaction {
-        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
-
-        val secretBytes32 = CryptoUtils.to32ByteArray(privateKey)
-        try {
-            for (i in tx.inputs.indices) {
-                val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-                val sig64Hex = CryptoUtils.signSchnorr(secretBytes32, sighash)
-                // Kaspa P2PK Schnorr signature script format:
-                // 0x41 (OP_DATA_65) + 64-byte Schnorr sig (128 hex chars) + 0x01 (SIGHASH_ALL)
-                tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
-            }
-        } finally {
-            secretBytes32.fill(0)
-        }
-
-        tx.mass = calculateMass(tx)
-        return tx
+        throw SecurityException(
+            "Direct privateKey BigInteger Kaspa signing is disabled; use signTransactionAuthorized with a verified ticket"
+        )
     }
 
     /**
-     * Signs only user funding inputs (where signatureScript is empty), leaving covenant
-     * authorization scripts (such as Split or Activate dispatch scripts) intact.
+     * Unticketed Kaspa user-input signing is permanently disabled; use [signUserInputsOnlyAuthorized].
      */
     fun signUserInputsOnly(
         tx: KaspaTransaction,
         utxoEntries: List<KaspaUtxoEntry>,
         signer: CryptoUtils.KaspaSighashSigner
     ): KaspaTransaction {
-        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
-
-        for (i in tx.inputs.indices) {
-            if (tx.inputs[i].signatureScript.isEmpty()) {
-                val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-                val sig64Hex = signer.signSighash(sighash)
-                require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, signer.publicKeyBytes)) {
-                    "Input $i signature failed local Schnorr verification"
-                }
-                tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
-            }
-        }
-
-        tx.mass = calculateMass(tx)
-        return tx
+        throw SecurityException(
+            "Unticketed Kaspa user-input signing is disabled; use signUserInputsOnlyAuthorized with a verified ticket"
+        )
     }
 
     fun signUserInputsOnly(
@@ -816,23 +933,9 @@ object KaspaTransactionEngine {
         utxoEntries: List<KaspaUtxoEntry>,
         privateKey: BigInteger
     ): KaspaTransaction {
-        require(utxoEntries.size == tx.inputs.size) { "UTXO entries list size must match transaction inputs size" }
-
-        val secretBytes32 = CryptoUtils.to32ByteArray(privateKey)
-        try {
-            for (i in tx.inputs.indices) {
-                if (tx.inputs[i].signatureScript.isEmpty()) {
-                    val sighash = calcSchnorrSignatureHash(tx, i, SIGHASH_ALL, utxoEntries[i])
-                    val sig64Hex = CryptoUtils.signSchnorr(secretBytes32, sighash)
-                    tx.inputs[i].signatureScript = "41" + sig64Hex + "01"
-                }
-            }
-        } finally {
-            secretBytes32.fill(0)
-        }
-
-        tx.mass = calculateMass(tx)
-        return tx
+        throw SecurityException(
+            "Direct privateKey BigInteger Kaspa signing is disabled; use signUserInputsOnlyAuthorized with a verified ticket"
+        )
     }
 
     // ==========================================

@@ -7,6 +7,7 @@ import com.example.data.DomainEntity
 import com.example.network.CryptoUtils
 import com.example.network.DomainConstants
 import com.example.network.KaspaWalletService
+import com.example.network.SigningAuthorizationManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -206,7 +207,12 @@ class KaspaDomainRegistry(
         rawName: String,
         account: AccountEntity,
         customCid: String? = null,
-        passphrase: String = ""
+        passphraseBytes: ByteArray = ByteArray(0),
+        authorizeOperation: suspend (
+            opType: SigningAuthorizationManager.OperationType,
+            summary: String,
+            reviewHash: ByteArray
+        ) -> SigningAuthorizationManager.FreshAuthReceipt
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val (isValid, errorReason) = validateDomainSyntax(rawName)
@@ -231,21 +237,21 @@ class KaspaDomainRegistry(
                 }
             }
 
-            // Verify account seed is available
-            val seedPhrase = try {
-                CryptoUtils.getDecryptedSeedForSigning(account)
-            } catch (e: Exception) {
-                return@withContext Result.failure(IllegalStateException("Cannot decrypt account wallet seed phrase for signing: ${e.message}"))
-            }
-
-            // Execute real on-chain transaction
+            // Execute real on-chain transaction using encrypted seedPhrase + ByteArray passphrase + per-op FreshAuthReceipt
             val txResult = walletService.registerDomainOnChain(
                 senderAddress = account.kaspaAddress,
-                senderSeed = seedPhrase,
+                senderSeed = account.seedPhrase,
                 domain = formattedDomain,
                 registrationFeeKas = registrationFeeKas,
                 targetCid = customCid,
-                passphrase = passphrase
+                passphraseBytes = passphraseBytes,
+                authorizeTransaction = { summary, reviewHash ->
+                    authorizeOperation(
+                        SigningAuthorizationManager.OperationType.KASPA_TX,
+                        summary,
+                        reviewHash
+                    )
+                }
             )
 
             if (txResult.isFailure) {
@@ -255,6 +261,28 @@ class KaspaDomainRegistry(
             }
 
             val txItem = txResult.getOrThrow()
+            val expectedPrefix = if (account.kaspaAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
+            val claimPayload = "kns-claim:$formattedDomain|owner:${account.kaspaAddress}|tx:${txItem.txId}"
+            val claimBytes = claimPayload.toByteArray(Charsets.UTF_8)
+            val claimSignature = try {
+                val claimReviewHash = CryptoUtils.computeKaspaPersonalMessageReviewHash(claimBytes)
+                val claimReceipt = authorizeOperation(
+                    SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
+                    "Sign ownership claim for $formattedDomain",
+                    claimReviewHash
+                )
+                CryptoUtils.signMessageAuthorizedBytes(
+                    messageBytes = claimBytes,
+                    seedPhrase = account.seedPhrase,
+                    authReceipt = claimReceipt,
+                    networkId = expectedPrefix,
+                    prefix = expectedPrefix,
+                    passphraseBytes = passphraseBytes,
+                    expectedPublicKeyHex = account.publicKeyHex.takeIf { it.isNotBlank() }
+                )
+            } finally {
+                claimBytes.fill(0)
+            }
 
             // Construct Domain Registration record
             val domainEntity = DomainEntity(
@@ -267,11 +295,7 @@ class KaspaDomainRegistry(
                 registeredAt = txItem.blockTime,
                 targetCid = customCid,
                 customDnsRecord = "kns:v1|did:${account.did}|tx:${txItem.txId}",
-                signature = CryptoUtils.signMessage(
-                    "kns-claim:$formattedDomain|owner:${account.kaspaAddress}|tx:${txItem.txId}",
-                    seedPhrase,
-                    passphrase = passphrase
-                )
+                signature = claimSignature
             )
 
             // Save to database registry
@@ -308,7 +332,8 @@ class KaspaDomainRegistry(
         rawName: String,
         account: AccountEntity,
         newOwnerAddress: String,
-        passphrase: String = ""
+        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
+        passphraseBytes: ByteArray = ByteArray(0)
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -323,18 +348,13 @@ class KaspaDomainRegistry(
                 return@withContext Result.failure(IllegalArgumentException("Recipient address is the same as current owner."))
             }
 
-            val seedPhrase = try {
-                CryptoUtils.getDecryptedSeedForSigning(account)
-            } catch (e: Exception) {
-                return@withContext Result.failure(IllegalStateException("Cannot decrypt account wallet seed phrase for signing: ${e.message}"))
-            }
-
             val txResult = walletService.transferDomainOnChain(
                 senderAddress = account.kaspaAddress,
-                senderSeed = seedPhrase,
+                senderSeed = account.seedPhrase,
                 domain = formattedDomain,
                 newOwnerAddress = newOwnerAddress,
-                passphrase = passphrase
+                authReceipt = authReceipt,
+                passphraseBytes = passphraseBytes
             )
 
             if (txResult.isFailure) {
@@ -362,7 +382,8 @@ class KaspaDomainRegistry(
         rawName: String,
         account: AccountEntity,
         refundAddress: String = account.kaspaAddress,
-        passphrase: String = ""
+        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
+        passphraseBytes: ByteArray = ByteArray(0)
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -373,18 +394,13 @@ class KaspaDomainRegistry(
                 return@withContext Result.failure(IllegalStateException("You are not the owner of $formattedDomain"))
             }
 
-            val seedPhrase = try {
-                CryptoUtils.getDecryptedSeedForSigning(account)
-            } catch (e: Exception) {
-                return@withContext Result.failure(IllegalStateException("Cannot decrypt account wallet seed phrase for signing: ${e.message}"))
-            }
-
             val txResult = walletService.releaseDomainOnChain(
                 ownerAddress = account.kaspaAddress,
-                ownerSeed = seedPhrase,
+                ownerSeed = account.seedPhrase,
                 domain = formattedDomain,
                 refundAddress = refundAddress,
-                passphrase = passphrase
+                authReceipt = authReceipt,
+                passphraseBytes = passphraseBytes
             )
 
             if (txResult.isFailure) {
@@ -405,7 +421,8 @@ class KaspaDomainRegistry(
         records: Map<String, Any>,
         account: AccountEntity,
         cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE,
-        passphrase: String = ""
+        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
+        passphraseBytes: ByteArray = ByteArray(0)
     ): Result<DomainEntity> = withContext(Dispatchers.IO) {
         try {
             val formattedDomain = normalizeDomainName(rawName)
@@ -416,19 +433,14 @@ class KaspaDomainRegistry(
                 return@withContext Result.failure(IllegalStateException("You are not the owner of $formattedDomain"))
             }
 
-            val seedPhrase = try {
-                CryptoUtils.getDecryptedSeedForSigning(account)
-            } catch (e: Exception) {
-                return@withContext Result.failure(IllegalStateException("Cannot decrypt account wallet seed phrase for signing: ${e.message}"))
-            }
-
             val txResult = walletService.updateDomainRecordsOnChain(
                 ownerAddress = account.kaspaAddress,
-                ownerSeed = seedPhrase,
+                ownerSeed = account.seedPhrase,
                 domain = formattedDomain,
                 records = records,
                 cardValue = cardValue,
-                passphrase = passphrase
+                authReceipt = authReceipt,
+                passphraseBytes = passphraseBytes
             )
 
             if (txResult.isFailure) {

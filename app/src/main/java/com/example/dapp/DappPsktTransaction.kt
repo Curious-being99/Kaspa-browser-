@@ -1,6 +1,7 @@
 package com.example.dapp
 
 import com.example.network.CryptoUtils
+import com.example.network.SigningAuthorizationManager
 import com.example.network.kaspa.KaspaTransactionEngine
 import com.example.network.kaspa.Kcc20NoteScanner
 import org.json.JSONArray
@@ -23,10 +24,35 @@ internal object DappPsktTransaction {
         val outputSumSompi: Long,
         val feeSompi: Long,
         val redeemScript: String = "",
-        val walletPublicKeyHex: String = ""
+        val walletPublicKeyHex: String = "",
+        val allowNonSighashAll: Boolean = false
     ) {
         val feeKas: String
             get() = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(feeSompi))
+
+        val reviewSummary: SigningAuthorizationManager.KaspaTxReview?
+            get() = if (walletPublicKeyHex.isBlank() || signInputs.isEmpty()) {
+                null
+            } else {
+                val hash = computeReviewHash(this, isDappSigning = false)
+                SigningAuthorizationManager.KaspaTxReview(
+                    reviewHash = hash,
+                    shortReviewFingerprint = hash.take(6).joinToString("") { "%02x".format(it) }
+                )
+            }
+    }
+
+    fun isValidKaspaSighashType(sighashType: Int, allowNonSighashAll: Boolean): Boolean {
+        if (!allowNonSighashAll) {
+            return sighashType == KaspaTransactionEngine.SIGHASH_ALL
+        }
+        val base = sighashType and KaspaTransactionEngine.SIGHASH_MASK
+        val validBase = base == KaspaTransactionEngine.SIGHASH_ALL ||
+                        base == KaspaTransactionEngine.SIGHASH_NONE ||
+                        base == KaspaTransactionEngine.SIGHASH_SINGLE
+        val allowedBits = KaspaTransactionEngine.SIGHASH_ANYONECANPAY or KaspaTransactionEngine.SIGHASH_MASK
+        val extraBits = sighashType and allowedBits.inv()
+        return validBase && extraBits == 0
     }
 
     fun prepareForSigning(
@@ -34,11 +60,19 @@ internal object DappPsktTransaction {
         signInputsJson: JSONArray,
         walletPublicKeyHex: String,
         isPolicy: Boolean = false,
-        redeemScript: String = ""
+        redeemScript: String = "",
+        allowNonSighashAll: Boolean = false
     ): Prepared {
         require(walletPublicKeyHex.matches(Regex("(?i)[0-9a-f]{64}"))) {
             "Invalid active wallet public key"
         }
+        val effectiveAllowNonSighashAll = allowNonSighashAll || runCatching {
+            val root = JSONObject(txJsonString)
+            val txObj = root.optJSONObject("transaction") ?: root.optJSONObject("tx")
+            root.optBoolean("allowNonSighashAll", root.optBoolean("allow_non_sighashall",
+                txObj?.optBoolean("allowNonSighashAll", txObj.optBoolean("allow_non_sighashall", false)) ?: false))
+        }.getOrDefault(false)
+
         require(signInputsJson.length() in 1..MAX_INPUTS) { "Select at least one input to sign" }
         val requests = (0 until signInputsJson.length()).map { index ->
             val numOrObj = signInputsJson.opt(index)
@@ -62,8 +96,12 @@ internal object DappPsktTransaction {
                 }
                 else -> throw IllegalArgumentException("Invalid signInputs entry")
             }
-            require(sighashType == KaspaTransactionEngine.SIGHASH_ALL) {
-                "Only SIGHASH_ALL (1) is supported"
+            require(isValidKaspaSighashType(sighashType, effectiveAllowNonSighashAll)) {
+                if (!effectiveAllowNonSighashAll) {
+                    "Only SIGHASH_ALL (1) is supported unless allowNonSighashAll is enabled"
+                } else {
+                    "Unsupported or invalid sighash type: $sighashType"
+                }
             }
             SignInput(inputIndex, sighashType, redeemScript)
         }
@@ -71,7 +109,8 @@ internal object DappPsktTransaction {
             "Duplicate input index requested"
         }
         val prepared = parseAndValidate(txJsonString, requests, redeemScript).copy(
-            walletPublicKeyHex = walletPublicKeyHex.lowercase()
+            walletPublicKeyHex = walletPublicKeyHex.lowercase(),
+            allowNonSighashAll = effectiveAllowNonSighashAll
         )
         val expectedScript = "20" + walletPublicKeyHex.lowercase() + "ac"
         val resolvedRequests = mutableListOf<SignInput>()
@@ -219,20 +258,99 @@ internal object DappPsktTransaction {
         }
     }
 
-    fun sign(prepared: Prepared, privateKey: BigInteger, isDappSigning: Boolean = false): String =
-        withScalarSigner(privateKey, prepared.walletPublicKeyHex) { signer ->
-            sign(prepared, signer, isDappSigning)
+    fun canonicalTxJsonAndSignInputs(
+        prepared: Prepared,
+        isDappSigning: Boolean = false
+    ): Pair<String, String> {
+        val tx = prepared.transaction
+        val inputsArr = JSONArray()
+        tx.inputs.forEachIndexed { idx, inp ->
+            val utxo = prepared.utxoEntries[idx]
+            val inpObj = inp.toJson(tx.version)
+            inpObj.put("utxoEntry", utxo.toJson())
+            inputsArr.put(inpObj)
         }
+        val outputsArr = JSONArray()
+        tx.outputs.forEach { out ->
+            outputsArr.put(out.toJson())
+        }
+        val txJson = JSONObject()
+            .put("version", tx.version)
+            .put("inputs", inputsArr)
+            .put("outputs", outputsArr)
+            .put("lockTime", tx.lockTime)
+            .put("subnetworkId", tx.subnetworkId)
+            .put("gas", tx.gas)
+            .put("payload", tx.payload)
+            .toString()
+
+        val signInputsArr = JSONArray()
+        prepared.signInputs.forEach { req ->
+            val reqObj = JSONObject()
+                .put("index", req.index)
+                .put("sighashType", req.sighashType)
+                .put("isDappSigning", isDappSigning)
+            val resolvedRedeem = req.redeemScript.takeIf { it.isNotBlank() }
+                ?: prepared.redeemScript.takeIf { it.isNotBlank() }
+            if (!resolvedRedeem.isNullOrBlank()) {
+                reqObj.put("redeemScript", resolvedRedeem.lowercase())
+            }
+            signInputsArr.put(reqObj)
+        }
+        return txJson to signInputsArr.toString()
+    }
+
+    fun computeReviewHash(prepared: Prepared, isDappSigning: Boolean = false): ByteArray {
+        val (txJson, signInputsJson) = canonicalTxJsonAndSignInputs(prepared, isDappSigning)
+        return CryptoUtils.computeKaspaTxReviewHash(txJson, signInputsJson)
+    }
+
+    fun sign(prepared: Prepared, privateKey: BigInteger, isDappSigning: Boolean = false): String {
+        throw SecurityException(
+            "Direct privateKey BigInteger PSKT signing is disabled; use ticket-authorized native signer"
+        )
+    }
 
     fun sign(
         prepared: Prepared,
         signer: CryptoUtils.KaspaSighashSigner,
-        isDappSigning: Boolean = false
+        authorization: SigningAuthorizationManager.AuthorizationTicket,
+        isDappSigning: Boolean = false,
+        networkId: String = "kaspa"
+    ): String = sign(
+        prepared = prepared,
+        signer = signer,
+        isDappSigning = isDappSigning,
+        ticket = authorization.token,
+        networkId = networkId
+    )
+
+    fun sign(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        isDappSigning: Boolean = false,
+        ticket: String = "",
+        networkId: String = ""
     ): String {
         val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
         require(walletPublicKey.size == 32 && signer.publicKeyBytes.contentEquals(walletPublicKey)) {
             "Signer public key does not match the prepared transaction wallet"
         }
+        if (ticket.isBlank() || networkId.isBlank()) {
+            throw SecurityException("Signing authorization ticket and network ID are required for Kaspa PSKT signing")
+        }
+        val (txJson, signInputsJson) = canonicalTxJsonAndSignInputs(prepared, isDappSigning)
+        val nativeSigned = signer.signTransactionAuthorized(ticket, networkId, txJson, signInputsJson)
+        val signaturesArr = nativeSigned.getJSONArray("signatures")
+        val sigMap = HashMap<Int, Pair<String, String>>(signaturesArr.length())
+        for (i in 0 until signaturesArr.length()) {
+            val entry = signaturesArr.getJSONObject(i)
+            val idx = entry.getInt("index")
+            val sigHex = entry.getString("signatureHex")
+            val sigScript = entry.optString("signatureScript", "")
+            sigMap[idx] = sigHex to sigScript
+        }
+
         val signedRoot = JSONObject(prepared.originalJson.toString())
         val txRoot = signedRoot.optJSONObject("transaction") ?: signedRoot.optJSONObject("tx") ?: signedRoot
         val inputArray = txRoot.optJSONArray("inputs")
@@ -240,6 +358,8 @@ internal object DappPsktTransaction {
         for (request in prepared.signInputs) {
             val input = prepared.transaction.inputs[request.index]
             val utxoEntry = prepared.utxoEntries[request.index]
+            val (signature, nativeSigScript) = sigMap[request.index]
+                ?: throw IllegalStateException("Native signer did not return signature for input ${request.index}")
 
             val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
                 prepared.transaction,
@@ -247,7 +367,6 @@ internal object DappPsktTransaction {
                 request.sighashType,
                 utxoEntry
             )
-            val signature = signer.signSighash(sighash)
             require(CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)) {
                 "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
             }
@@ -263,15 +382,14 @@ internal object DappPsktTransaction {
             } else {
                 ""
             }
-            // For external dApp PSKT signing (isDappSigning=true), the dApp coordinator requires a plain
-            // SIGHASH_ALL Schnorr signature script: 0x41 (OP_DATA_65) + 64-byte Schnorr signature + 0x01 (SIGHASH_ALL).
-            // Exactly 66 bytes (132 hex characters), matching Braid SDK / Kaspa dApp sigsOf regex /^41[0-9a-f]{128}01$/i.
-            val signatureScript = "41" + signature + "01" + redeem
+            val signatureScript = if (!isDappSigning && nativeSigScript.isNotBlank()) {
+                nativeSigScript
+            } else {
+                "41" + signature + "%02x".format(request.sighashType) + redeem
+            }
             input.signatureScript = signatureScript
             val originalInput = inputArray.optJSONObject(request.index)
                 ?: throw IllegalArgumentException("Transaction input is malformed")
-            // Safe-JSON carries the serialized unlocking script in this canonical field.
-            // Do not add wallet-specific signature aliases to the transaction input.
             originalInput.put("signatureScript", signatureScript)
         }
         return signedRoot.toString()
@@ -279,30 +397,58 @@ internal object DappPsktTransaction {
 
     /**
      * Signs a structured KCC-20 transaction prepared by the wallet bridge:
+     * - Executes ticketed signing in Rust via [signTransactionAuthorized].
      * - For P2SH inputs matching a pinned KCC-20 template (Reference or KB), wraps the wallet's
-     *   `41 || sig64 || 01` signature inside `leaderScript(nextStates, ...)` (tag `79c71c23`)
-     *   or `delegatorScript(...)` (tag `fd3ef14a`) per Guide §3 / §6.1 step 4, rather than emitting
-     *   an invalid plain P2SH-P2PK unlock `41 || sig64 || 01 || push(program)`.
-     * - For plain P2PK inputs and non-KCC-20 P2SH scripts, keeps standard Schnorr / P2SH scripts.
+     *   `41 || sig64 || 01` signature inside `leaderScript(nextStates, ...)` or `delegatorScript(...)`.
      * - Updates `tx.mass` on Version 1 transactions and enforces rusty-kaspa v2.1.0 limits + relay floor.
      */
     fun signKcc20StructuredTransaction(
         prepared: Prepared,
         privateKey: BigInteger,
         explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null
-    ): String = withScalarSigner(privateKey, prepared.walletPublicKeyHex) { signer ->
-        signKcc20StructuredTransaction(prepared, signer, explicitNextStates)
+    ): String {
+        throw SecurityException(
+            "Direct privateKey BigInteger KCC-20 signing is disabled; use ticket-authorized native signer"
+        )
     }
 
     fun signKcc20StructuredTransaction(
         prepared: Prepared,
         signer: CryptoUtils.KaspaSighashSigner,
-        explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null
+        authorization: SigningAuthorizationManager.AuthorizationTicket,
+        explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null,
+        networkId: String = "kaspa"
+    ): String = signKcc20StructuredTransaction(
+        prepared = prepared,
+        signer = signer,
+        explicitNextStates = explicitNextStates,
+        ticket = authorization.token,
+        networkId = networkId
+    )
+
+    fun signKcc20StructuredTransaction(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        explicitNextStates: List<com.example.network.kaspa.Kcc20ReferenceProtocol.CellState>? = null,
+        ticket: String = "",
+        networkId: String = ""
     ): String {
         val walletPublicKey = hexToBytes(prepared.walletPublicKeyHex)
         require(walletPublicKey.size == 32 && signer.publicKeyBytes.contentEquals(walletPublicKey)) {
             "Signer public key does not match the prepared transaction wallet"
         }
+        if (ticket.isBlank() || networkId.isBlank()) {
+            throw SecurityException("Signing authorization ticket and network ID are required for KCC-20 signing")
+        }
+        val (txJson, signInputsJson) = canonicalTxJsonAndSignInputs(prepared, isDappSigning = false)
+        val nativeSigned = signer.signTransactionAuthorized(ticket, networkId, txJson, signInputsJson)
+        val signaturesArr = nativeSigned.getJSONArray("signatures")
+        val sigHexByIndex = HashMap<Int, String>(signaturesArr.length())
+        for (i in 0 until signaturesArr.length()) {
+            val entry = signaturesArr.getJSONObject(i)
+            sigHexByIndex[entry.getInt("index")] = entry.getString("signatureHex")
+        }
+
         val signedRoot = JSONObject(prepared.originalJson.toString())
         val txRoot = signedRoot.optJSONObject("transaction") ?: signedRoot.optJSONObject("tx") ?: signedRoot
         val inputArray = txRoot.optJSONArray("inputs")
@@ -318,12 +464,13 @@ internal object DappPsktTransaction {
                 request.sighashType,
                 utxoEntry
             )
-            val signature = signer.signSighash(sighash)
+            val signature = sigHexByIndex[request.index]
+                ?: throw IllegalStateException("Native signer did not return signature for input ${request.index}")
             require(CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)) {
                 "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
             }
 
-            val walletSigScriptHex = "41" + signature + "01"
+            val walletSigScriptHex = "41" + signature + "%02x".format(request.sighashType)
             val lockingScript = utxoEntry.scriptPublicKey.script.replace(" ", "").lowercase()
             val p2shHash = Regex("aa20([0-9a-f]{64})87").matchEntire(lockingScript)?.groupValues?.get(1)
 
@@ -343,7 +490,6 @@ internal object DappPsktTransaction {
                     require(prepared.transaction.version >= 1) {
                         "KCC-20 cell input ${request.index} requires transaction version 1 (sigOpCount=0, computeBudget)"
                     }
-                    // Determine whether this cell input is a leader (transfer) or delegator (transfer_delegator)
                     val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
                     val continuationsForThisInput = prepared.transaction.outputs.withIndex().filter { (_, out) ->
                         val cov = out.covenant ?: return@filter false
@@ -375,7 +521,6 @@ internal object DappPsktTransaction {
                         val nextStates = if (explicitNextStates != null && explicitNextStates.size == leaderConts.size) {
                             explicitNextStates
                         } else {
-                            // Extract & verify each continuation state from output redeemScript if present
                             leaderConts.map { (outIdx, out) ->
                                 val outJson = outputArray.optJSONObject(outIdx)
                                 val outRedeemHex = sequenceOf(
@@ -398,7 +543,6 @@ internal object DappPsktTransaction {
                                 com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(outRedeemBytes)
                             }
                         }
-                        // Guide §2.3 check 3 / §8: every continuation output P2SH must equal programFor(nextStates[k], leaderProgram)
                         leaderConts.forEachIndexed { k, (outIdx, out) ->
                             val rebuilt = com.example.network.kaspa.Kcc20ReferenceProtocol.programFor(nextStates[k], redeemBytes)
                             val rebuiltSpk = com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(rebuilt)
@@ -469,8 +613,19 @@ internal object DappPsktTransaction {
     fun signForDapp(prepared: Prepared, privateKey: BigInteger): String =
         sign(prepared, privateKey, isDappSigning = true)
 
-    fun signForDapp(prepared: Prepared, signer: CryptoUtils.KaspaSighashSigner): String =
-        sign(prepared, signer, isDappSigning = true)
+    fun signForDapp(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        authorization: SigningAuthorizationManager.AuthorizationTicket,
+        networkId: String = "kaspa"
+    ): String = sign(prepared, signer, isDappSigning = true, ticket = authorization.token, networkId = networkId)
+
+    fun signForDapp(
+        prepared: Prepared,
+        signer: CryptoUtils.KaspaSighashSigner,
+        ticket: String = "",
+        networkId: String = ""
+    ): String = sign(prepared, signer, isDappSigning = true, ticket = ticket, networkId = networkId)
 
     private fun parseAndValidate(txJsonString: String, signInputs: List<SignInput>, redeemScript: String): Prepared {
         require(txJsonString.isNotBlank() && txJsonString.length <= MAX_TRANSACTION_JSON_CHARS) {

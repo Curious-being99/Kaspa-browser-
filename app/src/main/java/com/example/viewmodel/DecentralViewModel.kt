@@ -58,6 +58,7 @@ import com.example.network.CryptoUtils
 import com.example.network.DomainConstants
 import com.example.network.DualStackResolver
 import com.example.network.KaspaPrivacyRelayEngine
+import com.example.network.SigningAuthorizationManager
 import com.example.network.KaspaRelayCircuit
 import com.example.network.KaspaWalletService
 import com.example.network.LocalNodeManager
@@ -298,6 +299,7 @@ class DecentralViewModel(
             val insufficientFundsMessage: String? = null,
             val balanceUnavailable: Boolean = false,
             val isBroadcast: Boolean = true,
+            val reviewHashShort: String = "",
             val onApprove: () -> Unit,
             val onReject: () -> Unit
         ) : DappPromptState()
@@ -307,6 +309,7 @@ class DecentralViewModel(
             val network: String,
             val accountAddress: String,
             val message: String,
+            val reviewHashShort: String = "",
             val onApprove: () -> Unit,
             val onReject: () -> Unit
         ) : DappPromptState()
@@ -1013,6 +1016,89 @@ class DecentralViewModel(
         _isWalletLocked.value = false
     }
 
+    private var activeUiContextRef: java.lang.ref.WeakReference<Context> =
+        java.lang.ref.WeakReference(null)
+
+    fun registerUiContext(context: Context) {
+        activeUiContextRef = java.lang.ref.WeakReference(context)
+    }
+
+    private fun resolveUiContext(explicit: Context?): Context =
+        explicit ?: activeUiContextRef.get() ?: getApplication()
+
+    fun verifyFreshSigningPassword(password: String, onResult: (Boolean) -> Unit) {
+        if (password.isBlank()) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            val matches = walletPasswordOperationMutex.withLock {
+                withContext(Dispatchers.Default) {
+                    verifyWalletPassword(password)
+                }
+            }
+            onResult(matches)
+        }
+    }
+
+    suspend fun authorizeSigningOperation(
+        uiContext: Context? = null,
+        title: String,
+        subtitle: String,
+        opType: Int,
+        walletIdentity: String,
+        networkId: String,
+        reviewHash: ByteArray,
+        origin: String = "Kazium Native Wallet"
+    ): SigningAuthorizationManager.AuthorizationTicket {
+        val deferred = kotlinx.coroutines.CompletableDeferred<SigningAuthorizationManager.AuthorizationTicket>()
+        val resolvedContext = resolveUiContext(uiContext)
+        SigningAuthorizationManager.authenticateAndIssueTicket(
+            context = resolvedContext,
+            title = title,
+            subtitle = subtitle,
+            opType = opType,
+            walletIdentity = walletIdentity,
+            networkId = networkId,
+            reviewHash = reviewHash,
+            hasWalletPassword = _hasWalletPassword.value,
+            biometricsEnabled = _biometricsEnabled.value,
+            onRequirePasswordAuth = { onVerified ->
+                dappPromptState.value = DappPromptState.UnlockWallet(
+                    origin = origin,
+                    reason = subtitle.ifBlank { title },
+                    onAuthenticatePassword = { pwd, cb ->
+                        verifyFreshSigningPassword(pwd) { ok -> cb(ok) }
+                    },
+                    onUnlocked = {
+                        dappPromptState.value = null
+                        onVerified(true)
+                    },
+                    onReject = {
+                        dappPromptState.value = null
+                        onVerified(false)
+                    }
+                )
+            },
+            onAuthorized = { ticket ->
+                if (!deferred.complete(ticket)) {
+                    ticket.revokeAndWipe()
+                }
+            },
+            onRejected = { msg ->
+                deferred.completeExceptionally(SecurityException(msg))
+            }
+        )
+        return try {
+            deferred.await()
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            if (deferred.isCompleted) {
+                runCatching { deferred.getCompleted().revokeAndWipe() }
+            }
+            throw cancel
+        }
+    }
+
     fun lockWallet() {
         // Invalidate password checks already in flight before changing lock state.
         walletLockGeneration.incrementAndGet()
@@ -1654,7 +1740,8 @@ class DecentralViewModel(
     fun sendKcc20Transaction(
         token: Kcc20WalletToken,
         recipientAddress: String,
-        amountInput: String
+        amountInput: String,
+        uiContext: Context? = null
     ) {
         if (_kcc20TransferState.value.isSending) return
         val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
@@ -1699,6 +1786,7 @@ class DecentralViewModel(
                 ticker = ticker,
                 recipientAddress = cleanRecipient,
                 amountDisplay = parsedAmount,
+                uiContext = uiContext,
                 onProgress = { stage ->
                     val current = _kcc20TransferState.value
                     if (current.isSending && current.contractId.equals(token.contractId, ignoreCase = true)) {
@@ -1868,19 +1956,41 @@ class DecentralViewModel(
             viewModelScope.launch {
                 try {
                     val newAddress = withContext(Dispatchers.IO) {
-                        if (isEvm) {
-                            val seed = CryptoUtils.getDecryptedSeed(currentAcc.seedPhrase)
-                            val passphrase = resolveVerifiedPassphrase(currentAcc, seed).getOrElse { throw it }
-                            com.example.dapp.EvmWalletEngine.address(currentAcc.seedPhrase, passphrase)
-                        } else {
-                            val prefix = if (networkName.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
-                            getKaspaAddressFromPublicKey(currentAcc, prefix).ifBlank {
-                                val seed = CryptoUtils.getDecryptedSeed(currentAcc.seedPhrase)
-                                val passphrase = resolveVerifiedPassphrase(currentAcc, seed, prefix).getOrElse { throw it }
-                                val id = CryptoUtils.deriveKaspaPublicIdentity(seed, prefix = prefix, passphrase = passphrase)
-                                id.publicKeyBytes.fill(0)
-                                id.kaspaAddress
+                        val pBytes = loadStoredPassphraseBytes(currentAcc)
+                        try {
+                            if (isEvm) {
+                                val derivedPub = CryptoUtils.withDecryptedSeedBytes(currentAcc.seedPhrase) { mBytes ->
+                                    val id = CryptoUtils.deriveKaspaPublicIdentity(
+                                        mnemonicBytes = mBytes,
+                                        passphraseBytes = pBytes,
+                                        prefix = "kaspa"
+                                    )
+                                    id.publicKeyBytes.fill(0)
+                                    id.publicKeyHex
+                                }
+                                verifyAccountPassphraseMatch(currentAcc, derivedPub)
+                                com.example.dapp.EvmWalletEngine.address(currentAcc.seedPhrase, pBytes)
+                            } else {
+                                val prefix = if (networkName.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+                                val existing = getKaspaAddressFromPublicKey(currentAcc, prefix)
+                                if (existing.isNotBlank()) {
+                                    existing
+                                } else {
+                                    val (derivedPub, addr) = CryptoUtils.withDecryptedSeedBytes(currentAcc.seedPhrase) { mBytes ->
+                                        val id = CryptoUtils.deriveKaspaPublicIdentity(
+                                            mnemonicBytes = mBytes,
+                                            passphraseBytes = pBytes,
+                                            prefix = prefix
+                                        )
+                                        id.publicKeyBytes.fill(0)
+                                        id.publicKeyHex to id.kaspaAddress
+                                    }
+                                    verifyAccountPassphraseMatch(currentAcc, derivedPub)
+                                    addr
+                                }
                             }
+                        } finally {
+                            pBytes.fill(0)
                         }
                     }
                     val updatedAcc = currentAcc.copy(kaspaAddress = newAddress)
@@ -1898,66 +2008,108 @@ class DecentralViewModel(
         }
     }
 
-    private fun loadStoredPassphrase(account: AccountEntity?): String {
-        if (account == null) return ""
+    private fun loadStoredPassphraseBytes(account: AccountEntity?): ByteArray {
+        if (account == null) return ByteArray(0)
         val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
-        if (accountId.isBlank()) return ""
-        return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
+        if (accountId.isBlank()) return ByteArray(0)
+        return com.example.dapp.EvmPassphraseVault.loadBytes(getApplication(), accountId)
     }
 
-    private suspend fun resolveVerifiedPassphrase(
+    private suspend fun verifyAccountPassphraseMatch(
         account: AccountEntity,
-        decryptedSeed: String,
-        prefix: String = "kaspa"
-    ): Result<String> = runCatching {
-        val passphrase = loadStoredPassphrase(account)
+        derivedPublicKeyHex: String
+    ) {
         val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-        val derived = CryptoUtils.deriveKaspaPublicIdentity(
-            seedPhrase = decryptedSeed,
-            prefix = prefix,
-            passphrase = passphrase
-        )
-        try {
-            when {
-                expectedPub.isEmpty() -> {
-                    // Pin a legacy account only after successful mnemonic/passphrase derivation.
-                    val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
-                        did = account.did,
-                        publicKeyHex = derived.publicKeyHex
-                    )
-                    val latestAccount = database.accountDao().getAccountByDid(account.did)
-                        ?: throw IllegalStateException("Wallet account no longer exists.")
-                    val latestPub = latestAccount.publicKeyHex.trim()
-                        .removePrefix("0x").removePrefix("0X").lowercase()
-                    if (!latestPub.equals(derived.publicKeyHex, ignoreCase = true)) {
-                        throw IllegalStateException(
-                            if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
-                            else "Unable to persist the wallet public key. Unlock was cancelled."
-                        )
-                    }
-                }
-                !expectedPub.matches(Regex("[0-9a-f]{64}")) -> {
-                    throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
-                }
-                !derived.publicKeyHex.equals(expectedPub, ignoreCase = true) -> {
+        when {
+            expectedPub.isEmpty() -> {
+                val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
+                    did = account.did,
+                    publicKeyHex = derivedPublicKeyHex
+                )
+                val latestAccount = database.accountDao().getAccountByDid(account.did)
+                    ?: throw IllegalStateException("Wallet account no longer exists.")
+                val latestPub = latestAccount.publicKeyHex.trim()
+                    .removePrefix("0x").removePrefix("0X").lowercase()
+                if (!latestPub.equals(derivedPublicKeyHex, ignoreCase = true)) {
                     throw IllegalStateException(
-                        "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                        if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
+                        else "Unable to persist the wallet public key. Unlock was cancelled."
                     )
                 }
             }
-        } finally {
-            derived.publicKeyBytes.fill(0)
+            !expectedPub.matches(Regex("[0-9a-f]{64}")) -> {
+                throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
+            }
+            !derivedPublicKeyHex.equals(expectedPub, ignoreCase = true) -> {
+                throw IllegalStateException(
+                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                )
+            }
         }
-        passphrase
     }
+
+    private suspend fun <T> withVerifiedPassphraseBytes(
+        account: AccountEntity,
+        prefix: String = "kaspa",
+        isAuthorizedMigration: Boolean = false,
+        block: suspend (ByteArray) -> T
+    ): Result<T> = runCatching {
+        val passphraseBytes = loadStoredPassphraseBytes(account)
+        try {
+            CryptoUtils.withDecryptedSeedBytesForSigning(
+                account = account,
+                isAuthorizedMigration = isAuthorizedMigration
+            ) { mnemonicBytes ->
+                // Verified lazily below inside suspend scope
+                mnemonicBytes.size
+            }
+            val derived = CryptoUtils.withDecryptedSeedBytesForSigning(
+                account = account,
+                isAuthorizedMigration = isAuthorizedMigration
+            ) { mnemonicBytes ->
+                CryptoUtils.deriveKaspaPublicIdentity(
+                    mnemonicBytes = mnemonicBytes,
+                    passphraseBytes = passphraseBytes,
+                    prefix = prefix
+                )
+            }
+            try {
+                verifyAccountPassphraseMatch(account, derived.publicKeyHex)
+            } finally {
+                derived.publicKeyBytes.fill(0)
+            }
+            block(passphraseBytes)
+        } finally {
+            passphraseBytes.fill(0)
+        }
+    }
+
     suspend fun checkActivePassphraseStatus(): Result<Boolean> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val account = activeAccount.value
                     ?: throw IllegalStateException("No active wallet found.")
-                val seed = CryptoUtils.getDecryptedSeed(account.seedPhrase)
-                val passphrase = resolveVerifiedPassphrase(account, seed).getOrElse { throw it }
-                passphrase.isNotEmpty()
+                val pBytes = loadStoredPassphraseBytes(account)
+                try {
+                    CryptoUtils.withDecryptedSeedBytes(account.seedPhrase) { mBytes ->
+                        val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                        val derived = CryptoUtils.deriveKaspaPublicIdentity(mBytes, pBytes, prefix = "kaspa")
+                        try {
+                            if (expectedPub.matches(Regex("[0-9a-f]{64}")) &&
+                                !derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                            ) {
+                                throw IllegalStateException(
+                                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Open Wallet -> Manage -> BIP-39 Passphrase to enter it."
+                                )
+                            }
+                        } finally {
+                            derived.publicKeyBytes.fill(0)
+                        }
+                    }
+                    pBytes.isNotEmpty()
+                } finally {
+                    pBytes.fill(0)
+                }
             }
         }
 
@@ -1966,42 +2118,48 @@ class DecentralViewModel(
             runCatching {
                 val account = activeAccount.value
                     ?: throw IllegalStateException("No active wallet found.")
-                val decryptedSeed = CryptoUtils.getDecryptedSeedForSigning(account)
                 val currentNet = _selectedNetwork.value
                 val prefix = if (currentNet.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
-                val derived = CryptoUtils.deriveKaspaPublicIdentity(
-                    seedPhrase = decryptedSeed,
-                    prefix = prefix,
-                    passphrase = passphrase
-                )
-                val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                val matches = !expectedPub.matches(Regex("[0-9a-f]{64}")) ||
-                    derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                derived.publicKeyBytes.fill(0)
-                if (!matches) {
-                    throw IllegalArgumentException("Incorrect BIP-39 passphrase for this wallet.")
-                }
-                val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
-                require(accountId.isNotBlank()) { "Active wallet identifier is missing." }
-                com.example.dapp.EvmPassphraseVault.save(getApplication(), accountId, passphrase)
-                val updatedAccount = if (isEvmNetwork(currentNet)) {
-                    val evmAddress = com.example.dapp.EvmWalletEngine.address(decryptedSeed, passphrase)
-                    account.copy(kaspaAddress = evmAddress).also {
-                        database.accountDao().insertAccount(it)
+                val pBytes = passphrase.toByteArray(Charsets.UTF_8)
+                try {
+                    val derived = CryptoUtils.withDecryptedSeedBytesForSigning(account = account) { mBytes ->
+                        CryptoUtils.deriveKaspaPublicIdentity(
+                            mnemonicBytes = mBytes,
+                            passphraseBytes = pBytes,
+                            prefix = prefix
+                        )
                     }
-                } else {
-                    account
-                }
-                com.example.dapp.KaspaDappBridge.notifyProviderStateChanged(
-                    context = getApplication(),
-                    network = currentNet,
-                    account = updatedAccount
-                )
-                refreshTestnetWallet()
-                if (passphrase.isEmpty()) {
-                    "Cleared stored BIP-39 passphrase."
-                } else {
-                    "BIP-39 passphrase verified and unlocked."
+                    val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                    val matches = !expectedPub.matches(Regex("[0-9a-f]{64}")) ||
+                        derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                    derived.publicKeyBytes.fill(0)
+                    if (!matches) {
+                        throw IllegalArgumentException("Incorrect BIP-39 passphrase for this wallet.")
+                    }
+                    val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
+                    require(accountId.isNotBlank()) { "Active wallet identifier is missing." }
+                    com.example.dapp.EvmPassphraseVault.saveBytes(getApplication(), accountId, pBytes)
+                    val updatedAccount = if (isEvmNetwork(currentNet)) {
+                        val evmAddress = com.example.dapp.EvmWalletEngine.address(account.seedPhrase, pBytes)
+                        account.copy(kaspaAddress = evmAddress).also {
+                            database.accountDao().insertAccount(it)
+                        }
+                    } else {
+                        account
+                    }
+                    com.example.dapp.KaspaDappBridge.notifyProviderStateChanged(
+                        context = getApplication(),
+                        network = currentNet,
+                        account = updatedAccount
+                    )
+                    refreshTestnetWallet()
+                    if (pBytes.isEmpty()) {
+                        "Cleared stored BIP-39 passphrase."
+                    } else {
+                        "BIP-39 passphrase verified and unlocked."
+                    }
+                } finally {
+                    pBytes.fill(0)
                 }
             }
         }
@@ -2030,18 +2188,30 @@ class DecentralViewModel(
         val currentNet = _selectedNetwork.value
         if (isEvmNetwork(currentNet)) {
             return try {
-                val passphrase = loadStoredPassphrase(account)
-                val seed = CryptoUtils.getDecryptedSeed(account.seedPhrase)
-                val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-                    val derived = CryptoUtils.deriveKaspaPublicIdentity(seed, prefix = "kaspa", passphrase = passphrase)
-                    val matches = derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                    derived.publicKeyBytes.fill(0)
-                    if (!matches) {
-                        return account.kaspaAddress.takeIf { it.startsWith("0x", ignoreCase = true) }.orEmpty()
+                val pBytes = loadStoredPassphraseBytes(account)
+                try {
+                    val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                    if (expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+                        val matches = CryptoUtils.withDecryptedSeedBytes(account.seedPhrase) { mBytes ->
+                            val derived = CryptoUtils.deriveKaspaPublicIdentity(
+                                mnemonicBytes = mBytes,
+                                passphraseBytes = pBytes,
+                                prefix = "kaspa"
+                            )
+                            try {
+                                derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                            } finally {
+                                derived.publicKeyBytes.fill(0)
+                            }
+                        }
+                        if (!matches) {
+                            return account.kaspaAddress.takeIf { it.startsWith("0x", ignoreCase = true) }.orEmpty()
+                        }
                     }
+                    com.example.dapp.EvmWalletEngine.address(account.seedPhrase, pBytes)
+                } finally {
+                    pBytes.fill(0)
                 }
-                com.example.dapp.EvmWalletEngine.address(account.seedPhrase, passphrase)
             } catch (_: Throwable) {
                 if (account.kaspaAddress.startsWith("0x", ignoreCase = true)) account.kaspaAddress else ""
             }
@@ -2837,24 +3007,28 @@ class DecentralViewModel(
                             // Rebuild native wallet identity from the existing locally stored seed.
                             // Account identity never depends on external account metadata.
                             val existingNetworkPrefix = if (acc.kaspaAddress.startsWith("kaspa:", ignoreCase = true)) "kaspa" else "kaspatest"
-                            val passphrase = runCatching { loadStoredPassphrase(acc) }.getOrNull() ?: continue
-                            val expectedPub = acc.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                            val refreshedAcc = CryptoUtils.deriveDecentralizedAccount(
-                                customHandle = cleanHandle,
-                                seedMnemonic = acc.seedPhrase,
-                                networkPrefix = existingNetworkPrefix,
-                                passphrase = passphrase,
-                                accountType = acc.accountType
-                            ).copy(
-                                isActive = acc.isActive,
-                                createdAt = acc.createdAt,
-                                accountType = acc.accountType
-                            )
-                            if (expectedPub.matches(Regex("[0-9a-f]{64}")) && !refreshedAcc.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
-                                // Wallet uses a BIP-39 passphrase that is not unlocked on this device; never overwrite its identity.
-                                continue
+                            val pBytes = runCatching { loadStoredPassphraseBytes(acc) }.getOrNull() ?: continue
+                            try {
+                                val expectedPub = acc.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                                val refreshedAcc = CryptoUtils.deriveDecentralizedAccount(
+                                    customHandle = cleanHandle,
+                                    seedMnemonic = acc.seedPhrase,
+                                    networkPrefix = existingNetworkPrefix,
+                                    passphraseBytes = pBytes,
+                                    accountType = acc.accountType
+                                ).copy(
+                                    isActive = acc.isActive,
+                                    createdAt = acc.createdAt,
+                                    accountType = acc.accountType
+                                )
+                                if (expectedPub.matches(Regex("[0-9a-f]{64}")) && !refreshedAcc.publicKeyHex.equals(expectedPub, ignoreCase = true)) {
+                                    // Wallet uses a BIP-39 passphrase that is not unlocked on this device; never overwrite its identity.
+                                    continue
+                                }
+                                database.accountDao().insertAccount(refreshedAcc)
+                            } finally {
+                                pBytes.fill(0)
                             }
-                            database.accountDao().insertAccount(refreshedAcc)
                         }
                     }
                 }
@@ -3445,6 +3619,7 @@ class DecentralViewModel(
         ticker: String,
         recipientAddress: String,
         amountDisplay: BigDecimal,
+        uiContext: Context? = null,
         onProgress: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         val account = activeAccount.value
@@ -3484,19 +3659,19 @@ class DecentralViewModel(
         }
         require(recipientPubkey32.size == 32) { "Decoded recipient key must be 32 bytes" }
 
-        // 2. Derive wallet key pair via single signing gate and confirm network prefix (§6.6)
-        val decryptedSeed = try {
-            CryptoUtils.getDecryptedSeedForSigning(account)
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException(e.message ?: "Failed to decrypt seed phrase"))
-        }
-        val passphrase = resolveVerifiedPassphrase(account, decryptedSeed, expectedPrefix).getOrElse { err ->
-            return@withContext Result.failure(IllegalStateException(err.message ?: "Failed to verify BIP-39 passphrase", err))
-        }
-        val identity = try {
-            CryptoUtils.deriveKaspaPublicIdentity(decryptedSeed, prefix = expectedPrefix, passphrase = passphrase)
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException("Failed to derive wallet identity for KCC-20 transfer: ${e.message}", e))
+        // 2. Derive wallet public identity from short-lived zeroized seed/passphrase buffers (§6.6)
+        val identity = withVerifiedPassphraseBytes(account, expectedPrefix) { pBytes ->
+            CryptoUtils.withDecryptedSeedBytesForSigning(account = account) { mBytes ->
+                CryptoUtils.deriveKaspaPublicIdentity(
+                    mnemonicBytes = mBytes,
+                    passphraseBytes = pBytes,
+                    prefix = expectedPrefix
+                )
+            }
+        }.getOrElse { err ->
+            return@withContext Result.failure(
+                IllegalStateException(err.message ?: "Failed to derive wallet identity for KCC-20 transfer", err)
+            )
         }
 
         try {
@@ -3684,78 +3859,52 @@ class DecentralViewModel(
                 outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = changeSompi, scriptPublicKey = changeScript))
             }
 
-            // 9. Fee-convergence & Schnorr signing loop inside ephemeral signer scope (v1 SIGHASH_ALL)
-            onProgress("Signing v1 Schnorr covenant tx…")
+            // 9. Pre-converge v1 fees & storage mass, issue single-use hardware-authorized ticket,
+            //    then sign in one Rust ephemeral signer pass (v1 SIGHASH_ALL).
             var feeConverged = false
             var currentTx = buildCandidateTx(inputs.map { it.copy() }, outputs.toList())
             var finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
 
-            CryptoUtils.withEphemeralKaspaSigner(
-                seedPhrase = decryptedSeed,
-                prefix = expectedPrefix,
-                passphrase = passphrase,
-                expectedPublicKeyHex = identity.publicKeyHex
-            ) { signer ->
-                for (feePass in 0 until 5) {
-                    currentTx = currentTx.copy(outputs = outputs.toList())
-                    for (i in selectedPieces.indices) {
-                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
-                        val sig64Hex = signer.signSighash(sighash)
-                        require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
-                            "Local Schnorr verification failed on KCC-20 input $i"
-                        }
-                        val sig65 = KbKcc20StandardAssembler.signaturePayload(sig64Hex)
-                        val patched = KbKcc20StandardAssembler.patchSeat(plan.seats[i], sig65)
-                        currentTx.inputs[i].signatureScript = KbKcc20ScriptCodec.bytesToHex(patched)
-                    }
-                    for (i in selectedPieces.size until currentTx.inputs.size) {
-                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
-                        val sig64Hex = signer.signSighash(sighash)
-                        require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
-                            "Local Schnorr verification failed on KAS input $i"
-                        }
-                        currentTx.inputs[i].signatureScript = "41" + sig64Hex + "01"
-                    }
+            for (feePass in 0 until 5) {
+                currentTx = currentTx.copy(outputs = outputs.toList())
+                finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
+                currentTx.mass = finalReport.normalizedMaxMass
+                val massForFee = maxOf(finalReport.computeMass, (finalReport.transientMass + 1L) / 2L)
+                val requiredFeeSompis = maxOf(
+                    Math.multiplyExact(massForFee, feeRateSompiPerGram),
+                    finalReport.minRelayFeeSompi,
+                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS
+                )
+                val actualFeeSompis = totalInSompi - currentTx.outputs.sumOf { it.amount }
+                val storageExceeded = finalReport.storageMass > KaspaTransactionEngine.MAXIMUM_V1_STORAGE_MASS
 
-                    finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
-                    currentTx.mass = finalReport.normalizedMaxMass
-                    val massForFee = maxOf(finalReport.computeMass, (finalReport.transientMass + 1L) / 2L)
-                    val requiredFeeSompis = maxOf(
-                        Math.multiplyExact(massForFee, feeRateSompiPerGram),
-                        finalReport.minRelayFeeSompi,
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS
-                    )
-                    val actualFeeSompis = totalInSompi - currentTx.outputs.sumOf { it.amount }
-                    val storageExceeded = finalReport.storageMass > KaspaTransactionEngine.MAXIMUM_V1_STORAGE_MASS
+                if (actualFeeSompis >= requiredFeeSompis && !storageExceeded) {
+                    feeConverged = true
+                    break
+                }
 
-                    if (actualFeeSompis >= requiredFeeSompis && !storageExceeded) {
-                        feeConverged = true
-                        break
-                    }
-
-                    val changeOutputIndex = outputs.indexOfLast { it.scriptPublicKey == changeScript }
-                    if (storageExceeded) {
-                        if (changeOutputIndex >= 0 && outputs[changeOutputIndex].amount <= 2_000_000L) {
-                            // Drop tiny KAS change output (<= 0.02 KAS) that causes storage-mass spike (Guide §8)
-                            outputs.removeAt(changeOutputIndex)
-                            continue
-                        }
-                        throw IllegalStateException(
-                            finalReport.limitViolationReason
-                                ?: "KCC-20 transaction exceeds v2.1.0 storage mass limit (${finalReport.storageMass} g > 500,000 g)."
-                        )
-                    }
-                    val deficitSompis = requiredFeeSompis - actualFeeSompis
-                    if (changeOutputIndex < 0) {
-                        throw IllegalStateException("KCC-20 v1 fee preflight needs an additional $deficitSompis sompi, but no KAS change output remains.")
-                    }
-                    val adjustedChange = outputs[changeOutputIndex].amount - deficitSompis
-                    if (adjustedChange >= minimumChangeSompis) {
-                        outputs[changeOutputIndex] = outputs[changeOutputIndex].copy(amount = adjustedChange)
-                    } else {
-                        // Remaining dust (< 0.02 KAS) would exceed dust threshold or spike storage mass; absorb into fee
+                val changeOutputIndex = outputs.indexOfLast { it.scriptPublicKey == changeScript }
+                if (storageExceeded) {
+                    if (changeOutputIndex >= 0 && outputs[changeOutputIndex].amount <= 2_000_000L) {
+                        // Drop tiny KAS change output (<= 0.02 KAS) that causes storage-mass spike (Guide §8)
                         outputs.removeAt(changeOutputIndex)
+                        continue
                     }
+                    throw IllegalStateException(
+                        finalReport.limitViolationReason
+                            ?: "KCC-20 transaction exceeds v2.1.0 storage mass limit (${finalReport.storageMass} g > 500,000 g)."
+                    )
+                }
+                val deficitSompis = requiredFeeSompis - actualFeeSompis
+                if (changeOutputIndex < 0) {
+                    throw IllegalStateException("KCC-20 v1 fee preflight needs an additional $deficitSompis sompi, but no KAS change output remains.")
+                }
+                val adjustedChange = outputs[changeOutputIndex].amount - deficitSompis
+                if (adjustedChange >= minimumChangeSompis) {
+                    outputs[changeOutputIndex] = outputs[changeOutputIndex].copy(amount = adjustedChange)
+                } else {
+                    // Remaining dust (< 0.02 KAS) would exceed dust threshold or spike storage mass; absorb into fee
+                    outputs.removeAt(changeOutputIndex)
                 }
             }
 
@@ -3767,6 +3916,80 @@ class DecentralViewModel(
             }
 
             val actualFeePaid = totalInSompi - currentTx.outputs.sumOf { it.amount }
+            if (actualFeePaid < finalReport.minRelayFeeSompi) {
+                return@withContext Result.failure(IllegalStateException("Fee $actualFeePaid sompi is below v1 relay floor ${finalReport.minRelayFeeSompi} sompi"))
+            }
+
+            onProgress("Awaiting transaction authorization…")
+            val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(expectedPrefix)
+            val signIndices = currentTx.inputs.indices.toSet()
+            val reviewSummary = SigningAuthorizationManager.computeKaspaTxReview(
+                tx = currentTx,
+                utxoEntries = utxoEntries,
+                signInputIndices = signIndices,
+                walletPubKey32 = identity.publicKeyBytes,
+                networkId = normNet
+            )
+            val ticket = authorizeSigningOperation(
+                uiContext = uiContext,
+                title = "Confirm $ticker Transfer",
+                subtitle = "${amountDisplay.stripTrailingZeros().toPlainString()} $ticker to ${cleanRecipient.take(14)}...",
+                opType = SigningAuthorizationManager.OP_KASPA_TX,
+                walletIdentity = identity.publicKeyHex,
+                networkId = normNet,
+                reviewHash = reviewSummary.reviewHash
+            )
+
+            onProgress("Signing v1 Schnorr covenant tx…")
+            try {
+                withVerifiedPassphraseBytes(account, expectedPrefix) { pBytes ->
+                    CryptoUtils.withEphemeralKaspaSigner(
+                        account = account,
+                        prefix = expectedPrefix,
+                        passphraseBytes = pBytes
+                    ) { signer ->
+                        val sigsByIndex = signer.signTransaction(
+                            tx = currentTx,
+                            utxoEntries = utxoEntries,
+                            signInputIndices = signIndices,
+                            networkId = normNet,
+                            authorization = ticket
+                        )
+                        for (i in selectedPieces.indices) {
+                            val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                                currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i]
+                            )
+                            val sig64Hex = sigsByIndex[i]
+                                ?: throw IllegalStateException("Missing Rust signature on KCC-20 input $i")
+                            require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
+                                "Local Schnorr verification failed on KCC-20 input $i"
+                            }
+                            val sig65 = KbKcc20StandardAssembler.signaturePayload(sig64Hex)
+                            val patched = KbKcc20StandardAssembler.patchSeat(plan.seats[i], sig65)
+                            currentTx.inputs[i].signatureScript = KbKcc20ScriptCodec.bytesToHex(patched)
+                        }
+                        for (i in selectedPieces.size until currentTx.inputs.size) {
+                            val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                                currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i]
+                            )
+                            val sig64Hex = sigsByIndex[i]
+                                ?: throw IllegalStateException("Missing Rust signature on KAS input $i")
+                            require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
+                                "Local Schnorr verification failed on KAS input $i"
+                            }
+                            currentTx.inputs[i].signatureScript = "41" + sig64Hex + "01"
+                        }
+                    }
+                }.getOrElse { throw it }
+            } finally {
+                ticket.revokeAndWipe()
+            }
+
+            finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
+            currentTx.mass = finalReport.normalizedMaxMass
+            if (!finalReport.withinLimits) {
+                return@withContext Result.failure(IllegalStateException(finalReport.limitViolationReason ?: "KCC-20 v1 mempool mass limits exceeded"))
+            }
             if (actualFeePaid < finalReport.minRelayFeeSompi) {
                 return@withContext Result.failure(IllegalStateException("Fee $actualFeePaid sompi is below v1 relay floor ${finalReport.minRelayFeeSompi} sompi"))
             }
@@ -3886,20 +4109,13 @@ class DecentralViewModel(
                     _legacyMigrationSourceDid.value = source.did
                     generated
                 }
-                val sourceSeed = CryptoUtils.getDecryptedSeedForSigning(
-                    account = source,
-                    isAuthorizedMigration = true
-                )
-                val sourcePassphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(source, sourceSeed, prefix).getOrElse { throw it }
-                }
+                withVerifiedPassphraseBytes(source, prefix, isAuthorizedMigration = true) { _ -> Unit }
+                    .getOrElse { throw it }
                 val prepared = kaspaWalletService.prepareFullBalanceTransfer(
                     senderAddress = sourceAddress,
-                    senderSeed = sourceSeed,
                     recipientAddress = destination.kaspaAddress,
                     networkName = network,
-                    sompiPerMass = sompiPerMass,
-                    passphrase = sourcePassphrase
+                    sompiPerMass = sompiPerMass
                 ).getOrElse { throw it }
                 require(prepared.senderAddress == sourceAddress && prepared.recipientAddress == destination.kaspaAddress) {
                     "Prepared migration addresses changed unexpectedly."
@@ -3917,7 +4133,7 @@ class DecentralViewModel(
 
     fun getLegacyMigrationRecoveryPhrase(): String? {
         val replacement = _legacyMigrationAccount.value ?: return null
-        return runCatching { CryptoUtils.getDecryptedSeedForSigning(replacement) }.getOrNull()
+        return runCatching { CryptoUtils.getDecryptedSeed(replacement.seedPhrase) }.getOrNull()
     }
 
     fun cancelLegacyWalletMigrationReview() {
@@ -3927,10 +4143,10 @@ class DecentralViewModel(
     }
 
     /**
-     * Called only after the native review overlay's existing password/biometric
-     * authorization succeeds. Rechecks the selected account and network first.
+     * Authorizes the prepared full-balance transfer with fresh biometric/password verification
+     * bound to its canonical Rust review hash, then signs and broadcasts cleanly.
      */
-    fun confirmLegacyWalletMigration() {
+    fun confirmLegacyWalletMigration(uiContext: Context? = null) {
         val prepared = _legacyMigrationReview.value ?: return
         if (_legacyMigrationBusy.value) return
         viewModelScope.launch {
@@ -3958,9 +4174,41 @@ class DecentralViewModel(
                 require(prepared.recipientAddress == destination.kaspaAddress) {
                     "The replacement wallet changed after review. Nothing was broadcast."
                 }
+                val reviewSummary = prepared.reviewSummary
+                    ?: throw IllegalStateException("Prepared migration review digest is missing. Reopen migration review.")
+                val prefix = if (prepared.networkName.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+                val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix)
+                val walletPubHex = source.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                    .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                    ?: withVerifiedPassphraseBytes(source, prefix, isAuthorizedMigration = true) { pBytes ->
+                        CryptoUtils.withDecryptedSeedBytesForSigning(account = source, isAuthorizedMigration = true) { mBytes ->
+                            val id = CryptoUtils.deriveKaspaPublicIdentity(mBytes, pBytes, prefix)
+                            id.publicKeyBytes.fill(0)
+                            id.publicKeyHex
+                        }
+                    }.getOrElse { throw it }
 
-                val result = kaspaWalletService.broadcastPreparedFullBalanceTransfer(prepared)
-                    .getOrElse { throw it }
+                val ticket = authorizeSigningOperation(
+                    uiContext = uiContext,
+                    title = "Authorize Wallet Migration",
+                    subtitle = "Sweep balance to ${destination.kaspaAddress.take(14)}...",
+                    opType = SigningAuthorizationManager.OP_KASPA_TX,
+                    walletIdentity = walletPubHex,
+                    networkId = normNet,
+                    reviewHash = reviewSummary.reviewHash
+                )
+                val result = try {
+                    withVerifiedPassphraseBytes(source, prefix, isAuthorizedMigration = true) { pBytes ->
+                        kaspaWalletService.broadcastPreparedFullBalanceTransfer(
+                            prepared = prepared,
+                            account = source,
+                            passphraseBytes = pBytes,
+                            authorization = ticket
+                        ).getOrElse { throw it }
+                    }.getOrElse { throw it }
+                } finally {
+                    ticket.revokeAndWipe()
+                }
                 submittedResult = result
 
                 withContext(Dispatchers.IO) {
@@ -4021,7 +4269,8 @@ class DecentralViewModel(
     fun sendKaspaTransaction(
         recipientAddress: String,
         amountKas: Double,
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
+        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
+        uiContext: Context? = null
     ) {
         val senderAcc = activeAccount.value ?: return
         val currentNet = _selectedNetwork.value
@@ -4038,41 +4287,52 @@ class DecentralViewModel(
                     )
                     return@launch
                 }
-                val decryptedSeed = try {
-                    CryptoUtils.getDecryptedSeedForSigning(senderAcc)
-                } catch (e: Exception) {
-                    val errMsg = e.message ?: "Failed to decrypt wallet seed"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
-                val passphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, "kaspa")
-                }.getOrElse { err ->
-                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
                 val chainId = getEvmChainIdForNetwork(currentNet)
                 val net = com.example.dapp.EvmWalletEngine.network(chainId)
                 try {
-                    val txHash = withContext(Dispatchers.IO) {
-                        com.example.dapp.EvmWalletEngine.sendEtherTransaction(
-                            seedPhrase = decryptedSeed,
-                            network = net,
-                            toAddress = cleanRecipient,
-                            amountTokens = amountKas,
-                            passphrase = passphrase
-                        )
+                    val (fromAddress, preparedTx) = withContext(Dispatchers.IO) {
+                        withVerifiedPassphraseBytes(senderAcc, "kaspa") { pBytes ->
+                            val evmAddr = com.example.dapp.EvmWalletEngine.address(senderAcc.seedPhrase, pBytes)
+                            val prep = com.example.dapp.EvmWalletEngine.prepareEtherSendTransaction(
+                                senderAddress = evmAddr,
+                                network = net,
+                                toAddress = cleanRecipient,
+                                amountTokens = amountKas
+                            )
+                            evmAddr to prep
+                        }.getOrElse { throw it }
+                    }
+                    val review = SigningAuthorizationManager.computeEvmTxReview(
+                        rawTx = preparedTx,
+                        chainId = net.chainId,
+                        fromAddress = fromAddress
+                    )
+                    val ticket = authorizeSigningOperation(
+                        uiContext = uiContext,
+                        title = "Confirm ${net.currency} Send",
+                        subtitle = "$amountKas ${net.currency} to ${cleanRecipient.take(10)}...",
+                        opType = SigningAuthorizationManager.OP_EVM_TX,
+                        walletIdentity = fromAddress,
+                        networkId = SigningAuthorizationManager.canonicalEvmNetworkId(net.chainId),
+                        reviewHash = review.reviewHash
+                    )
+                    val txHash = try {
+                        withContext(Dispatchers.IO) {
+                            withVerifiedPassphraseBytes(senderAcc, "kaspa") { pBytes ->
+                                val rawHex = com.example.dapp.EvmWalletEngine.signPreparedTransaction(
+                                    seedPhrase = senderAcc.seedPhrase,
+                                    network = net,
+                                    rawTx = preparedTx,
+                                    expectedSenderAddress = fromAddress,
+                                    authorization = ticket,
+                                    passphraseBytes = pBytes,
+                                    account = senderAcc
+                                )
+                                com.example.dapp.EvmWalletEngine.broadcastRawTransaction(net, rawHex)
+                            }.getOrElse { throw it }
+                        }
+                    } finally {
+                        ticket.revokeAndWipe()
                     }
                     val estFee = 0.00042
                     val txItem = KaspaTransactionItem(
@@ -4120,7 +4380,8 @@ class DecentralViewModel(
                 val rawRecipient = recipientAddress.trim().lowercase()
                 val isMainnetTarget = rawRecipient.startsWith("kaspa:") || _selectedNetwork.value.lowercase().contains("mainnet")
                 val expectedPrefix = if (isMainnetTarget) "kaspa" else "kaspatest"
-                
+                val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(expectedPrefix)
+
                 val senderAddress = if (isMainnetTarget) {
                     getMainnetAddressForAccount(senderAcc)
                 } else {
@@ -4149,41 +4410,41 @@ class DecentralViewModel(
                     return@launch
                 }
 
-                val decryptedSeed = try {
-                    CryptoUtils.getDecryptedSeedForSigning(senderAcc)
-                } catch (e: Exception) {
-                    val errMsg = e.message ?: "Failed to decrypt wallet seed"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
+                val walletPubHex = senderAcc.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                    .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                    ?: withContext(Dispatchers.IO) {
+                        withVerifiedPassphraseBytes(senderAcc, expectedPrefix) { pBytes ->
+                            CryptoUtils.withDecryptedSeedBytesForSigning(account = senderAcc) { mBytes ->
+                                val id = CryptoUtils.deriveKaspaPublicIdentity(mBytes, pBytes, expectedPrefix)
+                                id.publicKeyBytes.fill(0)
+                                id.publicKeyHex
+                            }
+                        }.getOrElse { throw it }
+                    }
 
-                val passphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
-                }.getOrElse { err ->
-                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
+                val result = withContext(Dispatchers.IO) {
+                    withVerifiedPassphraseBytes(senderAcc, expectedPrefix) { pBytes ->
+                        kaspaWalletService.sendKaspa(
+                            senderAddress = senderAddress,
+                            account = senderAcc,
+                            recipientAddress = targetRecipient,
+                            amountKas = amountKas,
+                            sompiPerMass = sompiPerMass,
+                            networkName = currentNet,
+                            passphraseBytes = pBytes
+                        ) { review ->
+                            authorizeSigningOperation(
+                                uiContext = uiContext,
+                                title = "Confirm Kaspa Send",
+                                subtitle = "$amountKas KAS to ${targetRecipient.take(16)}...",
+                                opType = SigningAuthorizationManager.OP_KASPA_TX,
+                                walletIdentity = walletPubHex,
+                                networkId = normNet,
+                                reviewHash = review.reviewHash
+                            )
+                        }.getOrElse { throw it }
+                    }
                 }
-
-                val result = kaspaWalletService.sendKaspa(
-                    senderAddress = senderAddress,
-                    senderSeed = decryptedSeed,
-                    recipientAddress = targetRecipient,
-                    amountKas = amountKas,
-                    sompiPerMass = sompiPerMass,
-                    networkName = currentNet,
-                    passphrase = passphrase
-                )
                 result.onSuccess { txItem ->
                     // Persist the outgoing transaction immediately as pending.
                     withContext(Dispatchers.IO) {
@@ -4279,7 +4540,7 @@ class DecentralViewModel(
         }
     }
 
-    fun compoundUtxos() {
+    fun compoundUtxos(uiContext: Context? = null) {
         val senderAcc = activeAccount.value ?: return
         viewModelScope.launch {
             val networkAtBroadcast = _selectedNetwork.value
@@ -4298,51 +4559,43 @@ class DecentralViewModel(
             try {
                 val isMainnet = networkAtBroadcast.contains("Mainnet", ignoreCase = true)
                 val expectedPrefix = if (isMainnet) "kaspa" else "kaspatest"
-                val decryptedSeed = try {
-                    CryptoUtils.getDecryptedSeedForSigning(senderAcc)
-                } catch (e: Exception) {
-                    val errMsg = e.message ?: "Failed to decrypt wallet seed"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
+                val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(expectedPrefix)
+                val result = withContext(Dispatchers.IO) {
+                    withVerifiedPassphraseBytes(senderAcc, expectedPrefix) { pBytes ->
+                        val senderIdentity = CryptoUtils.withDecryptedSeedBytesForSigning(account = senderAcc) { mBytes ->
+                            CryptoUtils.deriveKaspaPublicIdentity(
+                                mnemonicBytes = mBytes,
+                                passphraseBytes = pBytes,
+                                prefix = expectedPrefix
+                            )
+                        }
+                        val senderAddress = senderIdentity.kaspaAddress
+                        val walletPubHex = senderIdentity.publicKeyHex
+                        senderIdentity.publicKeyBytes.fill(0)
+                        val addressPrefix = "$expectedPrefix:"
+                        require(senderAddress.startsWith(addressPrefix, ignoreCase = true)) {
+                            "The active wallet address does not match the selected Kaspa network."
+                        }
+                        kaspaWalletService.compoundUtxos(
+                            senderAddress = senderAddress,
+                            account = senderAcc,
+                            networkName = networkAtBroadcast,
+                            passphraseBytes = pBytes
+                        ) { review ->
+                            authorizeSigningOperation(
+                                uiContext = uiContext,
+                                title = "Confirm UTXO Compound",
+                                subtitle = "Consolidate wallet UTXOs",
+                                opType = SigningAuthorizationManager.OP_KASPA_TX,
+                                walletIdentity = walletPubHex,
+                                networkId = normNet,
+                                reviewHash = review.reviewHash
+                            )
+                        }.getOrElse { throw it }
+                    }
                 }
-
-                val passphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
-                }.getOrElse { err ->
-                    val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
-
-                // Derive the sender public identity from the network captured for this operation,
-                // without allocating a long-lived private key.
-                val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
-                    decryptedSeed,
-                    prefix = expectedPrefix,
-                    passphrase = passphrase
-                )
-                val senderAddress = senderIdentity.kaspaAddress
-                senderIdentity.publicKeyBytes.fill(0)
-                val addressPrefix = "$expectedPrefix:"
-                require(senderAddress.startsWith(addressPrefix, ignoreCase = true)) {
-                    "The active wallet address does not match the selected Kaspa network."
-                }
-
-                val result = kaspaWalletService.compoundUtxos(
-                    senderAddress = senderAddress,
-                    senderSeed = decryptedSeed,
-                    networkName = networkAtBroadcast,
-                    passphrase = passphrase
-                )
                 result.onSuccess { txItem ->
+                    val senderAddress = txItem.counterpartyAddress
                     withContext(Dispatchers.IO) {
                         database.transactionDao().insert(TransactionEntity(
                             txId = txItem.txId,
@@ -4386,9 +4639,6 @@ class DecentralViewModel(
                                         network = networkAtBroadcast
                                     ))
                                 }
-                                // Refresh only against the network/address used for this broadcast.
-                                // If the user switched networks while confirmation was pending,
-                                // leave the newly selected wallet state untouched.
                                 if (_selectedNetwork.value == networkAtBroadcast) {
                                     refreshKaspaWallet(senderAddress)
                                     refreshKcc20Tokens()
@@ -4423,6 +4673,7 @@ class DecentralViewModel(
 
     fun createNewTestnetWallet(customName: String? = null, passphrase: String = "") {
         viewModelScope.launch {
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
             try {
                 val currentNet = _selectedNetwork.value
                 val isMainnet = currentNet.contains("Mainnet", ignoreCase = true)
@@ -4441,11 +4692,11 @@ class DecentralViewModel(
                 val newAcc = CryptoUtils.deriveDecentralizedAccount(
                     customHandle = customName?.ifBlank { null } ?: defaultName,
                     networkPrefix = networkPrefix,
-                    passphrase = passphrase
+                    passphraseBytes = pBytes
                 )
                 database.accountDao().deactivateAll()
                 database.accountDao().insertAccount(newAcc)
-                com.example.dapp.EvmPassphraseVault.save(getApplication(), newAcc.did, passphrase)
+                com.example.dapp.EvmPassphraseVault.saveBytes(getApplication(), newAcc.did, pBytes)
                 val displayAddr = getTestnetAddressForAccount(newAcc).ifBlank { newAcc.kaspaAddress }
                 _kaspaWalletState.value = _kaspaWalletState.value.copy(
                     isLoading = true,
@@ -4453,7 +4704,7 @@ class DecentralViewModel(
                     statusNotice = "Scanning on-chain $networkStatusName for ${displayAddr.take(18)}..."
                 )
                 _statusMessage.value = "Created $defaultName. Performing on-chain scan..."
-                
+
                 // Immediate full on-chain scan
                 val scanned = kaspaWalletService.fetchWalletState(displayAddr, _selectedNetwork.value)
                 _kaspaWalletState.value = scanned.copy(
@@ -4467,12 +4718,15 @@ class DecentralViewModel(
                 _statusMessage.value = "Wallet active: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to create wallet: ${e.message}"
+            } finally {
+                pBytes.fill(0)
             }
         }
     }
 
     fun importTestnetWallet(mnemonic: String, customName: String? = null, passphrase: String = "") {
         viewModelScope.launch {
+            val pBytes = passphrase.toByteArray(Charsets.UTF_8)
             try {
                 val cleanMnemonic = mnemonic.trim()
                 val words = cleanMnemonic.split("\\s+".toRegex())
@@ -4498,11 +4752,11 @@ class DecentralViewModel(
                     customHandle = customName?.ifBlank { null } ?: defaultName,
                     seedMnemonic = cleanMnemonic,
                     networkPrefix = networkPrefix,
-                    passphrase = passphrase
+                    passphraseBytes = pBytes
                 )
                 database.accountDao().deactivateAll()
                 database.accountDao().insertAccount(importedAcc)
-                com.example.dapp.EvmPassphraseVault.save(getApplication(), importedAcc.did, passphrase)
+                com.example.dapp.EvmPassphraseVault.saveBytes(getApplication(), importedAcc.did, pBytes)
                 val displayAddr = getTestnetAddressForAccount(importedAcc).ifBlank { importedAcc.kaspaAddress }
                 _kaspaWalletState.value = _kaspaWalletState.value.copy(
                     isLoading = true,
@@ -4510,7 +4764,7 @@ class DecentralViewModel(
                     statusNotice = "Scanning on-chain $networkStatusName for ${displayAddr.take(18)}..."
                 )
                 _statusMessage.value = "Imported $defaultName. Performing on-chain BlockDAG scan..."
-                
+
                 // Immediate full on-chain scan
                 val scanned = kaspaWalletService.fetchWalletState(displayAddr, _selectedNetwork.value)
                 _kaspaWalletState.value = scanned.copy(
@@ -4524,6 +4778,8 @@ class DecentralViewModel(
                 _statusMessage.value = "Wallet imported: ${displayAddr.take(16)}... (%.4f KAS on-chain)".format(scanned.balanceKas)
             } catch (e: Exception) {
                 _statusMessage.value = "Failed to import wallet: ${e.message}"
+            } finally {
+                pBytes.fill(0)
             }
         }
     }
@@ -5234,7 +5490,13 @@ class DecentralViewModel(
         nodeManager.recordBrowserTraffic(measuredBytes.coerceAtLeast(0L), url)
     }
 
-    fun publishNewContent(title: String, content: String, slug: String, onComplete: () -> Unit) {
+    fun publishNewContent(
+        title: String,
+        content: String,
+        slug: String,
+        uiContext: Context? = null,
+        onComplete: () -> Unit
+    ) {
         if (content.isBlank()) {
             _statusMessage.value = "Content cannot be empty"
             return
@@ -5249,23 +5511,58 @@ class DecentralViewModel(
                 var signature = ""
 
                 if (account != null) {
-                    try {
-                        val cleanSlug = com.example.network.DomainConstants.removeDomainSuffix(slug.trim().lowercase().replace(" ", "-"))
-                        val cid = com.example.network.CryptoUtils.generateCid(content)
-                        val protocolPrefix = if (cleanSlug.isNotEmpty()) "mesh://$cleanSlug | ${com.example.network.DomainConstants.formatDomain(cleanSlug)}" else "ipfs://$cid"
-                        
-                        authorAddress = account.publicKeyHex
-                        val seedBytes = com.example.network.CryptoUtils.getDecryptedSeedForSigning(account)
-                        val passphrase = resolveVerifiedPassphrase(account, seedBytes).getOrElse { throw it }
-                        val messageBytes = (content + protocolPrefix).toByteArray(Charsets.UTF_8)
-                        signature = com.example.network.CryptoUtils.withEphemeralKaspaSigner(
-                            account = account,
-                            passphrase = passphrase
-                        ) { signer ->
-                            signer.signPersonalMessage(messageBytes)
+                    val cleanSlug = DomainConstants.removeDomainSuffix(slug.trim().lowercase().replace(" ", "-"))
+                    val cid = CryptoUtils.generateCid(content)
+                    val protocolPrefix = if (cleanSlug.isNotEmpty()) "mesh://$cleanSlug | ${DomainConstants.formatDomain(cleanSlug)}" else "ipfs://$cid"
+                    val prefix = if (_selectedNetwork.value.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+                    val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix)
+                    val walletPubHex = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                        .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+                        ?: withContext(Dispatchers.IO) {
+                            withVerifiedPassphraseBytes(account, prefix) { pBytes ->
+                                CryptoUtils.withDecryptedSeedBytesForSigning(account = account) { mBytes ->
+                                    val id = CryptoUtils.deriveKaspaPublicIdentity(mBytes, pBytes, prefix)
+                                    id.publicKeyBytes.fill(0)
+                                    id.publicKeyHex
+                                }
+                            }.getOrElse { throw it }
                         }
-                    } catch (e: Exception) {
-                        // Keep signature empty if signing fails
+                    authorAddress = walletPubHex
+                    val messageBytes = (content + protocolPrefix).toByteArray(Charsets.UTF_8)
+                    val reviewHash = SigningAuthorizationManager.computeKaspaMsgReview(
+                        messageBytes = messageBytes,
+                        walletPubKey32 = CryptoUtils.hexToBytes(walletPubHex),
+                        networkId = normNet
+                    )
+                    val ticket = authorizeSigningOperation(
+                        uiContext = uiContext,
+                        title = "Sign Mesh Publication",
+                        subtitle = protocolPrefix,
+                        opType = SigningAuthorizationManager.OP_KASPA_PERSONAL_MSG,
+                        walletIdentity = walletPubHex,
+                        networkId = normNet,
+                        reviewHash = reviewHash,
+                        origin = "Kazium Mesh Publisher"
+                    )
+                    signature = try {
+                        withContext(Dispatchers.IO) {
+                            withVerifiedPassphraseBytes(account, prefix) { pBytes ->
+                                CryptoUtils.withEphemeralKaspaSigner(
+                                    account = account,
+                                    prefix = prefix,
+                                    passphraseBytes = pBytes
+                                ) { signer ->
+                                    signer.signPersonalMessage(
+                                        messageBytes = messageBytes,
+                                        networkId = normNet,
+                                        authorization = ticket
+                                    )
+                                }
+                            }.getOrElse { throw it }
+                        }
+                    } finally {
+                        ticket.revokeAndWipe()
+                        messageBytes.fill(0)
                     }
                 }
 
@@ -5276,7 +5573,7 @@ class DecentralViewModel(
                 _activeTab.value = AppTab.BROWSER_GATEWAY
                 onComplete()
             } catch (e: Exception) {
-                _statusMessage.value = "Publish error: ${e.localizedMessage}"
+                _statusMessage.value = "Publish error: ${e.message ?: e.localizedMessage}"
             } finally {
                 _isLoading.value = false
             }

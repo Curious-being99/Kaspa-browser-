@@ -19,13 +19,27 @@ internal object EvmPassphraseVault {
 
     @Synchronized
     fun save(context: Context, accountId: String, passphrase: String) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val key = preferenceKey(accountId)
         if (passphrase.isEmpty()) {
-            prefs.edit().remove(key).apply()
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.edit().remove(preferenceKey(accountId)).apply()
             return
         }
         val plainBytes = passphrase.toByteArray(Charsets.UTF_8)
+        try {
+            saveBytes(context, accountId, plainBytes)
+        } finally {
+            plainBytes.fill(0)
+        }
+    }
+
+    @Synchronized
+    fun saveBytes(context: Context, accountId: String, plainBytes: ByteArray) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val key = preferenceKey(accountId)
+        if (plainBytes.isEmpty()) {
+            prefs.edit().remove(key).apply()
+            return
+        }
         var iv = ByteArray(0)
         var encrypted = ByteArray(0)
         var combined = ByteArray(0)
@@ -50,9 +64,28 @@ internal object EvmPassphraseVault {
     }
 
     @Synchronized
-    fun load(context: Context, accountId: String): String {
+    fun load(context: Context, accountId: String): String =
+        withDecryptedPassphraseBytes(context, accountId) { bytes ->
+            if (bytes.isEmpty()) "" else String(bytes, Charsets.UTF_8)
+        }
+
+    @Synchronized
+    fun loadBytes(context: Context, accountId: String): ByteArray =
+        withDecryptedPassphraseBytes(context, accountId) { bytes ->
+            if (bytes.isEmpty()) ByteArray(0) else bytes.copyOf()
+        }
+
+    @Synchronized
+    fun <T> withDecryptedPassphraseBytes(
+        context: Context,
+        accountId: String,
+        block: (ByteArray) -> T
+    ): T {
         val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(preferenceKey(accountId), null) ?: return ""
+            .getString(preferenceKey(accountId), null)
+        if (raw == null) {
+            return block(ByteArray(0))
+        }
         val isV2 = raw.startsWith(V2_PREFIX)
         val encoded = if (isV2) raw.removePrefix(V2_PREFIX) else raw
         var combined = ByteArray(0)
@@ -72,7 +105,7 @@ internal object EvmPassphraseVault {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
             decrypted = cipher.doFinal(ciphertext)
-            String(decrypted, Charsets.UTF_8)
+            block(decrypted)
         } catch (_: Exception) {
             throw IllegalStateException("Saved EVM passphrase could not be decrypted; re-enter it to continue")
         } finally {
@@ -127,10 +160,8 @@ internal object EvmPassphraseVault {
             store.getKey(alias, null) as? SecretKey
         }.getOrNull()
 
-    private fun getOrCreatePreferredKey(context: Context): Pair<String, SecretKey> {
-        return runCatching { V2_PREFIX to getOrCreateKeyV2(context) }
-            .getOrElse { "" to getOrCreateLegacyKey() }
-    }
+    private fun getOrCreatePreferredKey(context: Context): Pair<String, SecretKey> =
+        V2_PREFIX to getOrCreateKeyV2(context)
 
     private fun getOrCreateKeyV2(context: Context): SecretKey {
         getExistingKey(KEY_ALIAS_V2)?.let { return it }
