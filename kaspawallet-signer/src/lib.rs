@@ -720,7 +720,7 @@ pub fn close_session(handle: i64) -> bool {
 
     /// Rusty-Kaspa v2.3.0 relay-fee floor for an already-computed consensus mass.
     /// Returns -1 for invalid input or an unrepresentable result.
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaMinimumRelayFeeForMass(
         _env: JNIEnv,
         _class: JClass,
@@ -733,7 +733,7 @@ pub fn close_session(handle: i64) -> bool {
         jlong::try_from(fee).unwrap_or(-1)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDeriveKaspaPublicIdentity(
         mut env: JNIEnv,
         _class: JClass,
@@ -762,7 +762,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeOpenKaspaSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -797,7 +797,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignSighash(
         mut env: JNIEnv,
         _class: JClass,
@@ -815,7 +815,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignPersonalMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -833,7 +833,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
         mut env: JNIEnv,
         _class: JClass,
@@ -871,7 +871,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
         _env: JNIEnv,
         _class: JClass,
@@ -884,7 +884,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeDeriveEvmAddress(
         mut env: JNIEnv,
         _class: JClass,
@@ -904,7 +904,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeOpenEvmSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -931,7 +931,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignPrefixedMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -961,7 +961,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignRawHash(
         mut env: JNIEnv,
         _class: JClass,
@@ -991,7 +991,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeCloseEvmSigningSession(
         _env: JNIEnv,
         _class: JClass,
