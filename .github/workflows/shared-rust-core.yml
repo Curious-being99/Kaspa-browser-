@@ -1,0 +1,18 @@
+name: Shared Rust Core Build
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  rust-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup Rust
+        uses: actions-rs/toolchain@v1
+        with:
+          toolchain: stable
+      - name: Build kaspawallet-signer
+        run: cargo build --manifest-path kaspawallet-signer/Cargo.toml --release

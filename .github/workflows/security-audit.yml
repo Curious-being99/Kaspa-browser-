@@ -1,0 +1,14 @@
+name: Security Audit
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Security Checks
+        run: ./gradlew :app:lintDebug

@@ -1,0 +1,18 @@
+name: Desktop WebKitGTK CMake
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  cmake-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake libwebkit2gtk-4.0-dev build-essential
+      - name: Configure CMake
+        run: cmake -S desktop/linux/webkitgtk -B build
+      - name: Build
+        run: cmake --build build
