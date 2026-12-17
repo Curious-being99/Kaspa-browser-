@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - feat/rusty-kaspa-native-consensus-v2.3.0
     tags:
       - 'v*'
   pull_request:
