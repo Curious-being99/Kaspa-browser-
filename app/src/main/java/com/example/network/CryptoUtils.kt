@@ -2537,32 +2537,8 @@ object CryptoUtils {
         }
     }
 
-    fun getDecryptedSeedForSigning(
-        account: com.example.data.AccountEntity,
-        keyPhrase: String = "",
-        isAuthorizedMigration: Boolean = false
-    ): String = withDecryptedSeedBytesForSigning(
-        account = account,
-        keyPhrase = keyPhrase,
-        isAuthorizedMigration = isAuthorizedMigration
-    ) { bytes ->
-        String(bytes, Charsets.UTF_8)
-    }
-
-    fun getDecryptedSeedForSigning(
-        seedPhrase: String,
-        account: com.example.data.AccountEntity? = null,
-        keyPhrase: String = "",
-        isAuthorizedMigration: Boolean = false
-    ): String = withDecryptedSeedBytesForSigning(
-        seedPhrase = seedPhrase,
-        account = account,
-        keyPhrase = keyPhrase,
-        isAuthorizedMigration = isAuthorizedMigration
-    ) { bytes ->
-        String(bytes, Charsets.UTF_8)
-    }
-
+    // Deliberately no String-returning signing recovery API. Callers must use
+    // withDecryptedSeedBytesForSigning and wipe any derived byte buffers in finally.
     fun deriveDecentralizedAccount(
         customHandle: String? = null,
         seedMnemonic: String? = null,
