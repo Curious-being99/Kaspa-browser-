@@ -620,6 +620,110 @@ object CryptoUtils {
         }
     }
 
+    /**
+     * Decrypts wallet material to a mutable byte buffer. Signing paths must not
+     * materialize the decrypted recovery phrase as a JVM String.
+     */
+    private fun decryptWithHardwareKeyBytes(
+        rawBase64: String,
+        hwKey: javax.crypto.SecretKey
+    ): ByteArray {
+        val combined = decodeBase64(rawBase64)
+        require(combined.size >= 12) { "Invalid cipher text length" }
+        val iv = combined.copyOfRange(0, 12)
+        val encrypted = combined.copyOfRange(12, combined.size)
+        return try {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(javax.crypto.Cipher.DECRYPT_MODE, hwKey, javax.crypto.spec.GCMParameterSpec(128, iv))
+            cipher.doFinal(encrypted)
+        } catch (authError: android.security.keystore.UserNotAuthenticatedException) {
+            throw IllegalStateException("Device biometric or PIN authentication is required to unlock the Keystore wallet key", authError)
+        } catch (invalidatedError: android.security.keystore.KeyPermanentlyInvalidatedException) {
+            throw IllegalStateException("Keystore wallet key was invalidated; restore wallet with recovery phrase", invalidatedError)
+        } finally {
+            iv.fill(0)
+            encrypted.fill(0)
+            combined.fill(0)
+        }
+    }
+
+    private fun decryptWalletSeedBytes(stored: String): ByteArray {
+        require(stored.isNotBlank()) { "Wallet recovery phrase is unavailable" }
+        return when {
+            stored.startsWith(HARDWARE_KEY_V2_AUTH_PREFIX) -> {
+                val key = getExistingHardwareKey(MASTER_KEY_V2_AUTH_ALIAS)
+                    ?: throw IllegalStateException("Authenticated Keystore wallet key is unavailable")
+                decryptWithHardwareKeyBytes(stored.removePrefix(HARDWARE_KEY_V2_AUTH_PREFIX), key)
+            }
+            stored.startsWith(HARDWARE_KEY_V2_PREFIX) -> {
+                val key = getExistingHardwareKey(MASTER_KEY_V2_ALIAS)
+                    ?: throw IllegalStateException("Hardened Keystore wallet key is unavailable")
+                decryptWithHardwareKeyBytes(stored.removePrefix(HARDWARE_KEY_V2_PREFIX), key)
+            }
+            stored.startsWith(HARDWARE_KEY_PREFIX) -> {
+                val key = getOrCreateHardwareKey()
+                    ?: throw IllegalStateException("Android Keystore wallet key is unavailable")
+                decryptWithHardwareKeyBytes(stored.removePrefix(HARDWARE_KEY_PREFIX), key)
+            }
+            else -> stored.toByteArray(Charsets.UTF_8)
+        }
+    }
+
+    private fun validateWalletMnemonicBytes(bytes: ByteArray) {
+        require(bytes.isNotEmpty() && bytes.size <= 512) { "Wallet recovery phrase is invalid" }
+        require(bytes.all { it in 0x61..0x7a || it == 0x20 }) { "Wallet recovery phrase contains invalid characters" }
+        val words = bytes.toString(Charsets.UTF_8).trim().split(Regex("\\s+"))
+        require(words.size in 12..24) { "Wallet recovery phrase must contain 12 to 24 words" }
+        require(words.all { it.isNotBlank() && it.all { ch -> ch in 'a'..'z' } }) {
+            "Wallet recovery phrase contains invalid words"
+        }
+    }
+
+    private fun hasLegacyMnemonicFingerprintBytes(bytes: ByteArray): Boolean {
+        val words = bytes.splitMnemonicWords()
+        if (words.size != 12) return false
+        return words.all { word ->
+            LOW_ENTROPY_BIP39_PREFIX_256.any { candidate ->
+                val candidateBytes = candidate.toByteArray(Charsets.UTF_8)
+                try { candidateBytes.contentEquals(word) } finally { candidateBytes.fill(0) }
+            }
+        }
+    }
+
+    private fun ByteArray.splitMnemonicWords(): List<ByteArray> {
+        val result = ArrayList<ByteArray>()
+        var start = -1
+        for (i in indices) {
+            if (this[i] == 0x20.toByte()) {
+                if (start >= 0) { result.add(copyOfRange(start, i)); start = -1 }
+            } else if (start < 0) start = i
+        }
+        if (start >= 0) result.add(copyOfRange(start, size))
+        return result
+    }
+
+    private fun getDecryptedSeedBytesForSigning(
+        account: com.example.data.AccountEntity,
+        isAuthorizedMigration: Boolean
+    ): ByteArray {
+        require(account.accountType != "GOOGLE_ZK_BRIDGE") {
+            "Legacy insecure wallet detected. Signing is blocked."
+        }
+        val bytes = decryptWalletSeedBytes(account.seedPhrase)
+        try {
+            validateWalletMnemonicBytes(bytes)
+            if (!isAuthorizedMigration && hasLegacyMnemonicFingerprintBytes(bytes)) {
+                throw IllegalStateException(
+                    "Legacy insecure wallet detected. All signing actions are blocked. You must migrate your balance to a new secure wallet."
+                )
+            }
+            return bytes
+        } catch (error: Throwable) {
+            bytes.fill(0)
+            throw error
+        }
+    }
+
     private fun decryptWithHardwareKey(
         rawBase64: String,
         hwKey: javax.crypto.SecretKey
@@ -1204,16 +1308,67 @@ object CryptoUtils {
         isAuthorizedMigration: Boolean = false,
         block: (KaspaSighashSigner) -> T
     ): T {
-        val authorizedSeed = getDecryptedSeedForSigning(account, isAuthorizedMigration = isAuthorizedMigration)
+        NativeWalletSignerLibrary.requireLoaded("Kaspa transaction/message signing")
+        val mnemonicBytes = getDecryptedSeedBytesForSigning(account, isAuthorizedMigration)
+        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
         val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-        return withEphemeralKaspaSigner(
-            seedPhrase = authorizedSeed,
-            prefix = prefix,
-            passphrase = passphrase,
-            expectedPublicKeyHex = expectedPub.takeIf { it.matches(Regex("[0-9a-f]{64}")) },
-            isAuthorizedMigration = isAuthorizedMigration,
-            block = block
-        )
+            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        return try {
+            withNativeKaspaSignerBytes(mnemonicBytes, passphraseBytes, prefix, expectedPub, block)
+        } finally {
+            mnemonicBytes.fill(0)
+            passphraseBytes.fill(0)
+        }
+    }
+
+    private fun <T> withNativeKaspaSignerBytes(
+        mnemonicBytes: ByteArray,
+        passphraseBytes: ByteArray,
+        prefix: String,
+        expectedPublicKeyHex: String?,
+        block: (KaspaSighashSigner) -> T
+    ): T {
+        var sessionHandle: Long? = null
+        var pubBytes = ByteArray(0)
+        var closed = false
+        try {
+            val res = nativeOpenKaspaSigningSession(mnemonicBytes, passphraseBytes, prefix, expectedPublicKeyHex)
+            if (!res.startsWith("OK:")) {
+                val message = res.removePrefix("ERR:").ifBlank { "Native Kaspa signing session failed" }
+                if (message.contains("does not match the active wallet identity")) throw IllegalArgumentException(message)
+                throw IllegalStateException(message)
+            }
+            val parts = res.substring(3).split("|")
+            require(parts.size >= 3) { "Malformed native Kaspa signing session response" }
+            val handle = parts[0].toLong()
+            sessionHandle = handle
+            val pubHex = parts[1]
+            val address = parts[2]
+            pubBytes = hexToBytes(pubHex)
+            val signer = object : KaspaSighashSigner {
+                override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
+                override val publicKeyHex: String = pubHex
+                override val kaspaAddress: String = address
+                override fun signSighash(sighash32: ByteArray): String {
+                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                    require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
+                    val result = nativeKaspaSignSighash(handle, sighash32)
+                    if (result.startsWith("OK:")) return result.substring(3)
+                    throw IllegalStateException(result.removePrefix("ERR:"))
+                }
+                override fun signPersonalMessage(messageBytes: ByteArray): String {
+                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
+                    val result = nativeKaspaSignPersonalMessage(handle, messageBytes)
+                    if (result.startsWith("OK:")) return result.substring(3)
+                    throw IllegalStateException(result.removePrefix("ERR:"))
+                }
+            }
+            return block(signer)
+        } finally {
+            closed = true
+            pubBytes.fill(0)
+            sessionHandle?.let { nativeCloseSigningSession(it) }
+        }
     }
 
     fun <T> withEphemeralKaspaSigner(
@@ -1234,71 +1389,17 @@ object CryptoUtils {
         if (isSignerNativeLoaded) {
             val mBytes = authorizedSeed.toByteArray(Charsets.UTF_8)
             val pBytes = passphrase.toByteArray(Charsets.UTF_8)
-            var sessionHandle: Long? = null
-            var pubBytes = ByteArray(0)
-            var closed = false
             try {
-                val res = nativeOpenKaspaSigningSession(mBytes, pBytes, prefix, expectedPublicKeyHex)
-                if (res.startsWith("OK:")) {
-                    val parts = res.substring(3).split("|")
-                    if (parts.size >= 3) {
-                        val handle = parts[0].toLong()
-                        sessionHandle = handle
-                        val pubHex = parts[1]
-                        val addr = parts[2]
-                        pubBytes = hexToBytes(pubHex)
-
-                        val signer = object : KaspaSighashSigner {
-                            override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
-                            override val publicKeyHex: String = pubHex
-                            override val kaspaAddress: String = addr
-
-                            override fun signSighash(sighash32: ByteArray): String {
-                                check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
-                                require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
-                                val sRes = nativeKaspaSignSighash(handle, sighash32)
-                                if (sRes.startsWith("OK:")) {
-                                    return sRes.substring(3)
-                                }
-                                throw IllegalStateException(sRes.removePrefix("ERR:"))
-                            }
-
-                            override fun signPersonalMessage(messageBytes: ByteArray): String {
-                                check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
-                                val sRes = nativeKaspaSignPersonalMessage(handle, messageBytes)
-                                if (sRes.startsWith("OK:")) {
-                                    return sRes.substring(3)
-                                }
-                                throw IllegalStateException(sRes.removePrefix("ERR:"))
-                            }
-                        }
-                        return block(signer)
-                    }
-                    throw IllegalStateException("Malformed native Kaspa signing session response")
-                } else if (res.startsWith("ERR:")) {
-                    val errMsg = res.removePrefix("ERR:")
-                    if (errMsg.contains("does not match the active wallet identity")) {
-                        throw IllegalArgumentException(errMsg)
-                    }
-                    throw IllegalStateException(errMsg)
-                } else {
-                    throw IllegalStateException("Unexpected native Kaspa signing session response")
-                }
+                return withNativeKaspaSignerBytes(mBytes, pBytes, prefix, expectedPublicKeyHex, block)
             } finally {
-                closed = true
                 mBytes.fill(0)
                 pBytes.fill(0)
-                pubBytes.fill(0)
-                sessionHandle?.let {
-                    nativeCloseSigningSession(it)
-                }
             }
         }
-
         error("Native signer unexpectedly unavailable")
     }
 
-    private fun expectedPubKeyNormalized(hex: String): String =
+    private fun expectedPubKeyNormalized    private fun expectedPubKeyNormalized(hex: String): String =
         hex.trim().removePrefix("0x").removePrefix("0X").lowercase()
 
     fun deriveKaspaKeyPair(
