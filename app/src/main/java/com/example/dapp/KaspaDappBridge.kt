@@ -1297,15 +1297,15 @@ object KaspaDappBridge {
                                             }
 
                                             val sendResult = try {
-                                                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
                                                 val passphrase = resolveAuthorizedPassphrase(active)
                                                 kotlinx.coroutines.runBlocking {
                                                     viewModel.walletService.sendKaspa(
                                                         senderAddress = identity.kaspaAddress,
-                                                        senderSeed = signingSeed,
+                                                        senderSeed = "",
                                                         recipientAddress = destination,
                                                         amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
-                                                        passphrase = passphrase
+                                                        passphrase = passphrase,
+                                                        account = active
                                                     )
                                                 }
                                             } catch (e: Throwable) {
@@ -1443,15 +1443,15 @@ object KaspaDappBridge {
                                         ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction") {
                                             cryptoExecutor.execute {
                                                 val sendResult = try {
-                                                    val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
                                                     val passphrase = resolveAuthorizedPassphrase(active)
                                                     kotlinx.coroutines.runBlocking {
                                                         viewModel.walletService.sendKaspa(
                                                             senderAddress = identity.kaspaAddress,
-                                                            senderSeed = signingSeed,
+                                                            senderSeed = "",
                                                             recipientAddress = toAddress,
                                                             amountKas = amountKas,
-                                                            passphrase = passphrase
+                                                            passphrase = passphrase,
+                                                            account = active
                                                         )
                                                     }
                                                 } catch (e: Throwable) {
