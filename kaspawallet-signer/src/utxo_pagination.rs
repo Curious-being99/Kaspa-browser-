@@ -12,8 +12,7 @@ use kaspa_rpc_core::{
     prelude::{
         GetUtxosByAddressesV2Response, GetUtxosByCovenantIdsResponse, RpcAddress,
         RpcGetUtxosByAddressesCursor, RpcGetUtxosByCovenantIdsCursor, RpcHash,
-        RpcScriptPublicKey, RpcTransactionOutpoint, RpcUtxosByAddressesEntry,
-        RpcUtxosByCovenantIdsEntry,
+        RpcScriptPublicKey, RpcUtxosByAddressesEntry, RpcUtxosByCovenantIdsEntry,
     },
 };
 
@@ -103,7 +102,7 @@ pub async fn get_all_utxos_by_covenant_ids<C: RpcApi>(
 
     let mut cursor: Option<RpcGetUtxosByCovenantIdsCursor> = None;
     let mut previous_cursor: Option<RpcGetUtxosByCovenantIdsCursor> = None;
-    let mut seen_outpoints: HashSet<RpcTransactionOutpoint> = HashSet::new();
+    let mut seen_outpoints: HashSet<String> = HashSet::new();
     let mut entries = Vec::new();
 
     for _ in 0..MAX_PAGES_PER_SCAN {
@@ -120,7 +119,7 @@ pub async fn get_all_utxos_by_covenant_ids<C: RpcApi>(
             .map_err(|e| format!("Covenant UTXO query failed (requires --utxoindex --covenant-index): {e}"))?;
 
         for entry in page.entries {
-            if seen_outpoints.insert(entry.outpoint) {
+            if seen_outpoints.insert(format!("{:?}", entry.outpoint)) {
                 entries.push(entry);
                 if entries.len() > MAX_UTXOS_PER_SCAN {
                     return Err("Covenant UTXO scan exceeded safety cap; continue with explicit page requests".into());
