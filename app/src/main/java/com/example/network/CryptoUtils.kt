@@ -55,8 +55,8 @@ object CryptoUtils {
 
     @JvmStatic
     private external fun nativeComputeKaspaTxReviewHash(
-        txJson: String,
-        signInputsJson: String
+        txJsonUtf8: ByteArray,
+        signInputsJsonUtf8: ByteArray
     ): ByteArray
 
     @JvmStatic
@@ -69,8 +69,8 @@ object CryptoUtils {
         handle: Long,
         ticket: String,
         networkId: String,
-        txJson: String,
-        signInputsJson: String
+        txJsonUtf8: ByteArray,
+        signInputsJsonUtf8: ByteArray
     ): String
 
     @JvmStatic
@@ -90,11 +90,18 @@ object CryptoUtils {
 
     fun computeKaspaTxReviewHash(txJson: String, signInputsJson: String = "[]"): ByteArray {
         NativeWalletSignerLibrary.requireLoaded("Kaspa transaction review hash")
-        val reviewHash = nativeComputeKaspaTxReviewHash(txJson, signInputsJson)
-        computeKaspaV1BudgetFingerprint(txJson)?.let { budgetDigest ->
-            SigningAuthorizationManager.recordKaspaV1BudgetBinding(reviewHash, budgetDigest)
+        val txBytes = txJson.toByteArray(Charsets.UTF_8)
+        val signInputsBytes = signInputsJson.toByteArray(Charsets.UTF_8)
+        try {
+            val reviewHash = nativeComputeKaspaTxReviewHash(txBytes, signInputsBytes)
+            computeKaspaV1BudgetFingerprint(txJson)?.let { budgetDigest ->
+                SigningAuthorizationManager.recordKaspaV1BudgetBinding(reviewHash, budgetDigest)
+            }
+            return reviewHash
+        } finally {
+            txBytes.fill(0)
+            signInputsBytes.fill(0)
         }
-        return reviewHash
     }
 
     private fun computeKaspaV1BudgetFingerprint(txJson: String): String? {
@@ -1663,13 +1670,20 @@ object CryptoUtils {
                                     SigningAuthorizationManager.revoke(ticket)
                                     throw e
                                 }
-                                val sRes = nativeKaspaSignTransactionAuthorized(
-                                    handle,
-                                    ticket,
-                                    networkId,
-                                    txJson,
-                                    signInputsJson
-                                )
+                                val txBytes = txJson.toByteArray(Charsets.UTF_8)
+                                val signInputsBytes = signInputsJson.toByteArray(Charsets.UTF_8)
+                                val sRes = try {
+                                    nativeKaspaSignTransactionAuthorized(
+                                        handle,
+                                        ticket,
+                                        networkId,
+                                        txBytes,
+                                        signInputsBytes
+                                    )
+                                } finally {
+                                    txBytes.fill(0)
+                                    signInputsBytes.fill(0)
+                                }
                                 if (sRes.startsWith("OK:")) {
                                     return org.json.JSONObject(sRes.substring(3))
                                 }
