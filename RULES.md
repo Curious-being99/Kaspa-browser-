@@ -1,7 +1,9 @@
 # Repository Rules
 
 - Seeds never come from email.
-- Every signer goes through `getDecryptedSeedForSigning`.
+- Signing code must never materialize a recovery phrase as a Kotlin/Java `String`; use scoped byte-buffer callbacks and wipe derived buffers in `finally`.
+- Every signing operation requires a fresh, single-use biometric/device-credential or wallet-password authorization receipt. App unlock is not signing authorization.
+- Native Rust is the final authority for Kaspa transaction reconstruction, review-hash verification, wallet/network/operation binding, and one-time ticket consumption.
 - Every fix merges to main.
 - Never delete a wallet without the recovery-phrase warning.
 - Never delete live Chromium WebView cache directories on disk or race WebView initialization across threads; prepare directories before `warmUpEngineAsync` and clear cache via `WebView.clearCache(true)`.
