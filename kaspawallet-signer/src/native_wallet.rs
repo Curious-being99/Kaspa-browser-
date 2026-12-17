@@ -4,6 +4,7 @@
 use std::{str::FromStr, sync::{Arc, OnceLock}, time::Duration};
 
 use kaspa_addresses::Address;
+use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_wallet_core::{
     rpc::Rpc,
