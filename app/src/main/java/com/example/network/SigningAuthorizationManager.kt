@@ -13,8 +13,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 object SigningAuthorizationManager {
 
     private const val RECEIPT_MAX_AGE_MS = 30_000L
-    private val latestKaspaV1BudgetByReviewHex = java.util.concurrent.ConcurrentHashMap<String, String>()
-    private val boundKaspaV1BudgetByTicket = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     const val OP_KASPA_TX = 1
     const val OP_KASPA_PERSONAL_MSG = 2
@@ -204,36 +202,10 @@ object SigningAuthorizationManager {
         )
         if (raw.startsWith("OK:")) {
             val token = raw.removePrefix("OK:")
-            if (opType == OperationType.KASPA_TX) {
-                val reviewHex = reviewHash.joinToString("") { "%02x".format(it) }
-                latestKaspaV1BudgetByReviewHex[reviewHex]?.let { budgetDigest ->
-                    if (boundKaspaV1BudgetByTicket.size > 256) {
-                        boundKaspaV1BudgetByTicket.clear()
-                    }
-                    boundKaspaV1BudgetByTicket[token] = budgetDigest
-                }
-            }
             return token
         }
         val err = raw.removePrefix("ERR:").ifBlank { "Native signing authorization failed" }
         throw SecurityException(err)
-    }
-
-    internal fun recordKaspaV1BudgetBinding(reviewHash: ByteArray, budgetDigest: String) {
-        if (reviewHash.size != 32 || budgetDigest.isBlank()) return
-        if (latestKaspaV1BudgetByReviewHex.size > 256) {
-            latestKaspaV1BudgetByReviewHex.clear()
-        }
-        val reviewHex = reviewHash.joinToString("") { "%02x".format(it) }
-        latestKaspaV1BudgetByReviewHex[reviewHex] = budgetDigest
-    }
-
-    internal fun verifyAndConsumeKaspaV1BudgetBinding(ticket: String, actualBudgetDigest: String?) {
-        val expected = boundKaspaV1BudgetByTicket.remove(ticket) ?: return
-        if (expected != actualBudgetDigest) {
-            revoke(ticket)
-            throw SecurityException("Transaction v1 computeBudget changed after user approval (reviewHash mismatch)")
-        }
     }
 
     fun authorize(
