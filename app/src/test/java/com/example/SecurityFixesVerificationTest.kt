@@ -501,22 +501,23 @@ class SecurityFixesVerificationTest {
 
         var blocked = false
         try {
-            CryptoUtils.getDecryptedSeedForSigning(
+            CryptoUtils.withDecryptedSeedBytesForSigning(
                 account = rebuiltLegacyAccount,
                 keyPhrase = "unit-test-only-wallet-key",
                 isAuthorizedMigration = false
-            )
+            ) { }
         } catch (e: IllegalStateException) {
             blocked = true
         }
-        assertTrue("getDecryptedSeedForSigning must block legacy wallet", blocked)
+        assertTrue("Legacy wallet signing must be blocked", blocked)
 
-        val migratedSeed = CryptoUtils.getDecryptedSeedForSigning(
+        CryptoUtils.withDecryptedSeedBytesForSigning(
             account = rebuiltLegacyAccount,
             keyPhrase = "unit-test-only-wallet-key",
             isAuthorizedMigration = true
-        )
-        assertEquals(legacyPhrase, migratedSeed)
+        ) { migratedBytes ->
+            assertArrayEquals(legacyPhrase.toByteArray(Charsets.UTF_8), migratedBytes)
+        }
     }
 
     @Test
@@ -524,7 +525,9 @@ class SecurityFixesVerificationTest {
         // 'cactus' is word index 256 (outside 0..255 legacy range)
         val validSeed = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon cactus ability"
         assertFalse(CryptoUtils.hasLegacyMnemonicFingerprint(validSeed))
-        assertEquals(validSeed, CryptoUtils.getDecryptedSeedForSigning(validSeed))
+        CryptoUtils.withDecryptedSeedBytesForSigning(validSeed) { seedBytes ->
+            assertArrayEquals(validSeed.toByteArray(Charsets.UTF_8), seedBytes)
+        }
     }
 
     @Test
