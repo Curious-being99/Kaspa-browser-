@@ -273,10 +273,17 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
         val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         val cargoManifest = File(rustManifestDir.get().asFile, "Cargo.toml")
         val rustSource = File(rustManifestDir.get().asFile, "src/lib.rs")
-        val newestInputMillis = maxOf(
-            if (cargoManifest.isFile) cargoManifest.lastModified() else 0L,
-            if (rustSource.isFile) rustSource.lastModified() else 0L
-        )
+        // Include every Rust source file and the workspace lockfile in the
+        // freshness check. Watching only lib.rs misses edits to native_wallet.rs,
+        // native_signer.rs, and other modules, allowing stale JNI binaries to be
+        // packaged into a newly-built APK.
+        val crateFiles = rustManifestDir.get().asFile.walkTopDown()
+            .filter { it.isFile && (it.extension == "rs" || it.name == "Cargo.toml") }
+            .toList()
+        val workspaceLock = File(rustManifestDir.get().asFile.parentFile, "Cargo.lock")
+        val newestInputMillis = (crateFiles + listOf(cargoManifest, rustSource, workspaceLock))
+            .filter { it.isFile }
+            .maxOfOrNull { it.lastModified() } ?: 0L
         val allUpToDate = requiredAbis.all { abi ->
             val so = File(outDir, "$abi/libkaspawallet_signer.so")
             so.isFile && so.length() > 0L && so.lastModified() >= newestInputMillis
