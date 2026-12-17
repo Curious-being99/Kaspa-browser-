@@ -4210,7 +4210,6 @@ class DecentralViewModel(
 
                 val result = kaspaWalletService.sendKaspa(
                     senderAddress = senderAddress,
-                    senderSeed = "",
                     recipientAddress = targetRecipient,
                     amountKas = amountKas,
                     sompiPerMass = sompiPerMass,
