@@ -2,7 +2,7 @@ name: Android Unit Tests
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, feat/rusty-kaspa-native-consensus-v2.3.0]
   pull_request:
     branches: [main, master]
   workflow_dispatch:
