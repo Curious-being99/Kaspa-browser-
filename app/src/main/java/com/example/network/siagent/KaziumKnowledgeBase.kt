@@ -368,7 +368,7 @@ object KaziumKnowledgeBase {
                     "• **Active Selection:** ${selectedNetwork.ifBlank { "Kaspa Mainnet" }}\n" +
                     "• Testnet-10 and Testnet-11 share the `kaspatest:` Bech32 prefix, so Kazium never infers network identity from the address prefix alone.\n" +
                     "• Kasplex and Igra are full EVM networks — they do not share native Kaspa L1 UTXO state.\n" +
-                    "• Every signing operation strictly routes through `CryptoUtils.getDecryptedSeedForSigning` with biometric confirmation."
+                    "• Every signing operation uses scoped recovery-phrase byte buffers and a fresh, single-use signing authorization; Rust validates the exact transaction, wallet, network, and operation before signing."
             )
         }
 
