@@ -126,9 +126,9 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Run wallet signer Rust tests
-        run: # The v2.3.0 native crates add git dependencies absent from the pre-migration lockfile.
-          # Let Cargo resolve and record the new graph before subsequent native builds.
-          cargo test --manifest-path kaspawallet-signer/Cargo.toml
+        run: # Refresh the lockfile for the newly pinned Rusty-Kaspa v2.3.0 git dependencies.
+          cargo generate-lockfile
+          cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
 
       - name: Build wallet signer for Android and host unit tests
         shell: bash
