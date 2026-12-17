@@ -1,3 +1,4 @@
+pub mod native_signer;
 pub mod utxo_pagination;
 
 use std::collections::HashMap;
