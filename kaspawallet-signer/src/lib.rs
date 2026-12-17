@@ -77,6 +77,23 @@ fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Construct the official Generator SignerT adapter from a live native session.
+/// Private key bytes never cross the Rust boundary.
+pub fn signer_from_session(handle: i64) -> Result<NativeKaspaSigner, &'static str> {
+    let store = session_store().lock().map_err(|_| "Native signer session store is unavailable")?;
+    let session = store.get(&handle).ok_or("Native signer session is missing or expired")?;
+    match &session.kind {
+        SessionKind::Kaspa { scalar, address, .. } => {
+            let parsed_address = kaspa_addresses::Address::try_from(address.as_str())
+                .map_err(|_| "Native signing session contains an invalid Kaspa address")?;
+            let mut key = Zeroizing::new([0u8; 32]);
+            key.copy_from_slice(&scalar.0);
+            Ok(NativeKaspaSigner::new(parsed_address, *key))
+        }
+        SessionKind::Evm { .. } => Err("EVM session cannot sign a Kaspa transaction"),
+    }
+}
+
 fn next_session_handle() -> Result<i64, &'static str> {
     let mut bytes = Zeroizing::new([0u8; 8]);
     getrandom::getrandom(bytes.as_mut()).map_err(|_| "OS CSPRNG unavailable for session handle")?;
@@ -804,6 +821,44 @@ pub fn close_session(handle: i64) -> bool {
         };
         let res = kaspa_sign_personal_message(handle as i64, &bytes);
         jni_result_string(&mut env, res)
+    }
+
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        recipient: JString,
+        amount_sompi: jlong,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        if amount_sompi <= 0 {
+            return jni_result_string(&mut env, Err("Transfer amount must be positive"));
+        }
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = signer_from_session(handle as i64).and_then(|signer| {
+            crate::native_wallet::generate_and_submit(
+                signer,
+                &network_id,
+                &recipient,
+                amount_sompi as u64,
+                fee_rate as f64,
+            )
+            .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}"))
+            .map_err(|_| "Native transaction pipeline failed")
+        });
+        jni_result_string(&mut env, result)
     }
 
     #[no_mangle]
