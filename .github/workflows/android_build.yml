@@ -127,7 +127,9 @@ jobs:
         run: cargo install cargo-ndk --locked
 
       - name: Run wallet signer Rust tests
-        run: # Refresh the lockfile for the newly pinned Rusty-Kaspa v2.3.0 git dependencies.
+        run: |
+          set -euo pipefail
+          # Refresh the lockfile for the newly pinned Rusty-Kaspa v2.3.0 git dependencies.
           cargo generate-lockfile
           cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
 
