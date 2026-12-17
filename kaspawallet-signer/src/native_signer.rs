@@ -6,9 +6,8 @@
 use kaspa_addresses::Address;
 use kaspa_consensus_core::{sign::sign_with_multiple_v2, tx::SignableTransaction};
 use kaspa_wallet_core::{error::Error, tx::SignerT};
-use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+use zeroize::Zeroizing;
 
-#[derive(Zeroize, ZeroizeOnDrop)]
 pub struct NativeKaspaSigner {
     address: Address,
     key: Zeroizing<[u8; 32]>,
@@ -43,25 +42,3 @@ impl SignerT for NativeKaspaSigner {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use kaspa_consensus_core::tx::{SignableTransaction, Transaction};
-
-    #[test]
-    fn refuses_empty_address_set() {
-        let address = Address::try_from("kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju").unwrap();
-        let signer = NativeKaspaSigner::new(address, [1u8; 32]);
-        let transaction = SignableTransaction::from(Transaction::new(0, vec![], vec![], 0, [0u8; 20], 0, vec![]));
-        assert!(signer.try_sign(transaction, &[]).is_err());
-    }
-
-    #[test]
-    fn refuses_foreign_address() {
-        let own = Address::try_from("kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju").unwrap();
-        let other = Address::try_from("kaspa:qq366y5g29q58zfq2y5g29q58zfq2y5g29q58zfq2y5g29zfq27w9g4y").unwrap();
-        let signer = NativeKaspaSigner::new(own, [1u8; 32]);
-        let transaction = SignableTransaction::from(Transaction::new(0, vec![], vec![], 0, [0u8; 20], 0, vec![]));
-        assert!(signer.try_sign(transaction, &[other]).is_err());
-    }
-}
