@@ -1160,9 +1160,8 @@ object CryptoUtils {
         prefix: String = "kaspa",
         passphrase: String = ""
     ): KaspaPublicIdentity {
-        if (!isSignerNativeLoaded && NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
-            NativeWalletSignerLibrary.requireLoaded("Kaspa identity derivation")
-        }
+        // Never derive a wallet private key in the Kotlin/JVM process, including debug builds.
+        NativeWalletSignerLibrary.requireLoaded("Kaspa identity derivation")
         val decryptedSeed = getDecryptedSeed(seedPhrase)
         if (isSignerNativeLoaded) {
             val mBytes = decryptedSeed.toByteArray(Charsets.UTF_8)
@@ -1191,20 +1190,7 @@ object CryptoUtils {
                 pBytes.fill(0)
             }
         }
-        check(!NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
-            "Production Kotlin identity derivation fallback is disabled"
-        }
-        val kp = deriveKaspaKeyPair(decryptedSeed, prefix = prefix, passphrase = passphrase)
-        return try {
-            val pubCopy = kp.publicKeyBytes.copyOf()
-            KaspaPublicIdentity(
-                publicKeyBytes = pubCopy,
-                publicKeyHex = kp.publicKeyHex,
-                kaspaAddress = kp.kaspaAddress
-            )
-        } finally {
-            kp.wipe()
-        }
+        error("Native identity derivation unexpectedly unavailable")
     }
 
     /**
@@ -1238,9 +1224,9 @@ object CryptoUtils {
         isAuthorizedMigration: Boolean = false,
         block: (KaspaSighashSigner) -> T
     ): T {
-        if (!isSignerNativeLoaded && NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
-            NativeWalletSignerLibrary.requireLoaded("Kaspa transaction/message signing")
-        }
+        // Fail closed on every build variant. A JVM fallback would materialize private
+        // signing scalars outside the native Rust signer.
+        NativeWalletSignerLibrary.requireLoaded("Kaspa transaction/message signing")
         val authorizedSeed = getDecryptedSeedForSigning(
             seedPhrase,
             isAuthorizedMigration = isAuthorizedMigration
@@ -1309,58 +1295,7 @@ object CryptoUtils {
             }
         }
 
-        check(!NativeWalletSignerLibrary.isProductionNativeSignerRequired()) {
-            "Production Kotlin signing fallback is disabled"
-        }
-        val kp = deriveKaspaKeyPair(
-            authorizedSeed,
-            prefix = prefix,
-            passphrase = passphrase,
-            isAuthorizedMigration = isAuthorizedMigration
-        )
-        var secretBytes32 = ByteArray(0)
-        var pubBytes = ByteArray(0)
-        var closed = false
-        return try {
-            secretBytes32 = to32ByteArray(kp.privateKey)
-            pubBytes = kp.publicKeyBytes.copyOf()
-            val pubHex = kp.publicKeyHex
-            val addr = kp.kaspaAddress
-            kp.wipe()
-            require(secretBytes32.any { it != 0.toByte() }) {
-                "Derived signing key is invalid"
-            }
-            if (!expectedPublicKeyHex.isNullOrBlank()) {
-                require(pubHex.equals(expectedPubKeyNormalized(expectedPublicKeyHex), ignoreCase = true)) {
-                    "Derived signing key does not match the active wallet identity"
-                }
-            }
-            val signer = object : KaspaSighashSigner {
-                override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
-                override val publicKeyHex: String = pubHex
-                override val kaspaAddress: String = addr
-                override fun signSighash(sighash32: ByteArray): String {
-                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
-                    require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
-                    return signSchnorr(secretBytes32, sighash32)
-                }
-                override fun signPersonalMessage(messageBytes: ByteArray): String {
-                    check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
-                    val hash = kaspaPersonalMessageHash(messageBytes)
-                    return try {
-                        signSchnorr(secretBytes32, hash)
-                    } finally {
-                        hash.fill(0)
-                    }
-                }
-            }
-            block(signer)
-        } finally {
-            closed = true
-            kp.wipe()
-            secretBytes32.fill(0)
-            pubBytes.fill(0)
-        }
+        error("Native signer unexpectedly unavailable")
     }
 
     private fun expectedPubKeyNormalized(hex: String): String =
