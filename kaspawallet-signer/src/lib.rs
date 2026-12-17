@@ -3,6 +3,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
+use kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -687,6 +688,21 @@ pub fn close_session(handle: i64) -> bool {
             .unwrap_or(std::ptr::null_mut())
     }
 
+    /// Rusty-Kaspa v2.3.0 relay-fee floor for an already-computed consensus mass.
+    /// Returns -1 for invalid input or an unrepresentable result.
+    #[no_mangle]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaMinimumRelayFeeForMass(
+        _env: JNIEnv,
+        _class: JClass,
+        mass: jlong,
+    ) -> jlong {
+        if mass < 0 {
+            return -1;
+        }
+        let fee = calc_minimum_required_transaction_relay_fee(mass as u64);
+        jlong::try_from(fee).unwrap_or(-1)
+    }
+
     #[no_mangle]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDeriveKaspaPublicIdentity(
         mut env: JNIEnv,
@@ -954,6 +970,13 @@ pub fn close_session(handle: i64) -> bool {
             let mut secret = SecretScalar32([0x5a; 32]);
             secret.zeroize();
             assert_eq!(secret.0, [0u8; 32]);
+        }
+
+        #[test]
+        fn test_official_rusty_kaspa_v230_relay_fee_floor() {
+            assert_eq!(calc_minimum_required_transaction_relay_fee(0), 100_000);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1), 100);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1_200), 120_000);
         }
 
         #[test]
