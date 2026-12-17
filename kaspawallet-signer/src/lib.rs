@@ -700,7 +700,10 @@ pub fn close_session(handle: i64) -> bool {
         Ok(Zeroizing::new(owned))
     }
 
-    fn jni_result_string(env: &mut JNIEnv, res: Result<String, &str>) -> jstring {
+    fn jni_result_string<E: std::fmt::Display>(
+        env: &mut JNIEnv,
+        res: std::result::Result<String, E>,
+    ) -> jstring {
         let text = match res {
             Ok(payload) => format!("OK:{}", payload),
             Err(msg) => format!("ERR:{}", msg),
@@ -849,17 +852,17 @@ pub fn close_session(handle: i64) -> bool {
         if !fee_rate.is_finite() || fee_rate <= 0.0 {
             return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
         }
-        let result = signer_from_session(handle as i64).and_then(|signer| {
-            crate::native_wallet::generate_and_submit(
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::generate_and_submit(
                 signer,
                 &network_id,
                 &recipient,
                 amount_sompi as u64,
                 fee_rate as f64,
             )
-            .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}"))
-            .map_err(|_| "Native transaction pipeline failed")
-        });
+            .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}")),
+            Err(error) => Err(error.to_string()),
+        };
         jni_result_string(&mut env, result)
     }
 
