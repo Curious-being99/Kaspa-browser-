@@ -1301,7 +1301,6 @@ object KaspaDappBridge {
                                                 kotlinx.coroutines.runBlocking {
                                                     viewModel.walletService.sendKaspa(
                                                         senderAddress = identity.kaspaAddress,
-                                                        senderSeed = "",
                                                         recipientAddress = destination,
                                                         amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
                                                         passphrase = passphrase,
@@ -1447,7 +1446,6 @@ object KaspaDappBridge {
                                                     kotlinx.coroutines.runBlocking {
                                                         viewModel.walletService.sendKaspa(
                                                             senderAddress = identity.kaspaAddress,
-                                                            senderSeed = "",
                                                             recipientAddress = toAddress,
                                                             amountKas = amountKas,
                                                             passphrase = passphrase,
