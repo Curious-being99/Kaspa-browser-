@@ -59,6 +59,7 @@ pub fn generate_and_submit(
                 None,
                 Some(Resolver::default()),
                 Some(network_id),
+                None,
             )
             .map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
         );
