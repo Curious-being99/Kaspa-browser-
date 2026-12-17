@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object SigningAuthorizationManager {
 
-    private const val RECEIPT_MAX_AGE_MS = 120_000L
+    private const val RECEIPT_MAX_AGE_MS = 30_000L
     private val latestKaspaV1BudgetByReviewHex = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val boundKaspaV1BudgetByTicket = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -46,7 +46,7 @@ object SigningAuthorizationManager {
      * Proof that the user freshly authenticated for a single signing operation.
      * Single-use and short-lived; unrelated to app-lock state (`isWalletLocked`).
      */
-    class FreshAuthReceipt(
+    class FreshAuthReceipt internal constructor(
         val method: AuthMethod,
         val issuedAtMs: Long = System.currentTimeMillis()
     ) {
@@ -175,10 +175,10 @@ object SigningAuthorizationManager {
     @JvmStatic
     external fun nativeRevokeAuthorizationTicket(ticket: String): Boolean
 
-    fun issueBiometricOrDeviceCredentialReceipt(): FreshAuthReceipt =
+    internal fun issueBiometricOrDeviceCredentialReceipt(): FreshAuthReceipt =
         FreshAuthReceipt(AuthMethod.BIOMETRIC_OR_DEVICE_CREDENTIAL)
 
-    fun issueWalletPasswordReceipt(): FreshAuthReceipt =
+    internal fun issueWalletPasswordReceipt(): FreshAuthReceipt =
         FreshAuthReceipt(AuthMethod.WALLET_PASSWORD)
 
     fun authorize(
