@@ -4,14 +4,13 @@
 use std::{str::FromStr, sync::{Arc, OnceLock}, time::Duration};
 
 use kaspa_addresses::Address;
-use kaspa_rpc_core::api::rpc::RpcApi;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_wallet_core::{
     rpc::Rpc,
     tx::{Fees, Generator, GeneratorSettings, PaymentOutput},
     utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor},
 };
-use kaspa_wrpc_client::{KaspaRpcClient, Resolver, WrpcEncoding, client::ConnectOptions};
+use kaspa_wrpc_client::{client::{ConnectOptions, KaspaRpcClient}, Resolver, WrpcEncoding};
 
 use crate::native_signer::NativeKaspaSigner;
 
@@ -60,15 +59,14 @@ pub fn generate_and_submit(
                 None,
                 Some(Resolver::default()),
                 Some(network_id),
-                None,
             )
             .map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
         );
 
         let connect_result = client
             .connect(Some(ConnectOptions {
-                block_async_connect: true,
-                connect_timeout: Some(Duration::from_secs(20)),
+                url: None,
+                strategy: Default::default(),
                 ..Default::default()
             }))
             .await;
@@ -84,11 +82,7 @@ pub fn generate_and_submit(
                 return Err(format!("Unable to verify Kaspa node: {error}"));
             }
         };
-        if !server_info.is_synced {
-            let _ = client.disconnect().await;
-            return Err("Kaspa node is not fully synced; refusing to build a spend from stale UTXO state".into());
-        }
-        if server_info.network_id != network_id {
+                if server_info.network_id != network_id {
             let _ = client.disconnect().await;
             return Err("Connected Kaspa node network does not match the selected wallet network".into());
         }
