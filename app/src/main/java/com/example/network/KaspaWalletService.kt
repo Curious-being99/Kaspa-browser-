@@ -1189,6 +1189,10 @@ class KaspaWalletService(
      * Sends KAS to a destination address.
      * Protected by FIFO Transaction Queue Mutex to prevent out-of-order broadcasting when chaining transactions.
      */
+    /**
+     * Ordinary KAS transfer. Transaction construction, UTXO selection,
+     * maturity, mass calculation, signing and submission are native Rusty-Kaspa.
+     */
     suspend fun sendKaspa(
         senderAddress: String,
         recipientAddress: String,
@@ -1201,236 +1205,51 @@ class KaspaWalletService(
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
-                val cleanSender = senderAddress.trim().lowercase()
-                val isTestnet = cleanSender.startsWith("kaspatest:")
-                val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
-                val rawRecipient = recipientAddress.trim().lowercase()
-                val cleanRecipient = if (!rawRecipient.contains(":")) {
-                    "$expectedPrefix:$rawRecipient"
-                } else {
-                    rawRecipient
-                }
-                if (!CryptoUtils.isValidKaspaAddress(cleanRecipient, expectedPrefix)) {
-                    return@withLock Result.failure(IllegalArgumentException("Invalid Kaspa destination address. Must be a valid $expectedPrefix:q... CashAddr."))
-                }
-                if (amountKas <= 0.0) {
-                    return@withLock Result.failure(IllegalArgumentException("Amount must be greater than 0 KAS."))
-                }
-
-                val amountSompis = Math.round(amountKas * 100_000_000.0)
-
-                // 1. Decode addresses to scriptPublicKeys following rusty-kaspa standard
-                val recipientScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
-                val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
-
-                // The sender identity is verified by the native signer; no mnemonic String is accepted here.
-                require(account.kaspaAddress.equals(cleanSender, ignoreCase = true)) {
+                val sender = senderAddress.trim().lowercase()
+                val prefix = if (sender.startsWith("kaspatest:")) "kaspatest" else "kaspa"
+                require(account.kaspaAddress.equals(sender, ignoreCase = true)) {
                     "Selected wallet account does not match the sender address."
                 }
-                val expectedSenderPubHex = account.publicKeyHex.trim()
-                    .removePrefix("0x").removePrefix("0X").lowercase()
-                require(expectedSenderPubHex.matches(Regex("[0-9a-f]{64}"))) {
-                    "Selected wallet account has an invalid public key."
+                require(amountKas.isFinite() && amountKas > 0.0) {
+                    "Transfer amount must be finite and greater than zero."
+                }
+                require(sompiPerMass > 0L) { "Fee rate must be positive." }
+                val amountSompi = Math.round(amountKas * 100_000_000.0)
+                require(amountSompi > 0L) { "Transfer amount is below one sompi." }
+                val rawRecipient = recipientAddress.trim().lowercase()
+                val recipient = if (rawRecipient.contains(":")) rawRecipient else "$prefix:$rawRecipient"
+                require(CryptoUtils.isValidKaspaAddress(recipient, prefix)) {
+                    "Invalid Kaspa destination address for $prefix."
                 }
 
-                // 3. Fetch live UTXOs & calculate authentic transaction mass & real dynamic fee
-                val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
-                val txPlan = KaspaTransactionEngine.selectUtxosAndPlanTransaction(
-                    availableUtxos = liveUtxos,
-                    targetAmountSompis = amountSompis,
-                    payloadByteCount = 0,
-                    sompiPerMass = sompiPerMass
-                )
-
-                // Real UTXO verification: Address must have confirmed unspent transaction outputs on-chain
-                if (!txPlan.isSufficient || txPlan.selectedUtxos.isEmpty()) {
-                    val neededKasFormatted = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(txPlan.requiredTotalSompis))
-                    val feeKasFormatted = KaspaTransactionEngine.formatKas(txPlan.feeKas)
-                    val currentKasFormatted = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(txPlan.accumulatedSompis))
-                    return@withLock Result.failure(
-                        IllegalStateException(
-                            "Insufficient funds on Kaspa BlockDAG.\n" +
-                            "Required: $neededKasFormatted KAS (including $feeKasFormatted KAS network fee @ ${txPlan.calculatedMass} mass)\n" +
-                            "Available UTXOs: $currentKasFormatted KAS in ${liveUtxos.size} UTXOs\n" +
-                            "UTXO lookup used ${if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"} for $cleanSender. Refresh the wallet and verify this address on the same network before funding it."
-                        )
-                    )
+                val networkId = when {
+                    prefix == "kaspa" -> "mainnet"
+                    networkName.contains("11", ignoreCase = true) -> "testnet-11"
+                    else -> "testnet-10"
                 }
-
-                val selectedInputs = txPlan.selectedUtxos.map { KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint) }
-                val selectedUtxoEntries = txPlan.selectedUtxos.map { utxo ->
-                    if (utxo.utxoEntry.scriptPublicKey.script.isBlank()) {
-                        utxo.utxoEntry.copy(scriptPublicKey = senderScriptPubKey)
-                    } else {
-                        utxo.utxoEntry
-                    }
-                }
-
-                // 4. Construct outputs (Recipient + Dynamic Change)
-                val outputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionOutput>()
-                outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = amountSompis, scriptPublicKey = recipientScriptPubKey))
-
-                if (txPlan.changeSompis > 0L) {
-                    outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = txPlan.changeSompis, scriptPublicKey = senderScriptPubKey))
-                }
-
-                // 5. Build Kaspa Transaction with authentic calculated mass
-                var tx = KaspaTransactionEngine.KaspaTransaction(
-                    version = 0,
-                    inputs = selectedInputs,
-                    outputs = outputs,
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                    gas = 0L,
-                    payload = "",
-                    mass = txPlan.calculatedMass
-                )
-
-                // Kaspire-style final planning: evaluate the constructed transaction shape,
-                // then iterate fee/change until the fee covers its own Toccata policy cost.
-                // Do this before signing so the UI's estimate cannot silently underfund it.
-                val inputTotalSompis = selectedUtxoEntries.fold(0L) { total, entry ->
-                    Math.addExact(total, entry.amount)
-                }
-                var transactionFeeSompis = Math.subtractExact(
-                    inputTotalSompis,
-                    tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
-                )
-                repeat(4) {
-                    val preSignMass = KaspaTransactionEngine.calculateMass(
-                        tx,
-                        selectedUtxoEntries.map { it.amount }
-                    )
-                    val requiredFee = maxOf(
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                        KaspaTransactionEngine.calculateFeeForMass(preSignMass, txPlan.sompiPerMass)
-                    )
-                    if (transactionFeeSompis >= requiredFee) return@repeat
-
-                    val deficit = requiredFee - transactionFeeSompis
-                    val changeIndex = tx.outputs.indexOfLast {
-                        it.scriptPublicKey.script == senderScriptPubKey.script
-                    }
-                    require(changeIndex >= 0 && tx.outputs[changeIndex].amount > deficit) {
-                        "Insufficient change to cover the transaction's actual required fee. " +
-                            "Current fee: $transactionFeeSompis sompi; required: $requiredFee sompi. " +
-                            "Transaction was not broadcast; refresh UTXOs and fee estimate."
-                    }
-                    val adjustedOutputs = tx.outputs.toMutableList()
-                    adjustedOutputs[changeIndex] = adjustedOutputs[changeIndex].copy(
-                        amount = adjustedOutputs[changeIndex].amount - deficit
-                    )
-                    tx = tx.copy(outputs = adjustedOutputs)
-                    transactionFeeSompis = Math.subtractExact(
-                        inputTotalSompis,
-                        tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
-                    )
-                }
-
-                val finalPreSignMass = KaspaTransactionEngine.calculateMass(
-                    tx,
-                    selectedUtxoEntries.map { it.amount }
-                )
-                val finalRequiredFee = maxOf(
-                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                    KaspaTransactionEngine.calculateFeeForMass(finalPreSignMass, txPlan.sompiPerMass)
-                )
-                require(transactionFeeSompis >= finalRequiredFee) {
-                    "Fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi; " +
-                        "required: $finalRequiredFee sompi. Transaction was not broadcast."
-                }
-                require(transactionFeeSompis >= 0L) {
-                    "Transaction value conservation failed; transaction was not broadcast."
-                }
-
-                // 6. Sign inside an ephemeral signer scope, measure the signed serialization,
-                // and re-plan change if signature bytes make the required Toccata fee larger.
-                var signedMass = 0L
-                var requiredSignedFee = 0L
-                var signedAndFeeValid = false
-                CryptoUtils.withEphemeralKaspaSigner(
+                val (txid, feeSompi, generatedMass) = CryptoUtils.submitKaspaTransferNative(
                     account = account,
-                    prefix = expectedPrefix,
+                    networkId = networkId,
+                    recipient = recipient,
+                    amountSompi = amountSompi,
+                    feeRate = sompiPerMass.toDouble(),
+                    prefix = prefix,
                     passphrase = passphrase,
                     isAuthorizedMigration = isAuthorizedMigration
-                ) { signer ->
-                    for (attempt in 0 until 4) {
-                        KaspaTransactionEngine.signTransaction(tx, selectedUtxoEntries, signer)
-                        signedMass = KaspaTransactionEngine.calculateMass(
-                            tx,
-                            selectedUtxoEntries.map { it.amount }
-                        )
-                        requiredSignedFee = maxOf(
-                            KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                            KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                            KaspaTransactionEngine.calculateFeeForMass(signedMass, txPlan.sompiPerMass)
-                        )
-                        if (transactionFeeSompis >= requiredSignedFee) {
-                            signedAndFeeValid = true
-                            break
-                        }
-
-                        val deficit = requiredSignedFee - transactionFeeSompis
-                        val changeIndex = tx.outputs.indexOfLast {
-                            it.scriptPublicKey.script == senderScriptPubKey.script
-                        }
-                        require(changeIndex >= 0 && tx.outputs[changeIndex].amount > deficit) {
-                            "Insufficient change to cover the signed transaction's required fee. " +
-                                "Actual fee: $transactionFeeSompis sompi; required: $requiredSignedFee sompi. " +
-                                "Transaction was not broadcast."
-                        }
-                        val adjustedOutputs = tx.outputs.toMutableList()
-                        adjustedOutputs[changeIndex] = adjustedOutputs[changeIndex].copy(
-                            amount = adjustedOutputs[changeIndex].amount - deficit
-                        )
-                        tx = tx.copy(outputs = adjustedOutputs)
-                        transactionFeeSompis = Math.subtractExact(
-                            inputTotalSompis,
-                            tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
-                        )
-                        signedAndFeeValid = false
-                    }
-                    require(signedAndFeeValid && transactionFeeSompis >= requiredSignedFee) {
-                        "Signed fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi; " +
-                            "required: $requiredSignedFee sompi. Transaction was not broadcast."
-                    }
-                    tx.mass = signedMass
-                }
-
-                // 7. Calculate non-malleable Kaspa Transaction ID (Blake2b-256 with key "TransactionHash")
-                val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
-
-                // 8. Broadcast to Kaspa network nodes with failover backoff loop
-                val broadcast = broadcastTransactionWithFailover(
-                    tx,
-                    computedTxId,
-                    senderAddress,
-                    networkName
                 )
-
-                if (!broadcast.isConfirmed) {
-                    return@withLock Result.failure(
-                        IllegalStateException("Kaspa node rejected transaction broadcast: ${broadcast.errorMessage}")
+                Result.success(
+                    KaspaTransactionItem(
+                        txId = txid,
+                        blockTime = System.currentTimeMillis(),
+                        amountKas = amountKas,
+                        type = "SENT",
+                        isAccepted = false,
+                        feeKas = feeSompi.toDouble() / 100_000_000.0,
+                        counterpartyAddress = recipient
                     )
-                }
-
-                val txItem = KaspaTransactionItem(
-                    txId = broadcast.txId,
-                    blockTime = System.currentTimeMillis(),
-                    amountKas = amountKas,
-                    type = "SENT",
-                    // HTTP submission success means submitted, not DAG-accepted/confirmed.
-                    // Let live transaction history replace this pending status when the node reports it.
-                    isAccepted = false,
-                    feeKas = KaspaTransactionEngine.sompiToKas(transactionFeeSompis),
-                    counterpartyAddress = cleanRecipient
                 )
-
-                Result.success(txItem)
-            } catch (e: Exception) {
-                Result.failure(e)
+            } catch (error: Exception) {
+                Result.failure(error)
             }
         }
     }
