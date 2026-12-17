@@ -93,78 +93,10 @@ object CryptoUtils {
         val txBytes = txJson.toByteArray(Charsets.UTF_8)
         val signInputsBytes = signInputsJson.toByteArray(Charsets.UTF_8)
         try {
-            val reviewHash = nativeComputeKaspaTxReviewHash(txBytes, signInputsBytes)
-            computeKaspaV1BudgetFingerprint(txJson)?.let { budgetDigest ->
-                SigningAuthorizationManager.recordKaspaV1BudgetBinding(reviewHash, budgetDigest)
-            }
-            return reviewHash
+            return nativeComputeKaspaTxReviewHash(txBytes, signInputsBytes)
         } finally {
             txBytes.fill(0)
             signInputsBytes.fill(0)
-        }
-    }
-
-    private fun computeKaspaV1BudgetFingerprint(txJson: String): String? {
-        val obj = runCatching { org.json.JSONObject(txJson) }.getOrNull() ?: return null
-        val txRoot = obj.optJSONObject("transaction") ?: obj.optJSONObject("tx") ?: obj
-        val version = txRoot.optInt("version", 0)
-        val inputs = txRoot.optJSONArray("inputs") ?: return null
-        var hasBudget = false
-        val sb = StringBuilder().append("v=").append(version).append('|')
-        for (i in 0 until inputs.length()) {
-            val inp = inputs.optJSONObject(i) ?: continue
-            val budget = inp.optInt("computeBudget", inp.optInt("compute_budget", 0))
-            if (budget > 0) hasBudget = true
-            sb.append(i).append(':').append(budget).append(';')
-        }
-        if (version < 1 && !hasBudget) return null
-        return sha256(sb.toString())
-    }
-
-    private fun verifyKaspaInputOwnershipAndRedeemScripts(
-        txJson: String,
-        signInputsJson: String,
-        signerPubHex: String
-    ) {
-        val txObj = runCatching { org.json.JSONObject(txJson) }.getOrNull() ?: return
-        val txRoot = txObj.optJSONObject("transaction") ?: txObj.optJSONObject("tx") ?: txObj
-        val inputs = txRoot.optJSONArray("inputs") ?: return
-        val signArr = runCatching { org.json.JSONArray(signInputsJson) }.getOrNull() ?: return
-        val p2pkRegex = Regex("^20([0-9a-f]{64})ac$")
-        val p2shRegex = Regex("^aa20([0-9a-f]{64})87$")
-        val normalizedSignerPub = signerPubHex.trim().lowercase()
-        for (i in 0 until signArr.length()) {
-            val req = signArr.optJSONObject(i)
-            val inputIdx = if (req != null) req.optInt("index", req.optInt("inputIndex", -1)) else signArr.optInt(i, -1)
-            if (inputIdx !in 0 until inputs.length()) continue
-            val inpObj = inputs.optJSONObject(inputIdx) ?: continue
-            val utxoObj = inpObj.optJSONObject("utxoEntry")
-                ?: inpObj.optJSONObject("utxo_entry")
-                ?: continue
-            val spkObj = utxoObj.optJSONObject("scriptPublicKey")
-                ?: utxoObj.optJSONObject("script_public_key")
-                ?: continue
-            val scriptHex = spkObj.optString("script", "").replace(" ", "").lowercase()
-
-            val isDappSigning = req?.optBoolean("isDappSigning", req.optBoolean("is_dapp_signing", false)) ?: false
-            val p2pkMatch = p2pkRegex.matchEntire(scriptHex)
-            if (!isDappSigning && p2pkMatch != null && p2pkMatch.groupValues[1] != normalizedSignerPub) {
-                throw IllegalStateException("Input P2PK script does not belong to active wallet public key")
-            }
-
-            val redeemHex = (
-                req?.optString("redeemScript", "")?.takeIf { it.isNotBlank() }
-                    ?: req?.optString("redeem_script", "")?.takeIf { it.isNotBlank() }
-                )?.trim()?.lowercase() ?: continue
-            val match = p2shRegex.matchEntire(scriptHex) ?: continue
-            val expectedHashHex = match.groupValues[1]
-            require(redeemHex.length % 2 == 0 && redeemHex.matches(Regex("[0-9a-f]+"))) {
-                "Malformed P2SH redeemScript"
-            }
-            val actualHashHex = blake2b256(hexToBytes(redeemHex)).joinToString("") { "%02x".format(it) }
-            if (actualHashHex != expectedHashHex) {
-                throw IllegalStateException("Redeem script does not match P2SH scriptPublicKey")
-            }
         }
     }
 
@@ -1660,16 +1592,6 @@ object CryptoUtils {
                                 signInputsJson: String
                             ): org.json.JSONObject {
                                 check(!closed) { "Ephemeral signing session has already been closed and scrubbed" }
-                                SigningAuthorizationManager.verifyAndConsumeKaspaV1BudgetBinding(
-                                    ticket,
-                                    computeKaspaV1BudgetFingerprint(txJson)
-                                )
-                                try {
-                                    verifyKaspaInputOwnershipAndRedeemScripts(txJson, signInputsJson, pubHex)
-                                } catch (e: Throwable) {
-                                    SigningAuthorizationManager.revoke(ticket)
-                                    throw e
-                                }
                                 val txBytes = txJson.toByteArray(Charsets.UTF_8)
                                 val signInputsBytes = signInputsJson.toByteArray(Charsets.UTF_8)
                                 val sRes = try {
