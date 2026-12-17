@@ -17,3 +17,12 @@ sha2 = "0.10"
 sha3 = "0.10"
 pbkdf2 = { version = "0.12", features = ["hmac"] }
 unicode-normalization = "0.1"
+
+# Official Rusty-Kaspa v2.3.0 native crates. The uploaded wasm32 SDK is
+# a browser/WebAssembly distribution; Android signing and consensus work
+# must execute in this native Rust/JNI library instead.
+kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
+kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
+kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
+kaspa-wallet-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
+kaspa-wrpc-client = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
