@@ -1198,7 +1198,8 @@ class KaspaWalletService(
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
         networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
         isAuthorizedMigration: Boolean = false,
-        passphrase: String = ""
+        passphrase: String = "",
+        account: com.example.data.AccountEntity? = null
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
@@ -1225,17 +1226,31 @@ class KaspaWalletService(
                 val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
 
                 // 2. Verify seed signing eligibility and public identity before network UTXO fetches
-                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(
-                    senderSeed,
-                    isAuthorizedMigration = isAuthorizedMigration
-                )
-                val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
-                    signingSeed,
-                    prefix = expectedPrefix,
-                    passphrase = passphrase
-                )
-                val expectedSenderPubHex = senderIdentity.publicKeyHex
-                senderIdentity.publicKeyBytes.fill(0)
+                val expectedSenderPubHex: String
+                val signingSeed: String
+                if (account != null) {
+                    require(account.kaspaAddress.equals(cleanSender, ignoreCase = true)) {
+                        "Selected wallet account does not match the sender address."
+                    }
+                    expectedSenderPubHex = account.publicKeyHex.trim()
+                        .removePrefix("0x").removePrefix("0X").lowercase()
+                    require(expectedSenderPubHex.matches(Regex("[0-9a-f]{64}"))) {
+                        "Selected wallet account has an invalid public key."
+                    }
+                    signingSeed = ""
+                } else {
+                    signingSeed = CryptoUtils.getDecryptedSeedForSigning(
+                        senderSeed,
+                        isAuthorizedMigration = isAuthorizedMigration
+                    )
+                    val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
+                        signingSeed,
+                        prefix = expectedPrefix,
+                        passphrase = passphrase
+                    )
+                    expectedSenderPubHex = senderIdentity.publicKeyHex
+                    senderIdentity.publicKeyBytes.fill(0)
+                }
 
                 // 3. Fetch live UTXOs & calculate authentic transaction mass & real dynamic fee
                 val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
@@ -1354,13 +1369,25 @@ class KaspaWalletService(
                 var signedMass = 0L
                 var requiredSignedFee = 0L
                 var signedAndFeeValid = false
-                CryptoUtils.withEphemeralKaspaSigner(
-                    seedPhrase = signingSeed,
-                    prefix = expectedPrefix,
-                    passphrase = passphrase,
-                    expectedPublicKeyHex = expectedSenderPubHex,
-                    isAuthorizedMigration = isAuthorizedMigration
-                ) { signer ->
+                val signWithWallet: ((CryptoUtils.KaspaSighashSigner) -> Unit) -> Unit = { signBlock ->
+                    if (account != null) {
+                        CryptoUtils.withEphemeralKaspaSigner(
+                            account = account,
+                            prefix = expectedPrefix,
+                            passphrase = passphrase,
+                            isAuthorizedMigration = isAuthorizedMigration
+                        ) { signer -> signBlock(signer) }
+                    } else {
+                        CryptoUtils.withEphemeralKaspaSigner(
+                            seedPhrase = signingSeed,
+                            prefix = expectedPrefix,
+                            passphrase = passphrase,
+                            expectedPublicKeyHex = expectedSenderPubHex,
+                            isAuthorizedMigration = isAuthorizedMigration
+                        ) { signer -> signBlock(signer) }
+                    }
+                }
+                signWithWallet { signer ->
                     for (attempt in 0 until 4) {
                         KaspaTransactionEngine.signTransaction(tx, selectedUtxoEntries, signer)
                         signedMass = KaspaTransactionEngine.calculateMass(
