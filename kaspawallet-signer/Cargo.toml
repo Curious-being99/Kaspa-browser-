@@ -23,6 +23,7 @@ unicode-normalization = "0.1"
 # a browser/WebAssembly distribution; Android signing and consensus work
 # must execute in this native Rust/JNI library instead.
 kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
+kaspa-rpc-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-wallet-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
