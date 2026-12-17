@@ -2906,11 +2906,17 @@ pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignPerso
 pub extern "system" fn Java_com_example_network_CryptoUtils_nativeComputeKaspaTxReviewHash(
     mut env: JNIEnv,
     _class: JClass,
-    tx_json: JString,
-    sign_inputs_json: JString,
+    tx_json: JByteArray,
+    sign_inputs_json: JByteArray,
 ) -> jbyteArray {
-    let tx_str = read_jstring_opt(&mut env, &tx_json).unwrap_or_default();
-    let si_str = read_jstring_opt(&mut env, &sign_inputs_json).unwrap_or_else(|| "[]".to_string());
+    let tx_str = match read_zeroizing_utf8_bytes(&env, &tx_json) {
+        Ok(value) => value,
+        Err(err) => return jni_bytes_or_throw(&mut env, Err(err)),
+    };
+    let si_str = match read_zeroizing_utf8_bytes(&env, &sign_inputs_json) {
+        Ok(value) => value,
+        Err(err) => return jni_bytes_or_throw(&mut env, Err(err)),
+    };
     let res = compute_kaspa_tx_review_hash(&tx_str, &si_str).map(|h| h.to_vec());
     jni_bytes_or_throw(&mut env, res)
 }
@@ -2939,13 +2945,19 @@ pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignTrans
     handle: jlong,
     ticket: JString,
     network_id: JString,
-    tx_json: JString,
-    sign_inputs_json: JString,
+    tx_json: JByteArray,
+    sign_inputs_json: JByteArray,
 ) -> jstring {
     let ticket_str = read_jstring_opt(&mut env, &ticket).unwrap_or_default();
     let net_str = read_jstring_opt(&mut env, &network_id).unwrap_or_default();
-    let tx_str = read_jstring_opt(&mut env, &tx_json).unwrap_or_default();
-    let si_str = read_jstring_opt(&mut env, &sign_inputs_json).unwrap_or_else(|| "[]".to_string());
+    let tx_str = match read_zeroizing_utf8_bytes(&env, &tx_json) {
+        Ok(value) => value,
+        Err(err) => return jni_result_string(&mut env, Err(err)),
+    };
+    let si_str = match read_zeroizing_utf8_bytes(&env, &sign_inputs_json) {
+        Ok(value) => value,
+        Err(err) => return jni_result_string(&mut env, Err(err)),
+    };
     let res = kaspa_sign_transaction_authorized(handle as i64, &ticket_str, &net_str, &tx_str, &si_str);
     jni_result_string(&mut env, res)
 }
