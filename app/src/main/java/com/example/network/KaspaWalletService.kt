@@ -1191,7 +1191,6 @@ class KaspaWalletService(
      */
     suspend fun sendKaspa(
         senderAddress: String,
-        senderSeed: String,
         recipientAddress: String,
         amountKas: Double,
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
