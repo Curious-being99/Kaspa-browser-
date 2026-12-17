@@ -44,7 +44,7 @@ pub async fn get_all_utxos_by_addresses<C: RpcApi>(
 
     let mut cursor: Option<RpcGetUtxosByAddressesCursor> = None;
     let mut previous_cursor: Option<RpcGetUtxosByAddressesCursor> = None;
-    let mut seen_outpoints: HashSet<RpcTransactionOutpoint> = HashSet::new();
+    let mut seen_outpoints: HashSet<String> = HashSet::new();
     let mut entries = Vec::new();
 
     for _ in 0..MAX_PAGES_PER_SCAN {
@@ -60,7 +60,10 @@ pub async fn get_all_utxos_by_addresses<C: RpcApi>(
             .map_err(|e| format!("Address UTXO query failed (node requires --utxoindex): {e}"))?;
 
         for entry in page.entries {
-            if seen_outpoints.insert(entry.outpoint) {
+            // Use the stable Debug representation as the deduplication key so this
+            // helper does not depend on RpcTransactionOutpoint implementing Hash.
+            // Keep `entry` intact for the returned page data.
+            if seen_outpoints.insert(format!("{:?}", entry.outpoint)) {
                 entries.push(entry);
                 if entries.len() > MAX_UTXOS_PER_SCAN {
                     return Err("Address UTXO scan exceeded safety cap; continue with explicit page requests".into());
