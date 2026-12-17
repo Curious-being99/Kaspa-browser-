@@ -60,6 +60,15 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativeGenerateAndSubmitKaspaTransfer(
+        handle: Long,
+        networkId: String,
+        recipient: String,
+        amountSompi: Long,
+        feeRate: Double
+    ): String
+
+    @JvmStatic
     private external fun nativeCloseSigningSession(
         handle: Long
     ): Boolean
@@ -1399,6 +1408,54 @@ object CryptoUtils {
             }
         }
         error("Native signer unexpectedly unavailable")
+    }
+
+    /**
+     * Execute an ordinary KAS transfer wholly in the native Rusty-Kaspa wallet.
+     * Kotlin receives only transaction id, fee and mass.
+     */
+    fun submitKaspaTransferNative(
+        account: com.example.data.AccountEntity,
+        networkId: String,
+        recipient: String,
+        amountSompi: Long,
+        feeRate: Double,
+        prefix: String,
+        passphrase: String = "",
+        isAuthorizedMigration: Boolean = false
+    ): Triple<String, Long, Long> {
+        NativeWalletSignerLibrary.requireLoaded("Native Rusty-Kaspa transaction generation")
+        require(amountSompi > 0L) { "Transfer amount must be positive" }
+        require(feeRate.isFinite() && feeRate > 0.0) { "Fee rate must be finite and positive" }
+        val mnemonicBytes = getDecryptedSeedBytesForSigning(account, isAuthorizedMigration)
+        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+        var handle: Long? = null
+        try {
+            val open = nativeOpenKaspaSigningSession(
+                mnemonicBytes, passphraseBytes, prefix,
+                account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+            )
+            if (!open.startsWith("OK:")) {
+                throw IllegalStateException(open.removePrefix("ERR:").ifBlank { "Native wallet unlock failed" })
+            }
+            val fields = open.substring(3).split("|")
+            require(fields.size >= 3) { "Malformed native wallet session response" }
+            handle = fields[0].toLong()
+            require(fields[2].equals(account.kaspaAddress, ignoreCase = true)) {
+                "Native wallet session address does not match the selected account"
+            }
+            val response = nativeGenerateAndSubmitKaspaTransfer(handle, networkId, recipient, amountSompi, feeRate)
+            if (!response.startsWith("OK:")) {
+                throw IllegalStateException(response.removePrefix("ERR:").ifBlank { "Native Kaspa transfer failed" })
+            }
+            val result = response.substring(3).split("|")
+            require(result.size == 3) { "Malformed native transaction result" }
+            return Triple(result[0], result[1].toLong(), result[2].toLong())
+        } finally {
+            handle?.let { nativeCloseSigningSession(it) }
+            mnemonicBytes.fill(0)
+            passphraseBytes.fill(0)
+        }
     }
 
     private fun expectedPubKeyNormalized(hex: String): String =
