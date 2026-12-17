@@ -7,6 +7,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
+use crate::native_signer::NativeKaspaSigner;
 use kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee;
 use jni::objects::{JByteArray, JClass, JString};
 use jni::sys::{jboolean, jbyteArray, jdouble, jlong, jstring, JNI_FALSE, JNI_TRUE};
