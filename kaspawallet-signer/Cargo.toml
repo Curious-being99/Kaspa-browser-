@@ -26,7 +26,11 @@ kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3
 kaspa-rpc-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
-kaspa-wallet-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
+# v2.3.0 shared wallet-core types use wasm-bindgen conversion derives and expose
+# TransactionOutpoint::get_index() behind this feature, even for native consumers.
+# Keep the upstream SDK feature enabled so the native Android build uses the same
+# v2.3.0 API surface instead of compiling an incomplete feature set.
+kaspa-wallet-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", features = ["wasm32-sdk"] }
 kaspa-wrpc-client = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 
 # Rusty-Kaspa v2.3.0 pins this exact js-sys release; keep the shared
