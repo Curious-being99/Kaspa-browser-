@@ -671,35 +671,37 @@ object CryptoUtils {
 
     private fun validateWalletMnemonicBytes(bytes: ByteArray) {
         require(bytes.isNotEmpty() && bytes.size <= 512) { "Wallet recovery phrase is invalid" }
-        require(bytes.all { it in 0x61..0x7a || it == 0x20 }) { "Wallet recovery phrase contains invalid characters" }
-        val words = bytes.toString(Charsets.UTF_8).trim().split(Regex("\\s+"))
-        require(words.size in 12..24) { "Wallet recovery phrase must contain 12 to 24 words" }
-        require(words.all { it.isNotBlank() && it.all { ch -> ch in 'a'..'z' } }) {
-            "Wallet recovery phrase contains invalid words"
+        var wordCount = 0
+        var inWord = false
+        for (byte in bytes) {
+            val value = byte.toInt() and 0xff
+            require(value == 0x20 || value in 0x61..0x7a) { "Wallet recovery phrase contains invalid characters" }
+            if (value == 0x20) inWord = false
+            else if (!inWord) { wordCount++; inWord = true }
         }
+        require(wordCount in 12..24) { "Wallet recovery phrase must contain 12 to 24 words" }
     }
 
     private fun hasLegacyMnemonicFingerprintBytes(bytes: ByteArray): Boolean {
-        val words = bytes.splitMnemonicWords()
-        if (words.size != 12) return false
-        return words.all { word ->
-            LOW_ENTROPY_BIP39_PREFIX_256.any { candidate ->
-                val candidateBytes = candidate.toByteArray(Charsets.UTF_8)
-                try { candidateBytes.contentEquals(word) } finally { candidateBytes.fill(0) }
-            }
-        }
-    }
-
-    private fun ByteArray.splitMnemonicWords(): List<ByteArray> {
-        val result = ArrayList<ByteArray>()
+        var wordCount = 0
         var start = -1
-        for (i in indices) {
-            if (this[i] == 0x20.toByte()) {
-                if (start >= 0) { result.add(copyOfRange(start, i)); start = -1 }
-            } else if (start < 0) start = i
+        var legacyWords = 0
+        fun checkWord(end: Int) {
+            if (start < 0) return
+            wordCount++
+            val length = end - start
+            if (LOW_ENTROPY_BIP39_PREFIX_256.any { candidate ->
+                candidate.length == length && candidate.indices.all { index ->
+                    candidate[index].code == (bytes[start + index].toInt() and 0xff)
+                }
+            }) legacyWords++
         }
-        if (start >= 0) result.add(copyOfRange(start, size))
-        return result
+        for (i in bytes.indices) {
+            if (bytes[i] == 0x20.toByte()) { checkWord(i); start = -1 }
+            else if (start < 0) start = i
+        }
+        checkWord(bytes.size)
+        return wordCount == 12 && legacyWords == 12
     }
 
     private fun getDecryptedSeedBytesForSigning(
