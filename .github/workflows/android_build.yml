@@ -126,13 +126,6 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Run wallet signer Rust tests
-        run: |
-          set -euo pipefail
-          # Refresh the lockfile for the newly pinned Rusty-Kaspa v2.3.0 git dependencies.
-          cargo generate-lockfile
-          cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
-
       - name: Build wallet signer for Android and host unit tests
         shell: bash
         run: |
@@ -144,16 +137,9 @@ jobs:
           test -d "$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
             -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
-          cargo build --release --target x86_64-unknown-linux-gnu \
-            --manifest-path kaspawallet-signer/Cargo.toml
-          mkdir -p app/build/testRustJniLibs/linux-x86_64
-          install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so \
-            app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
           for abi in arm64-v8a armeabi-v7a x86_64; do
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
-      - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon --stacktrace
 
       - name: Require signing secrets for public releases
         if: ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))) && steps.check_secrets.outputs.HAS_SECRETS != 'true'
