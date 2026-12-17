@@ -1401,7 +1401,7 @@ object CryptoUtils {
         error("Native signer unexpectedly unavailable")
     }
 
-    private fun expectedPubKeyNormalized    private fun expectedPubKeyNormalized(hex: String): String =
+    private fun expectedPubKeyNormalized(hex: String): String =
         hex.trim().removePrefix("0x").removePrefix("0X").lowercase()
 
     fun deriveKaspaKeyPair(
