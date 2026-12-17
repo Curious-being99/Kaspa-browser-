@@ -44,7 +44,7 @@
 
 ## Why Kazium Is Different
 
-Mainstream mobile browsers prioritize ad-tech telemetry, cloud account lock-in, or thin single-process WebView wrappers. **Kazium** is engineered differently from the ground up:
+Mainstream mobile browsers prioritize ad-tech telemetry, cloud account lock-in, or thin single-process WebView wrappers. *Kazium** is engineered differently from the ground up:
 
 1. **Security-First Defaults Without Telemetry**:
    - Credentials live in an on-device **Android Keystore AES-256-GCM** Room vault gated by biometrics/device lock and automatically locked whenever the app leaves the foreground (`MainActivity.onStop`).
