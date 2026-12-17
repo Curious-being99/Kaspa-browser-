@@ -18,6 +18,21 @@ object CryptoUtils {
     }
 
     @JvmStatic
+    private external fun nativeKaspaMinimumRelayFeeForMass(mass: Long): Long
+
+    /**
+     * Uses Rusty-Kaspa v2.3.0 wallet-core relay-fee policy.
+     * Negative sentinel values indicate native calculation failure.
+     */
+    internal fun officialKaspaMinimumRelayFeeForMass(mass: Long): Long {
+        require(mass >= 0L) { "Transaction mass cannot be negative" }
+        NativeWalletSignerLibrary.requireLoaded("Kaspa transaction fee calculation")
+        val fee = nativeKaspaMinimumRelayFeeForMass(mass)
+        check(fee >= 0L) { "Native Rusty-Kaspa relay-fee calculation failed" }
+        return fee
+    }
+
+    @JvmStatic
     private external fun nativeDeriveKaspaPublicIdentity(
         mnemonicBytes: ByteArray,
         passphraseBytes: ByteArray,
