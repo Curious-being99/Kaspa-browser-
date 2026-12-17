@@ -82,7 +82,11 @@ pub fn generate_and_submit(
                 return Err(format!("Unable to verify Kaspa node: {error}"));
             }
         };
-                if server_info.network_id != network_id {
+        if !server_info.is_synced {
+            let _ = client.disconnect().await;
+            return Err("Kaspa node is not fully synced; refusing to spend from stale UTXO state".into());
+        }
+        if server_info.network_id != network_id {
             let _ = client.disconnect().await;
             return Err("Connected Kaspa node network does not match the selected wallet network".into());
         }
