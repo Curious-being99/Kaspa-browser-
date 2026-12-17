@@ -6,7 +6,7 @@ use std::{str::FromStr, sync::{Arc, OnceLock}, time::Duration};
 use kaspa_addresses::Address;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_wallet_core::{
-    rpc::Rpc,
+    rpc::{Rpc, RpcApi},
     tx::{Fees, Generator, GeneratorSettings, PaymentOutput},
     utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor},
 };
