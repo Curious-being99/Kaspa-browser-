@@ -37,7 +37,7 @@ impl SignerT for NativeKaspaSigner {
             ));
         }
 
-        let mut keys = Zeroizing::new(vec![*self.key]);
+        let keys = Zeroizing::new(vec![*self.key]);
         sign_with_multiple_v2(transaction, keys.as_slice()).fully_signed().map_err(Error::from)
     }
 }
