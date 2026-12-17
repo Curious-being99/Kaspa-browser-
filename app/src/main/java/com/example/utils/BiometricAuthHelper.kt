@@ -4,14 +4,12 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
-import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import com.example.network.SigningAuthorizationManager
-import java.util.concurrent.atomic.AtomicBoolean
+import androidx.core.content.ContextCompat
 
 /**
  * Expert Biometric Authentication Helper.
- * Utilizes standard Android BiometricPrompt (via AndroidX) to interact directly with hardware
+ * Utilizes standard Android BiometricPrompt (via AndroidX) to interact directly with hardware 
  * fingerprint, face, or iris sensors, or fallback to device PIN/Pattern/Password.
  */
 object BiometricAuthHelper {
@@ -31,58 +29,20 @@ object BiometricAuthHelper {
     fun isDeviceLockAvailable(context: Context): Boolean {
         val biometricManager = BiometricManager.from(context)
         val result = biometricManager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or 
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
         )
         return result == BiometricManager.BIOMETRIC_SUCCESS
     }
 
     /**
-     * Triggers hardware-backed biometric/device credential prompt specifically for unlocking UI
-     * lock overlays. Does NOT issue a signing authorization receipt.
+     * Triggers the official Android Biometric / Hardware authentication prompt.
+     * This is the real hardware-backed security flow.
      */
     fun authenticateWithBiometricOrDeviceLock(
         context: Context,
         title: String = "Unlock Kaspa Account",
         subtitle: String = "Authenticate using fingerprint, face, or device PIN",
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        authenticateInternal(
-            context = context,
-            title = title,
-            subtitle = subtitle,
-            onSuccess = onSuccess,
-            onError = onError
-        )
-    }
-
-    /**
-     * Triggers a fresh biometric/device credential verification specifically for a single
-     * cryptographic signing operation and issues a single-use [SigningAuthorizationManager.FreshAuthReceipt].
-     */
-    fun authenticateForSigning(
-        context: Context,
-        title: String = "Authorize Signing",
-        subtitle: String = "Confirm with fingerprint, face, or device credential",
-        onSuccess: (SigningAuthorizationManager.FreshAuthReceipt) -> Unit,
-        onError: (String) -> Unit
-    ) {
-        authenticateInternal(
-            context = context,
-            title = title,
-            subtitle = subtitle,
-            onSuccess = {
-                onSuccess(SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt())
-            },
-            onError = onError
-        )
-    }
-
-    private fun authenticateInternal(
-        context: Context,
-        title: String,
-        subtitle: String,
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
@@ -92,28 +52,25 @@ object BiometricAuthHelper {
             return
         }
 
-        val completed = AtomicBoolean(false)
         val executor = ContextCompat.getMainExecutor(activity)
-
+        
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
                 super.onAuthenticationError(errorCode, errString)
-                if (completed.compareAndSet(false, true)) {
-                    onError(errString.toString())
-                }
+                // If user cancels or if hardware isn't available, report the error
+                onError(errString.toString())
             }
 
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 super.onAuthenticationSucceeded(result)
-                if (completed.compareAndSet(false, true)) {
-                    onSuccess()
-                }
+                // Hardware verification successful!
+                onSuccess()
             }
 
             override fun onAuthenticationFailed() {
                 super.onAuthenticationFailed()
-                // Do NOT abort on a single unrecognized biometric read; BiometricPrompt allows retries
-                // and emits onAuthenticationError once lockout/cancel occurs.
+                // Fingerprint/Face scanned but not recognized
+                onError("Biometric verification failed. Please try again.")
             }
         }
 
@@ -121,18 +78,17 @@ object BiometricAuthHelper {
             .setTitle(title)
             .setSubtitle(subtitle)
             .setAllowedAuthenticators(
-                BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or 
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
             )
+            // Note: If DEVICE_CREDENTIAL is included, setNegativeButtonText MUST NOT be called.
             .build()
 
         try {
             val biometricPrompt = BiometricPrompt(activity, executor, callback)
             biometricPrompt.authenticate(promptInfo)
         } catch (e: Exception) {
-            if (completed.compareAndSet(false, true)) {
-                onError("Biometric engine error: ${e.message}")
-            }
+            onError("Biometric engine error: ${e.message}")
         }
     }
 }

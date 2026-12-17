@@ -8,21 +8,18 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.lifecycle.viewModelScope
 import com.example.network.CryptoUtils
-import com.example.network.SigningAuthorizationManager
 import com.example.network.kaspa.KaspaTransactionEngine
 import com.example.viewmodel.DecentralViewModel
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
-import java.util.Collections
 import java.util.Locale
-import java.util.UUID
+import java.util.Collections
 import java.util.WeakHashMap
+import java.util.UUID
 import java.util.concurrent.Executors
+import kotlinx.coroutines.Dispatchers
 
 object KaspaDappBridge {
     private const val BRIDGE_NAME = "kaspaDappBridge"
@@ -285,44 +282,33 @@ object KaspaDappBridge {
 
                 var keyResolutionError: String? = null
 
-                fun <T> withVerifiedPassphraseBytes(
-                    active: com.example.data.AccountEntity,
-                    block: (ByteArray) -> T
-                ): T {
+                fun resolvePassphraseForAccount(active: com.example.data.AccountEntity, decryptedSeed: String): String? {
                     val accountId = active.did.takeIf { it.isNotBlank() } ?: active.handle
-                    return CryptoUtils.withDecryptedSeedBytesForSigning(active) { mBytes ->
-                        require(mBytes.isNotEmpty()) { "Wallet recovery phrase is unavailable" }
-                        val checkAndRun: (ByteArray) -> T = { pBytes ->
-                            val derivedIdentity = CryptoUtils.deriveKaspaPublicIdentity(
-                                mnemonicBytes = mBytes,
-                                passphraseBytes = pBytes,
-                                prefix = prefix
-                            )
-                            try {
-                                val expectedPub = active.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                                val mismatch = expectedPub.matches(Regex("[0-9a-f]{64}")) &&
-                                    !derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                                if (mismatch) {
-                                    keyResolutionError = "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
-                                    throw IllegalStateException(keyResolutionError)
-                                }
-                            } finally {
-                                java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
-                            }
-                            block(pBytes)
-                        }
-                        if (accountId.isBlank()) {
-                            checkAndRun(ByteArray(0))
-                        } else {
-                            try {
-                                EvmPassphraseVault.withDecryptedPassphraseBytes(context, accountId, checkAndRun)
-                            } catch (e: IllegalStateException) {
-                                if (keyResolutionError != null && e.message == keyResolutionError) throw e
-                                keyResolutionError = "Saved BIP-39 passphrase is unavailable. Open Wallet -> Manage and re-enter it."
-                                throw IllegalStateException(keyResolutionError, e)
-                            }
-                        }
+                    val passphraseLoad = runCatching {
+                        if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
                     }
+                    if (passphraseLoad.isFailure) {
+                        keyResolutionError = "Saved BIP-39 passphrase is unavailable. Open Wallet -> Manage and re-enter it."
+                        return null
+                    }
+                    val passphrase = passphraseLoad.getOrThrow()
+                    val derivedIdentity = CryptoUtils.deriveKaspaPublicIdentity(decryptedSeed, prefix = prefix, passphrase = passphrase)
+                    val expectedPub = active.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+                    val mismatch = expectedPub.matches(Regex("[0-9a-f]{64}")) &&
+                        !derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                    java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
+                    if (mismatch) {
+                        keyResolutionError = "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
+                        return null
+                    }
+                    return passphrase
+                }
+
+                fun resolveAuthorizedPassphrase(active: com.example.data.AccountEntity): String {
+                    val seed = CryptoUtils.getDecryptedSeedForSigning(active)
+                    require(seed.isNotBlank()) { "Wallet recovery phrase is unavailable" }
+                    return resolvePassphraseForAccount(active, seed)
+                        ?: throw IllegalStateException(keyResolutionError ?: "Saved BIP-39 passphrase is unavailable")
                 }
 
                 fun currentPublicIdentity(): CryptoUtils.KaspaPublicIdentity? {
@@ -330,38 +316,10 @@ object KaspaDappBridge {
                     if (prefix.isBlank()) return null
                     val active = account ?: return null
                     return try {
-                        val accountId = active.did.takeIf { it.isNotBlank() } ?: active.handle
-                        CryptoUtils.withDecryptedSeedBytesForSigning(active) { mBytes ->
-                            require(mBytes.isNotEmpty()) { "Wallet recovery phrase is unavailable" }
-                            val deriveAndVerify: (ByteArray) -> CryptoUtils.KaspaPublicIdentity = { pBytes ->
-                                val derived = CryptoUtils.deriveKaspaPublicIdentity(
-                                    mnemonicBytes = mBytes,
-                                    passphraseBytes = pBytes,
-                                    prefix = prefix
-                                )
-                                val expectedPub = active.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
-                                if (expectedPub.matches(Regex("[0-9a-f]{64}")) &&
-                                    !derived.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                                ) {
-                                    java.util.Arrays.fill(derived.publicKeyBytes, 0.toByte())
-                                    keyResolutionError = "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
-                                    throw IllegalStateException(keyResolutionError)
-                                }
-                                derived
-                            }
-                            if (accountId.isBlank()) {
-                                deriveAndVerify(ByteArray(0))
-                            } else {
-                                try {
-                                    EvmPassphraseVault.withDecryptedPassphraseBytes(context, accountId, deriveAndVerify)
-                                } catch (e: IllegalStateException) {
-                                    if (keyResolutionError == null) {
-                                        keyResolutionError = "Saved BIP-39 passphrase is unavailable. Open Wallet -> Manage and re-enter it."
-                                    }
-                                    throw e
-                                }
-                            }
-                        }
+                        val seed = CryptoUtils.getDecryptedSeedForSigning(active)
+                        require(seed.isNotBlank()) { "Wallet recovery phrase is unavailable" }
+                        val passphrase = resolvePassphraseForAccount(active, seed) ?: return null
+                        CryptoUtils.deriveKaspaPublicIdentity(seed, prefix, passphrase = passphrase)
                     } catch (error: Throwable) {
                         Log.e(LOG_TAG, "Active wallet seed could not be decrypted; refusing dApp identity derivation", error)
                         if (keyResolutionError == null) keyResolutionError = error.message
@@ -534,16 +492,13 @@ object KaspaDappBridge {
                             val active = account
                             val seedPhrase = active?.seedPhrase.orEmpty()
                             val accountId = active?.did?.takeIf { it.isNotBlank() } ?: active?.handle.orEmpty()
-                            val evmAddress = if (seedPhrase.isNotBlank()) {
-                                runCatching {
-                                    if (accountId.isBlank()) {
-                                        EvmWalletEngine.addressBytes(seedPhrase, ByteArray(0))
-                                    } else {
-                                        EvmPassphraseVault.withDecryptedPassphraseBytes(context, accountId) { pBytes ->
-                                            EvmWalletEngine.addressBytes(seedPhrase, pBytes)
-                                        }
-                                    }
-                                }.getOrDefault("0x0000000000000000000000000000000000000000")
+                            val passphraseLoad = runCatching {
+                                if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
+                            }
+                            val passphrase = passphraseLoad.getOrDefault("")
+                            val evmAddress = if (seedPhrase.isNotBlank() && passphraseLoad.isSuccess) {
+                                runCatching { EvmWalletEngine.address(seedPhrase, passphrase) }
+                                    .getOrDefault("0x0000000000000000000000000000000000000000")
                             } else {
                                 "0x0000000000000000000000000000000000000000"
                             }
@@ -746,46 +701,20 @@ object KaspaDappBridge {
                                 message = text,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    viewModel.viewModelScope.launch {
-                                        val msgBytes = text.toByteArray(Charsets.UTF_8)
-                                        try {
-                                            val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(network)
-                                            val reviewHash = SigningAuthorizationManager.computeKaspaMsgReview(
-                                                messageBytes = msgBytes,
-                                                walletPubKey32 = identity.publicKeyBytes,
-                                                networkId = normNet
-                                            )
-                                            val ticket = viewModel.authorizeSigningOperation(
-                                                uiContext = context,
-                                                title = "Sign Kaspa Message",
-                                                subtitle = "Origin: $origin",
-                                                opType = SigningAuthorizationManager.OP_KASPA_PERSONAL_MSG,
-                                                walletIdentity = identity.publicKeyHex,
-                                                networkId = normNet,
-                                                reviewHash = reviewHash,
-                                                origin = origin
-                                            )
-                                            cryptoExecutor.execute {
-                                                val signature = try {
-                                                    withVerifiedPassphraseBytes(active) { pBytes ->
-                                                        CryptoUtils.withEphemeralKaspaSigner(active, prefix, pBytes) { signer ->
-                                                            signer.signPersonalMessage(msgBytes, normNet, ticket)
-                                                        }
-                                                    }
-                                                } catch (_: Throwable) {
-                                                    null
-                                                } finally {
-                                                    msgBytes.fill(0)
-                                                    ticket.revokeAndWipe()
+                                    ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled message signature") {
+                                        cryptoExecutor.execute {
+                                            val signature = try {
+                                                val passphrase = resolveAuthorizedPassphrase(active)
+                                                CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                    signer.signPersonalMessage(text.toByteArray(Charsets.UTF_8))
                                                 }
-                                                mainHandler.post {
-                                                    if (signature == null) respond(errorCode = -32603, errorMessage = "Message signing failed")
-                                                    else respond(signature)
-                                                }
+                                            } catch (_: Throwable) {
+                                                null
                                             }
-                                        } catch (e: Throwable) {
-                                            msgBytes.fill(0)
-                                            respond(errorCode = 4001, errorMessage = e.message ?: "User rejected message signature")
+                                            mainHandler.post {
+                                                if (signature == null) respond(errorCode = -32603, errorMessage = "Message signing failed")
+                                                else respond(signature)
+                                            }
                                         }
                                     }
                                 },
@@ -850,16 +779,12 @@ object KaspaDappBridge {
                                 network = network
                             )
 
-                            val allowNonSighashAll = options?.optBoolean("allowNonSighashAll", options.optBoolean("allow_non_sighashall", false))
-                                ?: (paramsObject?.optBoolean("allowNonSighashAll", paramsObject.optBoolean("allow_non_sighashall", false)) ?: false)
-
                             val prepared = try {
                                 DappPsktTransaction.prepareForSigning(
                                     txJson,
                                     signInputs,
                                     identity.publicKeyHex,
-                                    redeemScript = topLevelRedeemScript,
-                                    allowNonSighashAll = allowNonSighashAll
+                                    redeemScript = topLevelRedeemScript
                                 )
                             } catch (error: Throwable) {
                                 mainHandler.post {
@@ -920,72 +845,41 @@ object KaspaDappBridge {
                                     isBroadcast = false,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        viewModel.viewModelScope.launch {
-                                            try {
-                                                val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix)
-                                                val resolvedRedeemScripts = prepared.signInputs.mapNotNull { req ->
-                                                    (req.redeemScript.takeIf { it.isNotBlank() } ?: prepared.redeemScript.takeIf { it.isNotBlank() })
-                                                        ?.let { req.index to it }
-                                                }.toMap()
-                                                val summary = prepared.reviewSummary ?: SigningAuthorizationManager.computeKaspaTxReview(
-                                                    tx = prepared.transaction,
-                                                    utxoEntries = prepared.utxoEntries,
-                                                    signInputIndices = prepared.signInputs.map { it.index }.toSet(),
-                                                    walletPubKey32 = identity.publicKeyBytes,
-                                                    networkId = normNet,
-                                                    redeemScripts = resolvedRedeemScripts,
-                                                    sigHashTypes = prepared.signInputs.associate { it.index to it.sighashType }
-                                                )
-                                                val ticket = viewModel.authorizeSigningOperation(
-                                                    uiContext = context,
-                                                    title = "Sign Kaspa Transaction",
-                                                    subtitle = "Origin: $origin · Fee: ${prepared.feeKas} $unitLabel",
-                                                    opType = SigningAuthorizationManager.OP_KASPA_TX,
-                                                    walletIdentity = identity.publicKeyHex,
-                                                    networkId = normNet,
-                                                    reviewHash = summary.reviewHash,
-                                                    origin = origin
-                                                )
-                                                cryptoExecutor.execute {
-                                                    val signingOutcome = try {
-                                                        withVerifiedPassphraseBytes(active) { pBytes ->
-                                                            val signed = CryptoUtils.withEphemeralKaspaSigner(active, prefix, pBytes) { signer ->
-                                                                DappPsktTransaction.signForDapp(prepared, signer, ticket, networkId = normNet)
-                                                            }
-                                                            Result.success(signed)
-                                                        }
-                                                    } catch (error: Throwable) {
-                                                        Result.failure(error)
-                                                    } finally {
-                                                        ticket.revokeAndWipe()
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction signature") {
+                                            cryptoExecutor.execute {
+                                                val signingOutcome = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    val signed = CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        DappPsktTransaction.signForDapp(prepared, signer)
                                                     }
-                                                    mainHandler.post {
-                                                        signingOutcome.fold(
-                                                            onSuccess = { signedResult ->
-                                                                viewModel.onSwapTransactionSigned(prepared.originalJson.toString())
-                                                                viewModel.triggerPostSwapRefresh()
-                                                                respond(signedResult)
-                                                            },
-                                                            onFailure = { error ->
-                                                                val diagnostic = JSONObject()
-                                                                    .put("type", "kaspa_pskt_signing_failure")
-                                                                    .put("network", network)
-                                                                    .put("txJsonString", txJson)
-                                                                    .put("signInputs", signInputs)
-                                                                    .put("redeemScript", options?.optString("redeemScript", "").orEmpty())
-                                                                    .put("error", error.message ?: error.javaClass.simpleName)
-                                                                    .put("broadcastAttempted", false)
-                                                                respond(
-                                                                    errorCode = -32603,
-                                                                    errorMessage = error.message ?: "Transaction signing failed",
-                                                                    errorData = diagnostic
-                                                                )
-                                                            }
-                                                        )
-                                                    }
+                                                    Result.success(signed)
+                                                } catch (error: Throwable) {
+                                                    Result.failure(error)
                                                 }
-                                            } catch (e: Throwable) {
-                                                respond(errorCode = 4001, errorMessage = e.message ?: "User rejected transaction signature")
+                                                mainHandler.post {
+                                                    signingOutcome.fold(
+                                                        onSuccess = { signedResult ->
+                                                            viewModel.onSwapTransactionSigned(prepared.originalJson.toString())
+                                                            viewModel.triggerPostSwapRefresh()
+                                                            respond(signedResult)
+                                                        },
+                                                        onFailure = { error ->
+                                                            val diagnostic = JSONObject()
+                                                                .put("type", "kaspa_pskt_signing_failure")
+                                                                .put("network", network)
+                                                                .put("txJsonString", txJson)
+                                                                .put("signInputs", signInputs)
+                                                                .put("redeemScript", options?.optString("redeemScript", "").orEmpty())
+                                                                .put("error", error.message ?: error.javaClass.simpleName)
+                                                                .put("broadcastAttempted", false)
+                                                            respond(
+                                                                errorCode = -32603,
+                                                                errorMessage = error.message ?: "Transaction signing failed",
+                                                                errorData = diagnostic
+                                                            )
+                                                        }
+                                                    )
+                                                }
                                             }
                                         }
                                     },
@@ -1064,15 +958,12 @@ object KaspaDappBridge {
                                     walletPublicKeyHex = identity.publicKeyHex,
                                     network = network
                                 )
-                                val allowNonSighashAll = options?.optBoolean("allowNonSighashAll", options.optBoolean("allow_non_sighashall", false))
-                                    ?: (paramsObj?.optBoolean("allowNonSighashAll", paramsObj.optBoolean("allow_non_sighashall", false)) ?: false)
                                 try {
                                     DappPsktTransaction.prepareForSigning(
                                         rawTxJson,
                                         resolvedSignInputs,
                                         identity.publicKeyHex,
-                                        redeemScript = resolvedTopRedeem,
-                                        allowNonSighashAll = allowNonSighashAll
+                                        redeemScript = resolvedTopRedeem
                                     )
                                 } catch (e: Throwable) {
                                     mainHandler.post {
@@ -1186,7 +1077,7 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    viewModel.viewModelScope.launch {
+                                    ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled $protocolLabel transaction") {
                                         val contractId = paramsObj.optString("contractId",
                                             paramsObj.optString("contract",
                                             paramsObj.optString("tokenId",
@@ -1195,77 +1086,41 @@ object KaspaDappBridge {
                                         if (contractId.isNotBlank()) {
                                             viewModel.addTrackedKcc20Contract(contractId)
                                         }
-                                        try {
-                                            val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix)
-                                            val resolvedRedeemScripts = prePrepared?.signInputs?.mapNotNull { req ->
-                                                (req.redeemScript.takeIf { it.isNotBlank() } ?: prePrepared.redeemScript.takeIf { it.isNotBlank() })
-                                                    ?.let { req.index to it }
-                                            }?.toMap().orEmpty()
-                                            val summary = prePrepared?.reviewSummary ?: if (prePrepared != null) {
-                                                SigningAuthorizationManager.computeKaspaTxReview(
-                                                    tx = prePrepared.transaction,
-                                                    utxoEntries = prePrepared.utxoEntries,
-                                                    signInputIndices = prePrepared.signInputs.map { it.index }.toSet(),
-                                                    walletPubKey32 = identity.publicKeyBytes,
-                                                    networkId = normNet,
-                                                    redeemScripts = resolvedRedeemScripts,
-                                                    sigHashTypes = prePrepared.signInputs.associate { it.index to it.sighashType }
-                                                )
-                                            } else null
-
-                                            val ticket = if (summary != null) {
-                                                viewModel.authorizeSigningOperation(
-                                                    uiContext = context,
-                                                    title = "Sign $protocolLabel Transaction",
-                                                    subtitle = "Origin: $origin · Review: ${summary.shortReviewFingerprint}",
-                                                    opType = SigningAuthorizationManager.OP_KASPA_TX,
-                                                    walletIdentity = identity.publicKeyHex,
-                                                    networkId = normNet,
-                                                    reviewHash = summary.reviewHash,
-                                                    origin = origin
-                                                )
-                                            } else null
-
-                                            cryptoExecutor.execute {
-                                                // Case A: dApp provided structured PSKT/transaction JSON to sign
-                                                if (prePrepared != null && ticket != null) {
-                                                    val prepared = prePrepared
-                                                    val signingOutcome = try {
-                                                        withVerifiedPassphraseBytes(active) { pBytes ->
-                                                            val json = CryptoUtils.withEphemeralKaspaSigner(active, prefix, pBytes) { signer ->
-                                                                if (isKccMethod) {
-                                                                    val explicitNextStates = DappPsktTransaction.parseNextStatesFromJson(
-                                                                        paramsObj,
-                                                                        options,
-                                                                        prepared.originalJson
-                                                                    )
-                                                                    DappPsktTransaction.signKcc20StructuredTransaction(
-                                                                        prepared,
-                                                                        signer,
-                                                                        ticket,
-                                                                        explicitNextStates,
-                                                                        networkId = normNet
-                                                                    )
-                                                                } else {
-                                                                    DappPsktTransaction.sign(prepared, signer, ticket, networkId = normNet)
-                                                                }
-                                                            }
-                                                            Result.success(json)
+                                        cryptoExecutor.execute {
+                                            // Case A: dApp provided structured PSKT/transaction JSON to sign
+                                            if (prePrepared != null) {
+                                                val prepared = prePrepared
+                                                val signingOutcome = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    val json = CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        if (isKccMethod) {
+                                                            val explicitNextStates = DappPsktTransaction.parseNextStatesFromJson(
+                                                                paramsObj,
+                                                                options,
+                                                                prepared.originalJson
+                                                            )
+                                                            DappPsktTransaction.signKcc20StructuredTransaction(
+                                                                prepared,
+                                                                signer,
+                                                                explicitNextStates
+                                                            )
+                                                        } else {
+                                                            DappPsktTransaction.sign(prepared, signer)
                                                         }
-                                                    } catch (err: Throwable) {
-                                                        Result.failure<String>(err)
-                                                    } finally {
-                                                        ticket.revokeAndWipe()
                                                     }
-                                                    if (signingOutcome.isFailure) {
-                                                        val errMsg = signingOutcome.exceptionOrNull()?.message
-                                                            ?.takeIf { it.isNotBlank() }
-                                                            ?: "Transaction signing failed; nothing was broadcast"
-                                                        mainHandler.post {
-                                                            respond(errorCode = -32603, errorMessage = errMsg)
-                                                        }
-                                                        return@execute
+                                                    Result.success(json)
+                                                } catch (err: Throwable) {
+                                                    Result.failure<String>(err)
+                                                }
+                                                if (signingOutcome.isFailure) {
+                                                    val errMsg = signingOutcome.exceptionOrNull()?.message
+                                                        ?.takeIf { it.isNotBlank() }
+                                                        ?: "Transaction signing failed; nothing was broadcast"
+                                                    mainHandler.post {
+                                                        respond(errorCode = -32603, errorMessage = errMsg)
                                                     }
+                                                    return@execute
+                                                }
                                                 var signedJson = signingOutcome.getOrThrow()
 
                                                 val (submittedTx, receipt) = try {
@@ -1442,28 +1297,16 @@ object KaspaDappBridge {
                                             }
 
                                             val sendResult = try {
-                                                withVerifiedPassphraseBytes(active) { pBytes ->
-                                                    kotlinx.coroutines.runBlocking {
-                                                        viewModel.walletService.sendKaspa(
-                                                            senderAddress = identity.kaspaAddress,
-                                                            account = active,
-                                                            recipientAddress = destination,
-                                                            amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
-                                                            passphraseBytes = pBytes,
-                                                            authorizeTransaction = { reviewSummary ->
-                                                                viewModel.authorizeSigningOperation(
-                                                                    uiContext = context,
-                                                                    title = "Inscribe KRC-20 Token",
-                                                                    subtitle = "Commit inscription for $tick",
-                                                                    opType = SigningAuthorizationManager.OP_KASPA_TX,
-                                                                    walletIdentity = identity.publicKeyHex,
-                                                                    networkId = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix),
-                                                                    reviewHash = reviewSummary.reviewHash,
-                                                                    origin = origin
-                                                                )
-                                                            }
-                                                        )
-                                                    }
+                                                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
+                                                val passphrase = resolveAuthorizedPassphrase(active)
+                                                kotlinx.coroutines.runBlocking {
+                                                    viewModel.walletService.sendKaspa(
+                                                        senderAddress = identity.kaspaAddress,
+                                                        senderSeed = signingSeed,
+                                                        recipientAddress = destination,
+                                                        amountKas = 0.2, // Standard inscription commit amount on Kaspa BlockDAG
+                                                        passphrase = passphrase
+                                                    )
                                                 }
                                             } catch (e: Throwable) {
                                                 Result.failure(e)
@@ -1499,17 +1342,14 @@ object KaspaDappBridge {
                                                 }
                                             }
                                         }
-                                    } catch (e: Throwable) {
-                                        respond(errorCode = 4001, errorMessage = e.message ?: "User rejected $protocolLabel transaction")
                                     }
-                                }
                             },
-                                onReject = {
-                                    viewModel.dappPromptState.value = null
-                                    respond(errorCode = 4001, errorMessage = "User rejected $protocolLabel transaction")
-                                }
-                            )
-                        }
+                            onReject = {
+                                viewModel.dappPromptState.value = null
+                                respond(errorCode = 4001, errorMessage = "User rejected $protocolLabel transaction")
+                            }
+                        )
+                    }
                     }
                 }
 
@@ -1600,41 +1440,31 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        cryptoExecutor.execute {
-                                            val sendResult = try {
-                                                withVerifiedPassphraseBytes(active) { pBytes ->
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled transaction") {
+                                            cryptoExecutor.execute {
+                                                val sendResult = try {
+                                                    val signingSeed = CryptoUtils.getDecryptedSeedForSigning(active)
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
                                                     kotlinx.coroutines.runBlocking {
                                                         viewModel.walletService.sendKaspa(
                                                             senderAddress = identity.kaspaAddress,
-                                                            account = active,
+                                                            senderSeed = signingSeed,
                                                             recipientAddress = toAddress,
                                                             amountKas = amountKas,
-                                                            passphraseBytes = pBytes,
-                                                            authorizeTransaction = { reviewSummary ->
-                                                                viewModel.authorizeSigningOperation(
-                                                                    uiContext = context,
-                                                                    title = "Send Kaspa",
-                                                                    subtitle = "Send $amountKas KAS to $toAddress",
-                                                                    opType = SigningAuthorizationManager.OP_KASPA_TX,
-                                                                    walletIdentity = identity.publicKeyHex,
-                                                                    networkId = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix),
-                                                                    reviewHash = reviewSummary.reviewHash,
-                                                                    origin = origin
-                                                                )
-                                                            }
+                                                            passphrase = passphrase
                                                         )
                                                     }
+                                                } catch (e: Throwable) {
+                                                    Result.failure(e)
                                                 }
-                                            } catch (e: Throwable) {
-                                                Result.failure(e)
-                                            }
-                                            mainHandler.post {
-                                                if (sendResult.isSuccess) {
-                                                    val txItem = sendResult.getOrThrow()
-                                                    viewModel.triggerPostSwapRefresh()
-                                                    respond(txItem.txId)
-                                                } else {
-                                                    respond(errorCode = -32000, errorMessage = sendResult.exceptionOrNull()?.message ?: "Broadcast failed")
+                                                mainHandler.post {
+                                                    if (sendResult.isSuccess) {
+                                                        val txItem = sendResult.getOrThrow()
+                                                        viewModel.triggerPostSwapRefresh()
+                                                        respond(txItem.txId)
+                                                    } else {
+                                                        respond(errorCode = -32000, errorMessage = sendResult.exceptionOrNull()?.message ?: "Broadcast failed")
+                                                    }
                                                 }
                                             }
                                         }
@@ -1818,60 +1648,29 @@ object KaspaDappBridge {
                                     balanceUnavailable = txBal.balanceUnavailable,
                                     onApprove = {
                                         viewModel.dappPromptState.value = null
-                                        viewModel.viewModelScope.launch {
-                                            try {
-                                                val normNet = SigningAuthorizationManager.canonicalKaspaNetworkId(prefix)
-                                                val resolvedRedeemScripts = prepared.signInputs.mapNotNull { req ->
-                                                    (req.redeemScript.takeIf { it.isNotBlank() } ?: prepared.redeemScript.takeIf { it.isNotBlank() })
-                                                        ?.let { req.index to it }
-                                                }.toMap()
-                                                val summary = prepared.reviewSummary ?: SigningAuthorizationManager.computeKaspaTxReview(
-                                                    tx = prepared.transaction,
-                                                    utxoEntries = prepared.utxoEntries,
-                                                    signInputIndices = prepared.signInputs.map { it.index }.toSet(),
-                                                    walletPubKey32 = identity.publicKeyBytes,
-                                                    networkId = normNet,
-                                                    redeemScripts = resolvedRedeemScripts,
-                                                    sigHashTypes = prepared.signInputs.associate { it.index to it.sighashType }
-                                                )
-                                                val ticket = viewModel.authorizeSigningOperation(
-                                                    uiContext = context,
-                                                    title = "Sign KasCoven Policy",
-                                                    subtitle = "Origin: $origin",
-                                                    opType = SigningAuthorizationManager.OP_KASPA_TX,
-                                                    walletIdentity = identity.publicKeyHex,
-                                                    networkId = normNet,
-                                                    reviewHash = summary.reviewHash,
-                                                    origin = origin
-                                                )
-                                                cryptoExecutor.execute {
-                                                    val signedJson = try {
-                                                        withVerifiedPassphraseBytes(active) { pBytes ->
-                                                            CryptoUtils.withEphemeralKaspaSigner(active, prefix, pBytes) { signer ->
-                                                                DappPsktTransaction.sign(prepared, signer, ticket, networkId = normNet)
-                                                            }
-                                                        }
-                                                    } catch (error: Throwable) {
-                                                        null
-                                                    } finally {
-                                                        ticket.revokeAndWipe()
+                                        ensureUnlocked(onRejectMsg = "Wallet is locked. User cancelled policy signature") {
+                                            cryptoExecutor.execute {
+                                                val signedJson = try {
+                                                    val passphrase = resolveAuthorizedPassphrase(active)
+                                                    CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
+                                                        DappPsktTransaction.sign(prepared, signer)
                                                     }
-                                                    mainHandler.post {
-                                                        if (signedJson == null) {
-                                                            respond(errorCode = -32603, errorMessage = "Policy signing failed")
-                                                        } else {
-                                                            val reviewHash = summary.reviewHash.joinToString("") { "%02x".format(it) }
-                                                            viewModel.triggerPostSwapRefresh()
-                                                            val result = JSONObject()
-                                                                .put("signedTxJson", signedJson)
-                                                                .put("profile", if (txJson.contains("heartbeat", true)) "DMS_HEARTBEAT" else "VAULT_CREATE")
-                                                                .put("reviewHash", reviewHash)
-                                                            respond(result)
-                                                        }
+                                                } catch (error: Throwable) {
+                                                    null
+                                                }
+                                                mainHandler.post {
+                                                    if (signedJson == null) {
+                                                        respond(errorCode = -32603, errorMessage = "Policy signing failed")
+                                                    } else {
+                                                        val reviewHash = CryptoUtils.sha256(prepared.originalJson.toString())
+                                                        viewModel.triggerPostSwapRefresh()
+                                                        val result = JSONObject()
+                                                            .put("signedTxJson", signedJson)
+                                                            .put("profile", if (txJson.contains("heartbeat", true)) "DMS_HEARTBEAT" else "VAULT_CREATE")
+                                                            .put("reviewHash", reviewHash)
+                                                        respond(result)
                                                     }
                                                 }
-                                            } catch (e: Throwable) {
-                                                respond(errorCode = 4001, errorMessage = e.message ?: "User rejected policy signature")
                                             }
                                         }
                                     },

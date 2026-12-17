@@ -1,14 +1,12 @@
 package com.example.dapp
 
 import com.example.network.CryptoUtils
-import com.example.network.SigningAuthorizationManager
 import com.example.network.kaspa.KaspaTransactionEngine
 import com.example.network.kaspa.Kcc20NoteScanner
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,32 +17,9 @@ import java.math.BigInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class DappPsktTransactionTest {
-    private val testMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
-    private val identity = CryptoUtils.deriveKaspaPublicIdentity(testMnemonic, prefix = "kaspa")
-    private val publicKeyHex = identity.publicKeyHex
-
-    private fun signWithTicket(prepared: DappPsktTransaction.Prepared, isDappSigning: Boolean = false): String {
-        val reviewHash = requireNotNull(prepared.reviewSummary).reviewHash
-        return CryptoUtils.withEphemeralKaspaSigner(
-            seedPhrase = testMnemonic,
-            prefix = "kaspa",
-            expectedPublicKeyHex = publicKeyHex
-        ) { signer ->
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = reviewHash
-            ) { ticket ->
-                if (isDappSigning) {
-                    DappPsktTransaction.signForDapp(prepared, signer, ticket = ticket, networkId = "kaspa")
-                } else {
-                    DappPsktTransaction.sign(prepared, signer, ticket = ticket, networkId = "kaspa")
-                }
-            }
-        }
-    }
+    private val privateKey = BigInteger.ONE
+    private val publicKeyHex = CryptoUtils.to32ByteArray(CryptoUtils.pointMultiply(privateKey).x)
+        .joinToString("") { "%02x".format(it) }
 
     private fun transactionJson(nested: Boolean = false, covenantSigScript: String = "51"): String {
         val userScript = "20" + publicKeyHex + "ac"
@@ -85,10 +60,7 @@ class DappPsktTransactionTest {
             JSONArray().put(JSONObject().put("index", 0).put("sighashType", KaspaTransactionEngine.SIGHASH_ALL)),
             publicKeyHex
         )
-        assertThrows(SecurityException::class.java) {
-            DappPsktTransaction.sign(prepared, BigInteger.ONE)
-        }
-        val signed = JSONObject(signWithTicket(prepared))
+        val signed = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val signedInputs = signed.getJSONObject("transaction").getJSONArray("inputs")
         val signedSignature = signedInputs.getJSONObject(0).getString("signatureScript").substring(2, 130)
         val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
@@ -120,7 +92,7 @@ class DappPsktTransactionTest {
                 .put("redeemScript", redeemScript)),
             publicKeyHex
         )
-        val signed = JSONObject(signWithTicket(prepared))
+        val signed = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val signedInput = signed.getJSONArray("inputs").getJSONObject(1)
         val signatureScript = signedInput.getString("signatureScript")
         assertTrue(signatureScript.startsWith("41"))
@@ -146,7 +118,7 @@ class DappPsktTransactionTest {
             JSONArray().put(JSONObject().put("index", 0).put("sighashType", KaspaTransactionEngine.SIGHASH_ALL)),
             publicKeyHex
         )
-        val signedJson = signWithTicket(prepared)
+        val signedJson = DappPsktTransaction.sign(prepared, privateKey)
         val inspected = DappPsktTransaction.inspectForSubmission(signedJson)
         assertFalse(inspected.transaction.inputs[0].signatureScript.isBlank())
         assertEquals("51", inspected.transaction.inputs[1].signatureScript)
@@ -159,7 +131,7 @@ class DappPsktTransactionTest {
             JSONArray().put(JSONObject().put("index", 0).put("sighashType", KaspaTransactionEngine.SIGHASH_ALL)),
             publicKeyHex
         )
-        val signedJson = signWithTicket(prepared)
+        val signedJson = DappPsktTransaction.sign(prepared, privateKey)
         val inspected = DappPsktTransaction.inspectForSubmission(signedJson)
         assertFalse(inspected.transaction.inputs[0].signatureScript.isBlank())
         assertEquals("", inspected.transaction.inputs[1].signatureScript)
@@ -269,10 +241,7 @@ class DappPsktTransactionTest {
             JSONArray().put(JSONObject().put("index", 0).put("sighashType", KaspaTransactionEngine.SIGHASH_ALL)),
             publicKeyHex
         )
-        assertThrows(SecurityException::class.java) {
-            DappPsktTransaction.signForDapp(prepared, BigInteger.ONE)
-        }
-        val result = signWithTicket(prepared, isDappSigning = true)
+        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
         assertTrue(result.isNotBlank())
         val signedObj = JSONObject(result)
         val firstInput = signedObj.getJSONArray("inputs").getJSONObject(0)
@@ -428,7 +397,7 @@ class DappPsktTransactionTest {
         assertEquals(0, prepared.transaction.outputs[0].scriptPublicKey.version)
         assertEquals(userScript, prepared.transaction.outputs[0].scriptPublicKey.script)
 
-        val signed = JSONObject(signWithTicket(prepared))
+        val signed = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val signature = signed.getJSONArray("inputs").getJSONObject(0)
             .getString("signatureScript").substring(2, 130)
         val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
@@ -608,8 +577,8 @@ class DappPsktTransactionTest {
         // Verify that redeemScript was automatically resolved
         assertEquals(covenantRedeemScript, prepared.signInputs[0].redeemScript)
 
-        // Sign the prepared transaction using ticketed native signer.
-        val result = signWithTicket(prepared, isDappSigning = true)
+        // Sign the prepared transaction with the wallet's private key
+        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
         val signedTxJson = JSONObject(result)
         val signedInput0 = signedTxJson.getJSONArray("inputs").getJSONObject(0)
         val sigScript = signedInput0.getString("signatureScript")
@@ -656,7 +625,7 @@ class DappPsktTransactionTest {
         )
         assertEquals(covenantRedeemScript, prepared.signInputs[0].redeemScript)
 
-        val signed = JSONObject(signWithTicket(prepared))
+        val signed = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val sigScript = signed.getJSONArray("inputs").getJSONObject(0).getString("signatureScript")
         assertTrue(sigScript.contains(covenantRedeemScript))
     }
@@ -768,7 +737,7 @@ class DappPsktTransactionTest {
         )
         val prepared = DappPsktTransaction.prepareForSigning(tx.toString(), signInputs, publicKeyHex)
         assertTrue(prepared.feeSompi >= KaspaTransactionEngine.calculateToccataMinimumStandardFee(prepared.transaction))
-        val result = signWithTicket(prepared, isDappSigning = true)
+        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
         val resultTx = JSONObject(result)
         val resultInputs = resultTx.getJSONArray("inputs")
 
@@ -844,7 +813,7 @@ class DappPsktTransactionTest {
             publicKeyHex
         )
 
-        val result = signWithTicket(prepared, isDappSigning = true)
+        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
 
         // 1. Result must have the complete inputs array containing both inputs (length 2)
         val resultInputs = JSONObject(result).getJSONArray("inputs")
@@ -919,7 +888,7 @@ class DappPsktTransactionTest {
         )
         assertEquals(covenantRedeemScript, prepared.signInputs[0].redeemScript)
 
-        val signedTxWrapper = JSONObject(signWithTicket(prepared))
+        val signedTxWrapper = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val sigScript = signedTxWrapper.getJSONObject("tx").getJSONArray("inputs").getJSONObject(0)
             .getString("signatureScript")
         assertTrue(sigScript.contains(covenantRedeemScript))
@@ -953,7 +922,7 @@ class DappPsktTransactionTest {
         )
         assertEquals(expectedP2pkRedeem, prepared.signInputs[0].redeemScript)
 
-        val signed = JSONObject(signWithTicket(prepared))
+        val signed = JSONObject(DappPsktTransaction.sign(prepared, privateKey))
         val sigScript = signed.getJSONArray("inputs").getJSONObject(0).getString("signatureScript")
         assertTrue(sigScript.startsWith("41"))
         assertTrue(sigScript.endsWith(expectedP2pkRedeem))
@@ -961,10 +930,14 @@ class DappPsktTransactionTest {
 
     @Test
     fun structuredKcc20SigningBuildsLeaderAndDelegatorScriptsAndEnforcesSection10() {
-        val kpMnemonic = "legal winner thank year wave sausage worth useful legal winner thank yellow"
-        val recipientMnemonic = CryptoUtils.generateMnemonic()
-        val kp = CryptoUtils.deriveKaspaKeyPair(kpMnemonic, "kaspa")
-        val kpRecipient = CryptoUtils.deriveKaspaKeyPair(recipientMnemonic, "kaspa")
+        val kp = CryptoUtils.deriveKaspaKeyPair(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "kaspa"
+        )
+        val kpRecipient = CryptoUtils.deriveKaspaKeyPair(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+            "kaspa"
+        )
         try {
             val baseProg = com.example.network.kaspa.Kcc20ReferenceProtocol.pinnedRefProgram!!
             val covId = "cbe213cecb9e943edaa31a85a697e8174c7338bbd5d2a38ef94db20b53f7ea44"
@@ -1062,31 +1035,7 @@ class DappPsktTransactionTest {
 
             val signInputs = JSONArray().put(0).put(1).put(2)
             val prepared = DappPsktTransaction.prepareForSigning(v1TxJson.toString(), signInputs, kp.publicKeyHex)
-            assertThrows(SecurityException::class.java) {
-                DappPsktTransaction.signKcc20StructuredTransaction(prepared, kp.privateKey, nextStates)
-            }
-            val kccReviewHash = requireNotNull(prepared.reviewSummary).reviewHash
-            val signedStr = CryptoUtils.withEphemeralKaspaSigner(
-                seedPhrase = kpMnemonic,
-                prefix = "kaspa",
-                expectedPublicKeyHex = kp.publicKeyHex
-            ) { signer ->
-                SigningAuthorizationManager.withTicket(
-                    receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                    opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                    walletIdentity = signer.publicKeyHex,
-                    networkId = "kaspa",
-                    reviewHash = kccReviewHash
-                ) { ticket ->
-                    DappPsktTransaction.signKcc20StructuredTransaction(
-                        prepared = prepared,
-                        signer = signer,
-                        authorization = SigningAuthorizationManager.AuthorizationTicket(ticket),
-                        explicitNextStates = nextStates,
-                        networkId = "kaspa"
-                    )
-                }
-            }
+            val signedStr = DappPsktTransaction.signKcc20StructuredTransaction(prepared, kp.privateKey, nextStates)
             val signedJson = JSONObject(signedStr)
             assertTrue(signedJson.getLong("mass") > 0L)
 

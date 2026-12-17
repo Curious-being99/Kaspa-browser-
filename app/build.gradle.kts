@@ -256,15 +256,23 @@ dependencies {
   "ksp"(libs.androidx.room.compiler)
   "ksp"(libs.moshi.kotlin.codegen)
 }
-val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
-    group = "build"
-    description = "Compiles the kaspawallet-signer Rust crate for arm64-v8a, armeabi-v7a, and x86_64."
-    val rustManifestDir = rootProject.layout.projectDirectory.dir("kaspawallet-signer").asFile
-    val outDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
-    doLast {
+abstract class CargoBuildRustSignerTask : DefaultTask() {
+    @get:Inject
+    abstract val execOperations: ExecOperations
+
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val rustManifestDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputJniDir: DirectoryProperty
+
+    @TaskAction
+    fun buildNativeSigners() {
+        val outDir = outputJniDir.get().asFile
         val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
-        val cargoManifest = File(rustManifestDir, "Cargo.toml")
-        val rustSource = File(rustManifestDir, "src/lib.rs")
+        val cargoManifest = File(rustManifestDir.get().asFile, "Cargo.toml")
+        val rustSource = File(rustManifestDir.get().asFile, "src/lib.rs")
         val newestInputMillis = maxOf(
             if (cargoManifest.isFile) cargoManifest.lastModified() else 0L,
             if (rustSource.isFile) rustSource.lastModified() else 0L
@@ -274,7 +282,7 @@ val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
             so.isFile && so.length() > 0L && so.lastModified() >= newestInputMillis
         }
         if (allUpToDate) {
-            return@doLast
+            return
         }
 
         val cargoCandidates = sequenceOf(
@@ -292,27 +300,7 @@ val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
             }
         ).filterNotNull().firstOrNull { it.isDirectory }
 
-        val fallbackByAbi = mapOf(
-            "arm64-v8a" to rootProject.file("target/aarch64-linux-android/release/libkaspawallet_signer.so"),
-            "armeabi-v7a" to rootProject.file("target/armv7-linux-androideabi/release/libkaspawallet_signer.so"),
-            "x86_64" to rootProject.file("target/x86_64-linux-android/release/libkaspawallet_signer.so")
-        )
-
         if (cargoCandidates == null || ndkDir == null) {
-            val allPrebuiltAvailable = requiredAbis.all { abi ->
-                val src = fallbackByAbi[abi]
-                src != null && src.isFile && src.length() > 0L
-            }
-            if (allPrebuiltAvailable) {
-                logger.warn("Cargo or Android NDK not available in environment. Using prebuilt Android native signer binaries for JNI libs.")
-                requiredAbis.forEach { abi ->
-                    val abiDir = File(outDir, abi)
-                    abiDir.mkdirs()
-                    val targetSo = File(abiDir, "libkaspawallet_signer.so")
-                    fallbackByAbi.getValue(abi).copyTo(targetSo, overwrite = true)
-                }
-                return@doLast
-            }
             throw GradleException(
                 "Cannot build kaspawallet-signer: Cargo available=${cargoCandidates != null}, " +
                     "Android NDK available=${ndkDir != null}. Install Rust/rustup and the Android NDK. " +
@@ -321,6 +309,9 @@ val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
         }
 
         outDir.mkdirs()
+        // Cargo discovers subcommands (such as cargo-ndk) through PATH, not
+        // relative to the cargo executable. Gradle/Android Studio/CI may locate
+        // ~/.cargo/bin/cargo while omitting ~/.cargo/bin from PATH.
         val cargoBinDir = cargoCandidates.parentFile
         val inheritedPath = System.getenv("PATH").orEmpty()
         val cargoPath = if (inheritedPath.split(File.pathSeparator).contains(cargoBinDir.absolutePath)) {
@@ -329,6 +320,17 @@ val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
             cargoBinDir.absolutePath + File.pathSeparator + inheritedPath
         }
 
+        fun runCargo(vararg args: String, ignoreExitValue: Boolean = false): Int {
+            return execOperations.exec {
+                environment("PATH", cargoPath)
+                commandLine(cargoCandidates.absolutePath, *args)
+                isIgnoreExitValue = ignoreExitValue
+            }.exitValue
+        }
+
+        // Install the Rust standard-library targets explicitly. The Gradle task
+        // must not assume that rustup targets configured by a separate CI step are
+        // present in local Android Studio or other build environments.
         val rustup = File(cargoBinDir, "rustup").takeIf { it.isFile && it.canExecute() }
             ?: inheritedPath.split(File.pathSeparator)
                 .map { File(it, "rustup") }
@@ -336,35 +338,56 @@ val cargoBuildRustSigner = tasks.register("cargoBuildRustSigner") {
             ?: throw GradleException(
                 "rustup was not found. Install Rust with rustup and ensure its bin directory is on PATH."
             )
-        val rustupProc = ProcessBuilder(
-            rustup.absolutePath,
-            "target",
-            "add",
-            "aarch64-linux-android",
-            "armv7-linux-androideabi",
-            "x86_64-linux-android"
-        )
-        rustupProc.environment()["PATH"] = cargoPath
-        rustupProc.inheritIO().start().waitFor()
+        execOperations.exec {
+            environment("PATH", cargoPath)
+            commandLine(
+                rustup.absolutePath,
+                "target",
+                "add",
+                "aarch64-linux-android",
+                "armv7-linux-androideabi",
+                "x86_64-linux-android"
+            )
+        }
+
+        // Ensure the required subcommand exists. Do not silently skip the signer
+        // build: verifyRustSignerJniLibs must only see real, freshly-built outputs.
+        if (runCargo("ndk", "--version", ignoreExitValue = true) != 0) {
+            logger.lifecycle("cargo-ndk is missing; installing it with cargo install cargo-ndk --locked.")
+            runCargo("install", "cargo-ndk", "--locked")
+        }
+        if (runCargo("ndk", "--version", ignoreExitValue = true) != 0) {
+            throw GradleException(
+                "cargo-ndk is still unavailable after installation. Ensure ${cargoBinDir.absolutePath} is writable and on PATH."
+            )
+        }
 
         outDir.deleteRecursively()
         outDir.mkdirs()
-        val cargoProc = ProcessBuilder(
-            cargoCandidates.absolutePath,
-            "ndk",
-            "-t", "arm64-v8a",
-            "-t", "armeabi-v7a",
-            "-t", "x86_64",
-            "-o", outDir.absolutePath,
-            "build",
-            "--release",
-            "--manifest-path", cargoManifest.absolutePath
-        )
-        cargoProc.environment()["PATH"] = cargoPath
-        cargoProc.environment()["ANDROID_NDK_HOME"] = ndkDir.absolutePath
-        cargoProc.environment()["CARGO_NDK_ANDROID_PLATFORM"] = "24"
-        cargoProc.inheritIO().start().waitFor()
+        execOperations.exec {
+            environment("PATH", cargoPath)
+            environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
+            environment("CARGO_NDK_ANDROID_PLATFORM", "24")
+            commandLine(
+                cargoCandidates.absolutePath,
+                "ndk",
+                "-t", "arm64-v8a",
+                "-t", "armeabi-v7a",
+                "-t", "x86_64",
+                "-o", outDir.absolutePath,
+                "build",
+                "--release",
+                "--manifest-path", cargoManifest.absolutePath
+            )
+        }
     }
+}
+
+val cargoBuildRustSigner = tasks.register<CargoBuildRustSignerTask>("cargoBuildRustSigner") {
+    group = "build"
+    description = "Compiles the kaspawallet-signer Rust crate for arm64-v8a, armeabi-v7a, and x86_64."
+    rustManifestDir.set(rootProject.layout.projectDirectory.dir("kaspawallet-signer"))
+    outputJniDir.set(layout.buildDirectory.dir("rustJniLibs"))
 }
 
 val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
@@ -413,13 +436,6 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
     // Use the exact file path; System.load() does not depend on a cached java.library.path.
     systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
-
-    val containerRobolectricDir = File("/home/appuser/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-    val userRobolectricDir = File(System.getProperty("user.home"), ".m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7")
-    if (containerRobolectricDir.isDirectory && !userRobolectricDir.isDirectory) {
-        systemProperty("robolectric.offline", "true")
-        systemProperty("robolectric.dependency.dir", containerRobolectricDir.absolutePath)
-    }
 
     testLogging {
         events("failed")

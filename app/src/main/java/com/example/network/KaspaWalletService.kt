@@ -499,35 +499,6 @@ class KaspaWalletService(
         )
     }
 
-    data class PaginatedUtxosResponse(
-        val utxos: List<KaspaTransactionEngine.KaspaUtxo>,
-        val nextCursor: String? = null,
-        val totalCount: Long? = null
-    )
-
-    fun parseUtxoItem(obj: JSONObject): KaspaTransactionEngine.KaspaUtxo? {
-        val outpointObj = obj.optJSONObject("outpoint") ?: return null
-        val utxoEntryObj = obj.optJSONObject("utxoEntry") ?: obj.optJSONObject("utxo_entry") ?: return null
-
-        val outpoint = KaspaTransactionEngine.KaspaOutpoint.fromJson(outpointObj)
-        var utxoEntry = KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxoEntryObj)
-        if (utxoEntry.covenantId.isNullOrBlank()) {
-            val topCov = obj.optString("covenantId", obj.optString("covenant_id", ""))
-                .ifBlank {
-                    obj.optJSONObject("covenant")?.let { cov ->
-                        cov.optString("covenantId", cov.optString("covenant_id", ""))
-                    } ?: ""
-                }
-                .trim()
-                .lowercase()
-                .removePrefix("0x")
-            if (topCov.matches(Regex("[0-9a-f]{64}"))) {
-                utxoEntry = utxoEntry.copy(covenantId = topCov)
-            }
-        }
-        return KaspaTransactionEngine.KaspaUtxo(outpoint, utxoEntry)
-    }
-
     /**
      * Fetches live UTXOs for a Kaspa address from REST API
      */
@@ -546,7 +517,26 @@ class KaspaWalletService(
                             val array = JSONArray(bodyStr)
                             for (i in 0 until array.length()) {
                                 val obj = array.optJSONObject(i) ?: continue
-                                parseUtxoItem(obj)?.let { utxos.add(it) }
+                                val outpointObj = obj.optJSONObject("outpoint") ?: continue
+                                val utxoEntryObj = obj.optJSONObject("utxoEntry") ?: obj.optJSONObject("utxo_entry") ?: continue
+
+                                val outpoint = KaspaTransactionEngine.KaspaOutpoint.fromJson(outpointObj)
+                                var utxoEntry = KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxoEntryObj)
+                                if (utxoEntry.covenantId.isNullOrBlank()) {
+                                    val topCov = obj.optString("covenantId", obj.optString("covenant_id", ""))
+                                        .ifBlank {
+                                            obj.optJSONObject("covenant")?.let { cov ->
+                                                cov.optString("covenantId", cov.optString("covenant_id", ""))
+                                            } ?: ""
+                                        }
+                                        .trim()
+                                        .lowercase()
+                                        .removePrefix("0x")
+                                    if (topCov.matches(Regex("[0-9a-f]{64}"))) {
+                                        utxoEntry = utxoEntry.copy(covenantId = topCov)
+                                    }
+                                }
+                                utxos.add(KaspaTransactionEngine.KaspaUtxo(outpoint, utxoEntry))
                             }
                             return@withContext utxos
                         }
@@ -557,164 +547,6 @@ class KaspaWalletService(
             }
         }
         emptyList()
-    }
-
-    /**
-     * Rusty Kaspa v2.3.0 PR #991: getUtxosByAddressesV2
-     * Supports cursor-based pagination and DAA score range queries with ordered traversal.
-     * Gracefully falls back to fetchLiveUtxos if v2 is not supported by the remote node.
-     */
-    suspend fun fetchLiveUtxosPaginatedV2(
-        address: String,
-        cursor: String? = null,
-        limit: Int = 100,
-        startDaaScore: Long? = null,
-        endDaaScore: Long? = null,
-        networkName: String = if (address.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet"
-    ): PaginatedUtxosResponse = withContext(Dispatchers.IO) {
-        val targetAddress = formatAddressForNetwork(address, networkName)
-        val candidates = getCandidateEndpoints(targetAddress, networkName)
-        for (apiBase in candidates) {
-            val queryParams = mutableListOf<String>()
-            queryParams.add("limit=${limit.coerceIn(1, 1000)}")
-            if (!cursor.isNullOrBlank()) {
-                queryParams.add("cursor=${java.net.URLEncoder.encode(cursor, "UTF-8")}")
-            }
-            if (startDaaScore != null && startDaaScore >= 0L) {
-                queryParams.add("startDaaScore=$startDaaScore")
-            }
-            if (endDaaScore != null && endDaaScore >= 0L) {
-                queryParams.add("endDaaScore=$endDaaScore")
-            }
-            val qs = queryParams.joinToString("&")
-            val url = "$apiBase/addresses/$targetAddress/utxos/v2?$qs"
-            try {
-                val req = Request.Builder().url(url).get().build()
-                fastRestClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string()
-                        if (!bodyStr.isNullOrBlank()) {
-                            val utxos = mutableListOf<KaspaTransactionEngine.KaspaUtxo>()
-                            var nextCur: String? = null
-                            var total: Long? = null
-                            if (bodyStr.trim().startsWith("{")) {
-                                val rootObj = JSONObject(bodyStr)
-                                val entriesArr = rootObj.optJSONArray("entries")
-                                    ?: rootObj.optJSONArray("utxos")
-                                    ?: rootObj.optJSONArray("items")
-                                    ?: JSONArray()
-                                for (i in 0 until entriesArr.length()) {
-                                    val item = entriesArr.optJSONObject(i) ?: continue
-                                    parseUtxoItem(item)?.let { utxos.add(it) }
-                                }
-                                nextCur = rootObj.optString("nextCursor",
-                                    rootObj.optString("next_cursor",
-                                    rootObj.optString("cursor", ""))).takeIf { it.isNotBlank() }
-                                if (rootObj.has("totalCount") || rootObj.has("total_count") || rootObj.has("total")) {
-                                    total = rootObj.optLong("totalCount",
-                                        rootObj.optLong("total_count",
-                                        rootObj.optLong("total", 0L)))
-                                }
-                            } else if (bodyStr.trim().startsWith("[")) {
-                                val arr = JSONArray(bodyStr)
-                                for (i in 0 until arr.length()) {
-                                    val item = arr.optJSONObject(i) ?: continue
-                                    parseUtxoItem(item)?.let { utxos.add(it) }
-                                }
-                            }
-                            return@withContext PaginatedUtxosResponse(
-                                utxos = utxos,
-                                nextCursor = nextCur,
-                                totalCount = total
-                            )
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("KaspaWalletService", "V2 UTXO fetch from $url failed: ${e.message}")
-            }
-        }
-        val fallbackUtxos = fetchLiveUtxos(address, networkName)
-        PaginatedUtxosResponse(utxos = fallbackUtxos)
-    }
-
-    /**
-     * Rusty Kaspa v2.3.0 PR #1152: getUtxosByCovenantIds
-     * Queries the covenant UTXO index by covenant ID, continuation cursor, DAA score ranges,
-     * and optional script public key filtering.
-     */
-    suspend fun fetchUtxosByCovenantIds(
-        covenantIds: List<String>,
-        cursor: String? = null,
-        limit: Int = 100,
-        startDaaScore: Long? = null,
-        endDaaScore: Long? = null,
-        scriptPublicKey: String? = null,
-        networkName: String = "Kaspa Mainnet"
-    ): PaginatedUtxosResponse = withContext(Dispatchers.IO) {
-        val cleanCovenantIds = covenantIds.map { it.trim().lowercase().removePrefix("0x") }
-            .filter { it.matches(Regex("[0-9a-f]{64}")) }
-        if (cleanCovenantIds.isEmpty()) return@withContext PaginatedUtxosResponse(emptyList())
-
-        val candidates = getCandidateEndpoints("", networkName)
-        for (apiBase in candidates) {
-            try {
-                val postPayload = JSONObject().apply {
-                    put("covenantIds", JSONArray(cleanCovenantIds))
-                    put("limit", limit.coerceIn(1, 1000))
-                    if (!cursor.isNullOrBlank()) put("cursor", cursor)
-                    if (startDaaScore != null && startDaaScore >= 0L) put("startDaaScore", startDaaScore)
-                    if (endDaaScore != null && endDaaScore >= 0L) put("endDaaScore", endDaaScore)
-                    if (!scriptPublicKey.isNullOrBlank()) put("scriptPublicKey", scriptPublicKey)
-                }
-                val url = "$apiBase/covenants/utxos"
-                val body = postPayload.toString().toRequestBody("application/json".toMediaType())
-                val req = Request.Builder().url(url).post(body).build()
-                fastRestClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string()
-                        if (!bodyStr.isNullOrBlank()) {
-                            val utxos = mutableListOf<KaspaTransactionEngine.KaspaUtxo>()
-                            var nextCur: String? = null
-                            var total: Long? = null
-                            if (bodyStr.trim().startsWith("{")) {
-                                val rootObj = JSONObject(bodyStr)
-                                val entriesArr = rootObj.optJSONArray("entries")
-                                    ?: rootObj.optJSONArray("utxos")
-                                    ?: rootObj.optJSONArray("items")
-                                    ?: JSONArray()
-                                for (i in 0 until entriesArr.length()) {
-                                    val item = entriesArr.optJSONObject(i) ?: continue
-                                    parseUtxoItem(item)?.let { utxos.add(it) }
-                                }
-                                nextCur = rootObj.optString("nextCursor",
-                                    rootObj.optString("next_cursor",
-                                    rootObj.optString("cursor", ""))).takeIf { it.isNotBlank() }
-                                if (rootObj.has("totalCount") || rootObj.has("total_count") || rootObj.has("total")) {
-                                    total = rootObj.optLong("totalCount",
-                                        rootObj.optLong("total_count",
-                                        rootObj.optLong("total", 0L)))
-                                }
-                            } else if (bodyStr.trim().startsWith("[")) {
-                                val arr = JSONArray(bodyStr)
-                                for (i in 0 until arr.length()) {
-                                    val item = arr.optJSONObject(i) ?: continue
-                                    parseUtxoItem(item)?.let { utxos.add(it) }
-                                }
-                            }
-                            return@withContext PaginatedUtxosResponse(
-                                utxos = utxos,
-                                nextCursor = nextCur,
-                                totalCount = total
-                            )
-                        }
-                    }
-                }
-            } catch (e: Exception) {
-                android.util.Log.w("KaspaWalletService", "Covenant UTXO query failed on $apiBase: ${e.message}")
-            }
-        }
-        PaginatedUtxosResponse(emptyList())
     }
 
     /**
@@ -1169,33 +1001,25 @@ class KaspaWalletService(
         val inputCount: Int,
         internal val transaction: KaspaTransactionEngine.KaspaTransaction,
         internal val utxoSnapshot: List<KaspaTransactionEngine.KaspaUtxo>,
-        internal val utxoEntries: List<KaspaTransactionEngine.KaspaUtxoEntry>,
         internal val transactionId: String,
-        internal val reviewHash: ByteArray,
         internal val consumed: java.util.concurrent.atomic.AtomicBoolean =
             java.util.concurrent.atomic.AtomicBoolean(false)
     ) {
         val amountKas: Double get() = KaspaTransactionEngine.sompiToKas(amountSompis)
         val feeKas: Double get() = KaspaTransactionEngine.sompiToKas(feeSompis)
-        val reviewSummary: SigningAuthorizationManager.KaspaTxReview?
-            get() = if (reviewHash.size == 32) {
-                SigningAuthorizationManager.KaspaTxReview(
-                    reviewHash = reviewHash.copyOf(),
-                    shortReviewFingerprint = reviewHash.take(6).joinToString("") { "%02x".format(it) }
-                )
-            } else null
     }
 
     /**
-     * Builds and fee-converges the full-balance transfer WITHOUT decrypting any seed or signing yet.
-     * Computes the canonical Rust reviewHash so [signAndBroadcastPreparedFullBalanceTransfer] signs
-     * the exact reviewed transaction after fresh user authentication.
+     * Builds and signs the complete wallet transfer locally. This method never broadcasts.
+     * All live UTXOs must fit into one standard transaction; otherwise it fails closed.
      */
     suspend fun prepareFullBalanceTransfer(
         senderAddress: String,
+        senderSeed: String,
         recipientAddress: String,
         networkName: String,
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
+        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
+        passphrase: String = ""
     ): Result<PreparedFullBalanceTransfer> = withContext(Dispatchers.IO) {
         try {
             val cleanSender = senderAddress.trim().lowercase()
@@ -1236,92 +1060,94 @@ class KaspaWalletService(
             var amount = total - KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS
             require(amount >= KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS) { "Balance cannot cover the required fee and a standard destination output." }
 
-            var finalTx: KaspaTransactionEngine.KaspaTransaction? = null
-            var finalFee = 0L
-            var finalMass = 0L
-            val dummySigScript = "00".repeat(KaspaTransactionEngine.STANDARD_SIGNATURE_SCRIPT_BYTES)
-            for (attempt in 0 until 8) {
-                val sizedInputs = inputs.map { it.copy(signatureScript = dummySigScript) }
-                val sizedTx = KaspaTransactionEngine.KaspaTransaction(
-                    version = 0,
-                    inputs = sizedInputs,
-                    outputs = listOf(KaspaTransactionEngine.KaspaTransactionOutput(amount, recipientScript)),
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                    gas = 0L,
-                    payload = ""
-                )
-                val signedMass = KaspaTransactionEngine.calculateMass(sizedTx, entries.map { it.amount })
-                require(signedMass <= KaspaTransactionEngine.MAXIMUM_STANDARD_TRANSACTION_MASS) {
-                    "All ${utxos.size} UTXOs exceed the single-transaction mass limit (${signedMass}). A reviewed multi-transaction migration is required; nothing was broadcast."
-                }
-                val fee = maxOf(
-                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(sizedTx),
-                    KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
-                )
-                val nextAmount = Math.subtractExact(total, fee)
-                require(nextAmount >= KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS) {
-                    "Actual signed fee leaves less than the standard destination output threshold."
-                }
-                if (nextAmount == amount) {
-                    finalTx = KaspaTransactionEngine.KaspaTransaction(
-                        version = 0,
-                        inputs = inputs.map { it.copy(signatureScript = "") },
-                        outputs = listOf(KaspaTransactionEngine.KaspaTransactionOutput(amount, recipientScript)),
-                        lockTime = 0L,
-                        subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                        gas = 0L,
-                        payload = "",
-                        mass = signedMass
-                    )
-                    finalFee = fee
-                    finalMass = signedMass
-                    break
-                }
-                amount = nextAmount
-            }
-
-            val tx = finalTx ?: throw IllegalStateException("Fee calculation did not converge. Nothing was prepared.")
-            require(Math.subtractExact(total, tx.outputs.single().amount) == finalFee) { "Full-balance value conservation check failed." }
-            val reviewHash = KaspaTransactionEngine.computeReviewHash(tx, entries)
-            Result.success(
-                PreparedFullBalanceTransfer(
-                    senderAddress = cleanSender,
-                    recipientAddress = cleanRecipient,
-                    networkName = networkName,
-                    amountSompis = tx.outputs.single().amount,
-                    feeSompis = finalFee,
-                    mass = finalMass,
-                    inputCount = utxos.size,
-                    transaction = tx,
-                    utxoSnapshot = utxos,
-                    utxoEntries = entries,
-                    transactionId = KaspaTransactionEngine.calcTransactionId(tx),
-                    reviewHash = reviewHash
-                )
+            val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                CryptoUtils.getDecryptedSeedForSigning(senderSeed, isAuthorizedMigration = true),
+                prefix = prefix,
+                passphrase = passphrase
             )
+            try {
+                var finalTx: KaspaTransactionEngine.KaspaTransaction? = null
+                var finalFee = 0L
+                var finalMass = 0L
+                CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = senderSeed,
+                    prefix = prefix,
+                    passphrase = passphrase,
+                    expectedPublicKeyHex = identity.publicKeyHex,
+                    isAuthorizedMigration = true
+                ) { signer ->
+                    for (attempt in 0 until 8) {
+                        val tx = KaspaTransactionEngine.KaspaTransaction(
+                            version = 0,
+                            inputs = inputs.map { it.copy() },
+                            outputs = listOf(KaspaTransactionEngine.KaspaTransactionOutput(amount, recipientScript)),
+                            lockTime = 0L,
+                            subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
+                            gas = 0L,
+                            payload = ""
+                        )
+                        KaspaTransactionEngine.signTransaction(tx, entries, signer)
+                        val signedMass = KaspaTransactionEngine.calculateMass(tx, entries.map { it.amount })
+                        require(signedMass <= KaspaTransactionEngine.MAXIMUM_STANDARD_TRANSACTION_MASS) {
+                            "All ${utxos.size} UTXOs exceed the single-transaction mass limit (${signedMass}). A reviewed multi-transaction migration is required; nothing was broadcast."
+                        }
+                        val fee = maxOf(
+                            KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
+                            KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
+                            KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
+                        )
+                        val nextAmount = Math.subtractExact(total, fee)
+                        require(nextAmount >= KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS) {
+                            "Actual signed fee leaves less than the standard destination output threshold."
+                        }
+                        if (nextAmount == amount) {
+                            tx.mass = signedMass
+                            finalTx = tx
+                            finalFee = fee
+                            finalMass = signedMass
+                            break
+                        }
+                        amount = nextAmount
+                    }
+                }
+                val tx = finalTx ?: throw IllegalStateException("Signed fee calculation did not converge. Nothing was broadcast.")
+                require(Math.subtractExact(total, tx.outputs.single().amount) == finalFee) { "Full-balance value conservation check failed." }
+                require(finalFee >= maxOf(
+                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
+                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
+                    KaspaTransactionEngine.calculateFeeForMass(finalMass, sompiPerMass)
+                )) { "Signed fee is below the actual required fee." }
+                Result.success(
+                    PreparedFullBalanceTransfer(
+                        senderAddress = cleanSender,
+                        recipientAddress = cleanRecipient,
+                        networkName = networkName,
+                        amountSompis = tx.outputs.single().amount,
+                        feeSompis = finalFee,
+                        mass = finalMass,
+                        inputCount = utxos.size,
+                        transaction = tx,
+                        utxoSnapshot = utxos,
+                        transactionId = KaspaTransactionEngine.calcTransactionId(tx)
+                    )
+                )
+            } finally {
+                identity.publicKeyBytes.fill(0)
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
     }
 
     /**
-     * Re-fetches the source UTXOs, signs in Rust using a ticket bound to [PreparedFullBalanceTransfer.reviewHash],
-     * and refuses broadcast if anything changed since review.
+     * Re-fetches the source UTXOs and refuses broadcast if anything changed since review.
      */
-    suspend fun signAndBroadcastPreparedFullBalanceTransfer(
-        prepared: PreparedFullBalanceTransfer,
-        senderSeed: String,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+    suspend fun broadcastPreparedFullBalanceTransfer(
+        prepared: PreparedFullBalanceTransfer
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
                 require(prepared.consumed.compareAndSet(false, true)) { "This migration review has already been used." }
-                val isMainnet = prepared.networkName.contains("Mainnet", ignoreCase = true)
-                val prefix = if (isMainnet) "kaspa" else "kaspatest"
-
                 val current = fetchLiveUtxos(prepared.senderAddress, prepared.networkName)
                     .sortedWith(compareBy({ it.outpoint.transactionId }, { it.outpoint.index }))
                 require(current == prepared.utxoSnapshot) {
@@ -1336,53 +1162,10 @@ class KaspaWalletService(
                     "Reviewed amount and fee do not conserve the full source balance."
                 }
                 require(KaspaTransactionEngine.calcTransactionId(prepared.transaction) == prepared.transactionId) {
-                    "Reviewed transaction changed before signing. Nothing was broadcast."
+                    "Signed transaction changed after review. Nothing was broadcast."
                 }
-                val actualReviewHash = KaspaTransactionEngine.computeReviewHash(prepared.transaction, prepared.utxoEntries)
-                require(actualReviewHash.contentEquals(prepared.reviewHash)) {
-                    "Reviewed transaction digest mismatch before signing. Nothing was broadcast."
-                }
-
-                val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                    seedPhrase = senderSeed,
-                    prefix = prefix,
-                    passphraseBytes = passphraseBytes
-                )
-                val expectedPubHex = identity.publicKeyHex
-                identity.publicKeyBytes.fill(0)
-
-                val signedTx = CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = senderSeed,
-                    prefix = prefix,
-                    passphraseBytes = passphraseBytes,
-                    expectedPublicKeyHex = expectedPubHex,
-                    isAuthorizedMigration = true
-                ) { signer ->
-                    SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = prefix,
-                        reviewHash = prepared.reviewHash
-                    ) { ticket ->
-                        val copyTx = prepared.transaction.copy(
-                            inputs = prepared.transaction.inputs.map { it.copy(signatureScript = "") }
-                        )
-                        KaspaTransactionEngine.signTransactionAuthorized(
-                            tx = copyTx,
-                            utxoEntries = prepared.utxoEntries,
-                            signer = signer,
-                            ticket = ticket,
-                            networkId = prefix
-                        )
-                    }
-                }
-                require(KaspaTransactionEngine.calcTransactionId(signedTx) == prepared.transactionId) {
-                    "Signed transaction ID mismatch after native signing. Nothing was broadcast."
-                }
-
                 val result = broadcastTransactionWithFailover(
-                    signedTx,
+                    prepared.transaction,
                     prepared.transactionId,
                     prepared.senderAddress,
                     prepared.networkName
@@ -1404,272 +1187,9 @@ class KaspaWalletService(
     }
 
     /**
-     * Sends KAS to a destination address using short-lived native seed buffers and a single-use
-     * context-bound authorization ticket from [authReceipt].
+     * Sends KAS to a destination address.
+     * Protected by FIFO Transaction Queue Mutex to prevent out-of-order broadcasting when chaining transactions.
      */
-    suspend fun broadcastPreparedFullBalanceTransfer(
-        prepared: PreparedFullBalanceTransfer,
-        account: com.example.data.AccountEntity,
-        passphraseBytes: ByteArray = ByteArray(0),
-        authorization: SigningAuthorizationManager.AuthorizationTicket
-    ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
-        transactionMutex.withLock {
-            try {
-                require(prepared.consumed.compareAndSet(false, true)) { "This migration review has already been used." }
-                val isMainnet = prepared.networkName.contains("Mainnet", ignoreCase = true)
-                val prefix = if (isMainnet) "kaspa" else "kaspatest"
-
-                val current = fetchLiveUtxos(prepared.senderAddress, prepared.networkName)
-                    .sortedWith(compareBy({ it.outpoint.transactionId }, { it.outpoint.index }))
-                require(current == prepared.utxoSnapshot) {
-                    "Source UTXOs changed after review. Nothing was broadcast; prepare a fresh migration review."
-                }
-                require(prepared.transaction.outputs.size == 1 &&
-                    prepared.transaction.outputs.single().amount == prepared.amountSompis) {
-                    "Reviewed transaction output changed. Nothing was broadcast."
-                }
-                val total = prepared.utxoSnapshot.fold(0L) { sum, utxo -> Math.addExact(sum, utxo.utxoEntry.amount) }
-                require(Math.subtractExact(total, prepared.amountSompis) == prepared.feeSompis) {
-                    "Reviewed amount and fee do not conserve the full source balance."
-                }
-                require(KaspaTransactionEngine.calcTransactionId(prepared.transaction) == prepared.transactionId) {
-                    "Reviewed transaction changed before signing. Nothing was broadcast."
-                }
-                val actualReviewHash = KaspaTransactionEngine.computeReviewHash(prepared.transaction, prepared.utxoEntries)
-                require(actualReviewHash.contentEquals(prepared.reviewHash)) {
-                    "Reviewed transaction digest mismatch before signing. Nothing was broadcast."
-                }
-
-                val signedTx = CryptoUtils.withEphemeralKaspaSigner(
-                    account = account,
-                    prefix = prefix,
-                    passphraseBytes = passphraseBytes,
-                    isAuthorizedMigration = true
-                ) { signer ->
-                    val copyTx = prepared.transaction.copy(
-                        inputs = prepared.transaction.inputs.map { it.copy(signatureScript = "") }
-                    )
-                    KaspaTransactionEngine.signTransactionAuthorized(
-                        tx = copyTx,
-                        utxoEntries = prepared.utxoEntries,
-                        signer = signer,
-                        ticket = authorization.token,
-                        networkId = prefix
-                    )
-                }
-                require(KaspaTransactionEngine.calcTransactionId(signedTx) == prepared.transactionId) {
-                    "Signed transaction ID mismatch after native signing. Nothing was broadcast."
-                }
-
-                val result = broadcastTransactionWithFailover(
-                    signedTx,
-                    prepared.transactionId,
-                    prepared.senderAddress,
-                    prepared.networkName
-                )
-                require(result.isConfirmed) { "Kaspa node rejected migration broadcast: ${result.errorMessage}" }
-                Result.success(KaspaTransactionItem(
-                    txId = result.txId,
-                    blockTime = System.currentTimeMillis(),
-                    amountKas = prepared.amountKas,
-                    type = "SENT",
-                    isAccepted = false,
-                    feeKas = prepared.feeKas,
-                    counterpartyAddress = prepared.recipientAddress
-                ))
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
-
-    suspend fun sendKaspa(
-        senderAddress: String,
-        account: com.example.data.AccountEntity,
-        recipientAddress: String,
-        amountKas: Double,
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
-        networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
-        passphraseBytes: ByteArray = ByteArray(0),
-        isAuthorizedMigration: Boolean = false,
-        authorizeTransaction: suspend (KaspaTransactionEngine.KaspaTxReview) -> SigningAuthorizationManager.AuthorizationTicket
-    ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
-        transactionMutex.withLock {
-            try {
-                val cleanSender = senderAddress.trim().lowercase()
-                val isTestnet = cleanSender.startsWith("kaspatest:")
-                val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
-                val rawRecipient = recipientAddress.trim().lowercase()
-                val cleanRecipient = if (!rawRecipient.contains(":")) {
-                    "$expectedPrefix:$rawRecipient"
-                } else {
-                    rawRecipient
-                }
-                if (!CryptoUtils.isValidKaspaAddress(cleanRecipient, expectedPrefix)) {
-                    return@withLock Result.failure(IllegalArgumentException("Invalid Kaspa destination address. Must be a valid $expectedPrefix:q... CashAddr."))
-                }
-                if (amountKas <= 0.0) {
-                    return@withLock Result.failure(IllegalArgumentException("Amount must be greater than 0 KAS."))
-                }
-
-                val amountSompis = Math.round(amountKas * 100_000_000.0)
-                val recipientScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
-                val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
-
-                val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
-                val txPlan = KaspaTransactionEngine.selectUtxosAndPlanTransaction(
-                    availableUtxos = liveUtxos,
-                    targetAmountSompis = amountSompis,
-                    payloadByteCount = 0,
-                    sompiPerMass = sompiPerMass
-                )
-
-                if (!txPlan.isSufficient || txPlan.selectedUtxos.isEmpty()) {
-                    val neededKasFormatted = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(txPlan.requiredTotalSompis))
-                    val feeKasFormatted = KaspaTransactionEngine.formatKas(txPlan.feeKas)
-                    val currentKasFormatted = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(txPlan.accumulatedSompis))
-                    return@withLock Result.failure(
-                        IllegalStateException(
-                            "Insufficient funds on Kaspa BlockDAG.\n" +
-                            "Required: $neededKasFormatted KAS (including $feeKasFormatted KAS network fee @ ${txPlan.calculatedMass} mass)\n" +
-                            "Available UTXOs: $currentKasFormatted KAS in ${liveUtxos.size} UTXOs\n" +
-                            "UTXO lookup used ${if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"} for $cleanSender."
-                        )
-                    )
-                }
-
-                val selectedInputs = txPlan.selectedUtxos.map { KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint) }
-                val selectedUtxoEntries = txPlan.selectedUtxos.map { utxo ->
-                    if (utxo.utxoEntry.scriptPublicKey.script.isBlank()) {
-                        utxo.utxoEntry.copy(scriptPublicKey = senderScriptPubKey)
-                    } else {
-                        utxo.utxoEntry
-                    }
-                }
-
-                val outputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionOutput>()
-                outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = amountSompis, scriptPublicKey = recipientScriptPubKey))
-                if (txPlan.changeSompis > 0L) {
-                    outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = txPlan.changeSompis, scriptPublicKey = senderScriptPubKey))
-                }
-
-                var tx = KaspaTransactionEngine.KaspaTransaction(
-                    version = 0,
-                    inputs = selectedInputs,
-                    outputs = outputs,
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                    gas = 0L,
-                    payload = "",
-                    mass = txPlan.calculatedMass
-                )
-
-                val inputTotalSompis = selectedUtxoEntries.fold(0L) { total, entry ->
-                    Math.addExact(total, entry.amount)
-                }
-                var transactionFeeSompis = Math.subtractExact(
-                    inputTotalSompis,
-                    tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
-                )
-                val dummySigScript = "00".repeat(KaspaTransactionEngine.STANDARD_SIGNATURE_SCRIPT_BYTES)
-                var preSignMass = 0L
-                var converged = false
-                repeat(6) {
-                    val sizedTx = tx.copy(inputs = tx.inputs.map { it.copy(signatureScript = dummySigScript) })
-                    preSignMass = KaspaTransactionEngine.calculateMass(
-                        sizedTx,
-                        selectedUtxoEntries.map { it.amount }
-                    )
-                    val requiredFee = maxOf(
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(sizedTx),
-                        KaspaTransactionEngine.calculateFeeForMass(preSignMass, txPlan.sompiPerMass)
-                    )
-                    if (transactionFeeSompis >= requiredFee) {
-                        converged = true
-                        return@repeat
-                    }
-                    val deficit = requiredFee - transactionFeeSompis
-                    val changeIndex = tx.outputs.indexOfLast {
-                        it.scriptPublicKey.script == senderScriptPubKey.script
-                    }
-                    require(changeIndex >= 0 && tx.outputs[changeIndex].amount > deficit) {
-                        "Insufficient change to cover the transaction's actual required fee."
-                    }
-                    val adjustedOutputs = tx.outputs.toMutableList()
-                    adjustedOutputs[changeIndex] = adjustedOutputs[changeIndex].copy(
-                        amount = adjustedOutputs[changeIndex].amount - deficit
-                    )
-                    tx = tx.copy(outputs = adjustedOutputs)
-                    transactionFeeSompis = Math.subtractExact(
-                        inputTotalSompis,
-                        tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
-                    )
-                }
-
-                require(converged && transactionFeeSompis >= 0L) {
-                    "Fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi. Transaction was not broadcast."
-                }
-                tx = tx.copy(mass = preSignMass)
-
-                val reviewSummary = KaspaTransactionEngine.KaspaTxReview(
-                    transaction = tx,
-                    utxoEntries = selectedUtxoEntries,
-                    signInputs = tx.inputs.indices.map { KaspaTransactionEngine.KaspaSignInput(index = it) },
-                    networkId = expectedPrefix,
-                    reviewHash = KaspaTransactionEngine.computeReviewHash(tx, selectedUtxoEntries)
-                )
-
-                val ticket = authorizeTransaction(reviewSummary)
-                try {
-                    CryptoUtils.withEphemeralKaspaSigner(
-                        account = account,
-                        prefix = expectedPrefix,
-                        passphraseBytes = passphraseBytes,
-                        isAuthorizedMigration = isAuthorizedMigration
-                    ) { signer ->
-                        KaspaTransactionEngine.signTransactionAuthorized(
-                            tx = tx,
-                            utxoEntries = selectedUtxoEntries,
-                            signer = signer,
-                            ticket = ticket.token,
-                            networkId = expectedPrefix
-                        )
-                    }
-                } finally {
-                    ticket.revokeAndWipe()
-                }
-
-                val signedMass = KaspaTransactionEngine.calculateMass(tx, selectedUtxoEntries.map { it.amount })
-                tx.mass = signedMass
-
-                val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
-                val broadcast = broadcastTransactionWithFailover(
-                    tx,
-                    computedTxId,
-                    senderAddress,
-                    networkName
-                )
-
-                if (!broadcast.isConfirmed) {
-                    return@withLock Result.failure(IllegalStateException(broadcast.errorMessage ?: "Transaction broadcast failed"))
-                }
-
-                Result.success(KaspaTransactionItem(
-                    txId = broadcast.txId,
-                    blockTime = System.currentTimeMillis(),
-                    amountKas = amountKas,
-                    type = "SENT",
-                    isAccepted = false,
-                    feeKas = KaspaTransactionEngine.sompiToKas(transactionFeeSompis),
-                    counterpartyAddress = cleanRecipient
-                ))
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
-
     suspend fun sendKaspa(
         senderAddress: String,
         senderSeed: String,
@@ -1677,9 +1197,8 @@ class KaspaWalletService(
         amountKas: Double,
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
         networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
         isAuthorizedMigration: Boolean = false,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
@@ -1700,17 +1219,25 @@ class KaspaWalletService(
                 }
 
                 val amountSompis = Math.round(amountKas * 100_000_000.0)
+
+                // 1. Decode addresses to scriptPublicKeys following rusty-kaspa standard
                 val recipientScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
                 val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
 
-                val senderIdentity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                    seedPhrase = senderSeed,
+                // 2. Verify seed signing eligibility and public identity before network UTXO fetches
+                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(
+                    senderSeed,
+                    isAuthorizedMigration = isAuthorizedMigration
+                )
+                val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
+                    signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes
+                    passphrase = passphrase
                 )
                 val expectedSenderPubHex = senderIdentity.publicKeyHex
                 senderIdentity.publicKeyBytes.fill(0)
 
+                // 3. Fetch live UTXOs & calculate authentic transaction mass & real dynamic fee
                 val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
                 val txPlan = KaspaTransactionEngine.selectUtxosAndPlanTransaction(
                     availableUtxos = liveUtxos,
@@ -1719,6 +1246,7 @@ class KaspaWalletService(
                     sompiPerMass = sompiPerMass
                 )
 
+                // Real UTXO verification: Address must have confirmed unspent transaction outputs on-chain
                 if (!txPlan.isSufficient || txPlan.selectedUtxos.isEmpty()) {
                     val neededKasFormatted = KaspaTransactionEngine.formatKas(KaspaTransactionEngine.sompiToKas(txPlan.requiredTotalSompis))
                     val feeKasFormatted = KaspaTransactionEngine.formatKas(txPlan.feeKas)
@@ -1742,12 +1270,15 @@ class KaspaWalletService(
                     }
                 }
 
+                // 4. Construct outputs (Recipient + Dynamic Change)
                 val outputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionOutput>()
                 outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = amountSompis, scriptPublicKey = recipientScriptPubKey))
+
                 if (txPlan.changeSompis > 0L) {
                     outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = txPlan.changeSompis, scriptPublicKey = senderScriptPubKey))
                 }
 
+                // 5. Build Kaspa Transaction with authentic calculated mass
                 var tx = KaspaTransactionEngine.KaspaTransaction(
                     version = 0,
                     inputs = selectedInputs,
@@ -1759,8 +1290,9 @@ class KaspaWalletService(
                     mass = txPlan.calculatedMass
                 )
 
-                // Pre-converge fee/change using exact 66-byte P2PK signature script length BEFORE
-                // computing reviewHash and minting the single-use authorization ticket.
+                // Kaspire-style final planning: evaluate the constructed transaction shape,
+                // then iterate fee/change until the fee covers its own Toccata policy cost.
+                // Do this before signing so the UI's estimate cannot silently underfund it.
                 val inputTotalSompis = selectedUtxoEntries.fold(0L) { total, entry ->
                     Math.addExact(total, entry.amount)
                 }
@@ -1768,24 +1300,18 @@ class KaspaWalletService(
                     inputTotalSompis,
                     tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
                 )
-                val dummySigScript = "00".repeat(KaspaTransactionEngine.STANDARD_SIGNATURE_SCRIPT_BYTES)
-                var preSignMass = 0L
-                var converged = false
-                repeat(6) {
-                    val sizedTx = tx.copy(inputs = tx.inputs.map { it.copy(signatureScript = dummySigScript) })
-                    preSignMass = KaspaTransactionEngine.calculateMass(
-                        sizedTx,
+                repeat(4) {
+                    val preSignMass = KaspaTransactionEngine.calculateMass(
+                        tx,
                         selectedUtxoEntries.map { it.amount }
                     )
                     val requiredFee = maxOf(
                         KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(sizedTx),
+                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
                         KaspaTransactionEngine.calculateFeeForMass(preSignMass, txPlan.sompiPerMass)
                     )
-                    if (transactionFeeSompis >= requiredFee) {
-                        converged = true
-                        return@repeat
-                    }
+                    if (transactionFeeSompis >= requiredFee) return@repeat
+
                     val deficit = requiredFee - transactionFeeSompis
                     val changeIndex = tx.outputs.indexOfLast {
                         it.scriptPublicKey.script == senderScriptPubKey.script
@@ -1806,48 +1332,82 @@ class KaspaWalletService(
                     )
                 }
 
-                require(converged && transactionFeeSompis >= 0L) {
-                    "Fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi. Transaction was not broadcast."
+                val finalPreSignMass = KaspaTransactionEngine.calculateMass(
+                    tx,
+                    selectedUtxoEntries.map { it.amount }
+                )
+                val finalRequiredFee = maxOf(
+                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
+                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
+                    KaspaTransactionEngine.calculateFeeForMass(finalPreSignMass, txPlan.sompiPerMass)
+                )
+                require(transactionFeeSompis >= finalRequiredFee) {
+                    "Fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi; " +
+                        "required: $finalRequiredFee sompi. Transaction was not broadcast."
                 }
-                tx = tx.copy(mass = preSignMass)
+                require(transactionFeeSompis >= 0L) {
+                    "Transaction value conservation failed; transaction was not broadcast."
+                }
 
-                val reviewHash = KaspaTransactionEngine.computeReviewHash(tx, selectedUtxoEntries)
-                CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = senderSeed,
+                // 6. Sign inside an ephemeral signer scope, measure the signed serialization,
+                // and re-plan change if signature bytes make the required Toccata fee larger.
+                var signedMass = 0L
+                var requiredSignedFee = 0L
+                var signedAndFeeValid = false
+                CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes,
+                    passphrase = passphrase,
                     expectedPublicKeyHex = expectedSenderPubHex,
                     isAuthorizedMigration = isAuthorizedMigration
                 ) { signer ->
-                    SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = expectedPrefix,
-                        reviewHash = reviewHash
-                    ) { ticket ->
-                        KaspaTransactionEngine.signTransactionAuthorized(
-                            tx = tx,
-                            utxoEntries = selectedUtxoEntries,
-                            signer = signer,
-                            ticket = ticket,
-                            networkId = expectedPrefix
+                    for (attempt in 0 until 4) {
+                        KaspaTransactionEngine.signTransaction(tx, selectedUtxoEntries, signer)
+                        signedMass = KaspaTransactionEngine.calculateMass(
+                            tx,
+                            selectedUtxoEntries.map { it.amount }
                         )
+                        requiredSignedFee = maxOf(
+                            KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
+                            KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
+                            KaspaTransactionEngine.calculateFeeForMass(signedMass, txPlan.sompiPerMass)
+                        )
+                        if (transactionFeeSompis >= requiredSignedFee) {
+                            signedAndFeeValid = true
+                            break
+                        }
+
+                        val deficit = requiredSignedFee - transactionFeeSompis
+                        val changeIndex = tx.outputs.indexOfLast {
+                            it.scriptPublicKey.script == senderScriptPubKey.script
+                        }
+                        require(changeIndex >= 0 && tx.outputs[changeIndex].amount > deficit) {
+                            "Insufficient change to cover the signed transaction's required fee. " +
+                                "Actual fee: $transactionFeeSompis sompi; required: $requiredSignedFee sompi. " +
+                                "Transaction was not broadcast."
+                        }
+                        val adjustedOutputs = tx.outputs.toMutableList()
+                        adjustedOutputs[changeIndex] = adjustedOutputs[changeIndex].copy(
+                            amount = adjustedOutputs[changeIndex].amount - deficit
+                        )
+                        tx = tx.copy(outputs = adjustedOutputs)
+                        transactionFeeSompis = Math.subtractExact(
+                            inputTotalSompis,
+                            tx.outputs.fold(0L) { total, output -> Math.addExact(total, output.amount) }
+                        )
+                        signedAndFeeValid = false
                     }
+                    require(signedAndFeeValid && transactionFeeSompis >= requiredSignedFee) {
+                        "Signed fee/change planning did not converge. Actual fee: $transactionFeeSompis sompi; " +
+                            "required: $requiredSignedFee sompi. Transaction was not broadcast."
+                    }
+                    tx.mass = signedMass
                 }
 
-                val signedMass = KaspaTransactionEngine.calculateMass(tx, selectedUtxoEntries.map { it.amount })
-                val requiredSignedFee = maxOf(
-                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                    KaspaTransactionEngine.calculateFeeForMass(signedMass, txPlan.sompiPerMass)
-                )
-                require(transactionFeeSompis >= requiredSignedFee) {
-                    "Signed fee/change planning mismatch ($transactionFeeSompis < $requiredSignedFee). Transaction was not broadcast."
-                }
-                tx.mass = signedMass
-
+                // 7. Calculate non-malleable Kaspa Transaction ID (Blake2b-256 with key "TransactionHash")
                 val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
+
+                // 8. Broadcast to Kaspa network nodes with failover backoff loop
                 val broadcast = broadcastTransactionWithFailover(
                     tx,
                     computedTxId,
@@ -1866,6 +1426,8 @@ class KaspaWalletService(
                     blockTime = System.currentTimeMillis(),
                     amountKas = amountKas,
                     type = "SENT",
+                    // HTTP submission success means submitted, not DAG-accepted/confirmed.
+                    // Let live transaction history replace this pending status when the node reports it.
                     isAccepted = false,
                     feeKas = KaspaTransactionEngine.sompiToKas(transactionFeeSompis),
                     counterpartyAddress = cleanRecipient
@@ -1880,199 +1442,29 @@ class KaspaWalletService(
 
     /**
      * Compounds/consolidates multiple fragmented UTXOs into a single UTXO output
-     * sent back to the sender's own address using a context-bound authorization ticket.
+     * sent back to the sender's own address.
      */
-    suspend fun compoundUtxos(
-        senderAddress: String,
-        account: com.example.data.AccountEntity,
-        networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
-        passphraseBytes: ByteArray = ByteArray(0),
-        authorizeTransaction: suspend (KaspaTransactionEngine.KaspaTxReview) -> SigningAuthorizationManager.AuthorizationTicket
-    ): Result<KaspaTransactionItem> = transactionMutex.withLock {
-        withContext(Dispatchers.IO) {
-            val cleanSender = senderAddress.trim().lowercase()
-            val isTestnet = cleanSender.startsWith("kaspatest:")
-            val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
-            try {
-                val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
-                val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
-
-                if (liveUtxos.size <= 1) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Wallet already has ${liveUtxos.size} UTXO(s). Compounding requires at least 2 UTXOs to consolidate.")
-                    )
-                }
-
-                val utxosToCompound = liveUtxos.take(80)
-                val totalInputSompis = utxosToCompound.sumOf { it.utxoEntry.amount }
-
-                val selectedInputs = utxosToCompound.map {
-                    KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint)
-                }
-                val selectedUtxoEntries = utxosToCompound.map { utxo ->
-                    if (utxo.utxoEntry.scriptPublicKey.script.isBlank()) {
-                        utxo.utxoEntry.copy(scriptPublicKey = senderScriptPubKey)
-                    } else {
-                        utxo.utxoEntry
-                    }
-                }
-
-                val plannedFee = KaspaTransactionEngine.calculatePlannedFee(
-                    inputsCount = utxosToCompound.size,
-                    outputsCount = 1,
-                    payloadByteCount = 0,
-                    sompiPerMass = sompiPerMass,
-                    inputAmounts = selectedUtxoEntries.map { it.amount },
-                    outputAmounts = listOf(totalInputSompis)
-                )
-
-                var netAmountSompis = totalInputSompis - plannedFee
-                if (netAmountSompis <= 0L) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Total UTXO balance is insufficient to cover the network compounding fee.")
-                    )
-                }
-
-                var tx = KaspaTransactionEngine.KaspaTransaction(
-                    version = 0,
-                    inputs = selectedInputs,
-                    outputs = listOf(
-                        KaspaTransactionEngine.KaspaTransactionOutput(
-                            amount = netAmountSompis,
-                            scriptPublicKey = senderScriptPubKey
-                        )
-                    ),
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                    gas = 0L,
-                    payload = "",
-                    mass = 0L
-                )
-
-                val dummySigScript = "00".repeat(KaspaTransactionEngine.STANDARD_SIGNATURE_SCRIPT_BYTES)
-                var preSignMass = 0L
-                var converged = false
-                repeat(6) {
-                    val sizedTx = tx.copy(inputs = tx.inputs.map { it.copy(signatureScript = dummySigScript) })
-                    preSignMass = KaspaTransactionEngine.calculateMass(
-                        sizedTx,
-                        selectedUtxoEntries.map { it.amount }
-                    )
-                    val requiredFee = maxOf(
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(sizedTx),
-                        KaspaTransactionEngine.calculateFeeForMass(preSignMass, sompiPerMass)
-                    )
-                    val currentFee = totalInputSompis - tx.outputs[0].amount
-                    if (currentFee >= requiredFee) {
-                        converged = true
-                        return@repeat
-                    }
-                    val deficit = requiredFee - currentFee
-                    netAmountSompis -= deficit
-                    if (netAmountSompis <= 0L) {
-                        throw IllegalStateException("Consolidation fee exceeds available input value.")
-                    }
-                    tx = tx.copy(
-                        outputs = listOf(
-                            KaspaTransactionEngine.KaspaTransactionOutput(
-                                amount = netAmountSompis,
-                                scriptPublicKey = senderScriptPubKey
-                            )
-                        )
-                    )
-                }
-                require(converged) {
-                    "Compounding fee planning did not converge. Transaction was not broadcast."
-                }
-                tx = tx.copy(mass = preSignMass)
-
-                val reviewSummary = KaspaTransactionEngine.KaspaTxReview(
-                    transaction = tx,
-                    utxoEntries = selectedUtxoEntries,
-                    signInputs = tx.inputs.indices.map { KaspaTransactionEngine.KaspaSignInput(index = it) },
-                    networkId = expectedPrefix,
-                    reviewHash = KaspaTransactionEngine.computeReviewHash(tx, selectedUtxoEntries)
-                )
-                val ticket = authorizeTransaction(reviewSummary)
-                try {
-                    CryptoUtils.withEphemeralKaspaSignerBytes(
-                        account = account,
-                        prefix = expectedPrefix,
-                        passphraseBytes = passphraseBytes
-                    ) { signer ->
-                        KaspaTransactionEngine.signTransactionAuthorized(
-                            tx = tx,
-                            utxoEntries = selectedUtxoEntries,
-                            signer = signer,
-                            ticket = ticket.token,
-                            networkId = expectedPrefix
-                        )
-                    }
-                } finally {
-                    ticket.revokeAndWipe()
-                }
-
-                val signedMass = KaspaTransactionEngine.calculateMass(tx, selectedUtxoEntries.map { it.amount })
-                val requiredSignedFee = maxOf(
-                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                    KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
-                )
-                val finalFee = totalInputSompis - tx.outputs[0].amount
-                require(finalFee >= requiredSignedFee) {
-                    "Compounding signed fee mismatch ($finalFee < $requiredSignedFee). Transaction was not broadcast."
-                }
-                tx.mass = signedMass
-
-                val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
-                val broadcast = broadcastTransactionWithFailover(tx, computedTxId, cleanSender, networkName)
-
-                if (!broadcast.isConfirmed) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Kaspa node rejected compounding transaction: ${broadcast.errorMessage}")
-                    )
-                }
-
-                Result.success(
-                    KaspaTransactionItem(
-                        txId = broadcast.txId,
-                        blockTime = System.currentTimeMillis(),
-                        amountKas = KaspaTransactionEngine.sompiToKas(tx.outputs[0].amount),
-                        type = "COMPOUND",
-                        isAccepted = false,
-                        feeKas = KaspaTransactionEngine.sompiToKas(finalFee),
-                        counterpartyAddress = "Consolidated ${utxosToCompound.size} UTXOs into 1"
-                    )
-                )
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
-
     suspend fun compoundUtxos(
         senderAddress: String,
         senderSeed: String,
         networkName: String = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "Kaspa Testnet 10" else "Kaspa Mainnet",
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = transactionMutex.withLock {
         withContext(Dispatchers.IO) {
             val cleanSender = senderAddress.trim().lowercase()
             val isTestnet = cleanSender.startsWith("kaspatest:")
             val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
-            val senderIdentity = try {
-                CryptoUtils.deriveKaspaPublicIdentityBytes(
-                    seedPhrase = senderSeed,
-                    prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes
-                )
+            val signingSeed = try {
+                CryptoUtils.getDecryptedSeedForSigning(senderSeed)
             } catch (e: Exception) {
                 return@withContext Result.failure(e)
             }
+            val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
+                signingSeed,
+                prefix = expectedPrefix,
+                passphrase = passphrase
+            )
             val expectedSenderPubHex = senderIdentity.publicKeyHex
             senderIdentity.publicKeyBytes.fill(0)
 
@@ -2086,11 +1478,12 @@ class KaspaWalletService(
                     )
                 }
 
+                // Batch up to 80 UTXOs to ensure mass stays well below the 100,000 maximum standard transaction limit
                 val utxosToCompound = liveUtxos.take(80)
                 val totalInputSompis = utxosToCompound.sumOf { it.utxoEntry.amount }
 
-                val selectedInputs = utxosToCompound.map {
-                    KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint)
+                val selectedInputs = utxosToCompound.map { 
+                    KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint) 
                 }
                 val selectedUtxoEntries = utxosToCompound.map { utxo ->
                     if (utxo.utxoEntry.scriptPublicKey.script.isBlank()) {
@@ -2132,80 +1525,55 @@ class KaspaWalletService(
                     mass = 0L
                 )
 
-                val dummySigScript = "00".repeat(KaspaTransactionEngine.STANDARD_SIGNATURE_SCRIPT_BYTES)
-                var preSignMass = 0L
-                var converged = false
-                repeat(6) {
-                    val sizedTx = tx.copy(inputs = tx.inputs.map { it.copy(signatureScript = dummySigScript) })
-                    preSignMass = KaspaTransactionEngine.calculateMass(
-                        sizedTx,
-                        selectedUtxoEntries.map { it.amount }
-                    )
-                    val requiredFee = maxOf(
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                        KaspaTransactionEngine.calculateToccataMinimumStandardFee(sizedTx),
-                        KaspaTransactionEngine.calculateFeeForMass(preSignMass, sompiPerMass)
-                    )
-                    val currentFee = totalInputSompis - tx.outputs[0].amount
-                    if (currentFee >= requiredFee) {
-                        converged = true
-                        return@repeat
-                    }
-                    val deficit = requiredFee - currentFee
-                    netAmountSompis -= deficit
-                    if (netAmountSompis <= 0L) {
-                        throw IllegalStateException("Consolidation fee exceeds available input value.")
-                    }
-                    tx = tx.copy(
-                        outputs = listOf(
-                            KaspaTransactionEngine.KaspaTransactionOutput(
-                                amount = netAmountSompis,
-                                scriptPublicKey = senderScriptPubKey
-                            )
-                        )
-                    )
-                }
-                require(converged) {
-                    "Compounding fee planning did not converge. Transaction was not broadcast."
-                }
-                tx = tx.copy(mass = preSignMass)
+                // Sign and verify fee convergence inside ephemeral signer scope
+                var signedMass = 0L
+                var requiredSignedFee = 0L
+                var signedAndFeeValid = false
 
-                val reviewHash = KaspaTransactionEngine.computeReviewHash(tx, selectedUtxoEntries)
-                CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = senderSeed,
+                CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes,
+                    passphrase = passphrase,
                     expectedPublicKeyHex = expectedSenderPubHex
                 ) { signer ->
-                    SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = expectedPrefix,
-                        reviewHash = reviewHash
-                    ) { ticket ->
-                        KaspaTransactionEngine.signTransactionAuthorized(
-                            tx = tx,
-                            utxoEntries = selectedUtxoEntries,
-                            signer = signer,
-                            ticket = ticket,
-                            networkId = expectedPrefix
+                    for (attempt in 0 until 4) {
+                        KaspaTransactionEngine.signTransaction(tx, selectedUtxoEntries, signer)
+                        signedMass = KaspaTransactionEngine.calculateMass(
+                            tx,
+                            selectedUtxoEntries.map { it.amount }
+                        )
+                        requiredSignedFee = maxOf(
+                            KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
+                            KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
+                            KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
+                        )
+                        val currentFee = totalInputSompis - tx.outputs[0].amount
+                        if (currentFee >= requiredSignedFee) {
+                            signedAndFeeValid = true
+                            break
+                        }
+                        val deficit = requiredSignedFee - currentFee
+                        netAmountSompis -= deficit
+                        if (netAmountSompis <= 0L) {
+                            throw IllegalStateException("Consolidation fee exceeds available input value.")
+                        }
+                        tx = tx.copy(
+                            outputs = listOf(
+                                KaspaTransactionEngine.KaspaTransactionOutput(
+                                    amount = netAmountSompis,
+                                    scriptPublicKey = senderScriptPubKey
+                                )
+                            )
                         )
                     }
                 }
 
-                val signedMass = KaspaTransactionEngine.calculateMass(tx, selectedUtxoEntries.map { it.amount })
-                val requiredSignedFee = maxOf(
-                    KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                    KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                    KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
-                )
-                val finalFee = totalInputSompis - tx.outputs[0].amount
-                require(finalFee >= requiredSignedFee) {
-                    "Compounding signed fee mismatch ($finalFee < $requiredSignedFee). Transaction was not broadcast."
+                require(signedAndFeeValid) {
+                    "Compounding fee planning did not converge. Transaction was not broadcast."
                 }
                 tx.mass = signedMass
 
+                val finalFee = totalInputSompis - tx.outputs[0].amount
                 val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
                 val broadcast = broadcastTransactionWithFailover(tx, computedTxId, cleanSender, networkName)
 
@@ -2242,11 +1610,7 @@ class KaspaWalletService(
         domain: String,
         registrationFeeKas: Double = 1.0,
         targetCid: String? = null,
-        passphraseBytes: ByteArray = ByteArray(0),
-        authorizeTransaction: suspend (
-            summary: String,
-            reviewHash: ByteArray
-        ) -> SigningAuthorizationManager.FreshAuthReceipt
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         transactionMutex.withLock {
             try {
@@ -2255,6 +1619,7 @@ class KaspaWalletService(
                     "Invalid domain name format: $cleanName"
                 }
 
+                // 0. Pre-flight check: Verify sender wallet has live UTXOs immediately
                 val availableUtxos = fetchLiveUtxos(senderAddress)
                 if (availableUtxos.isEmpty()) {
                     return@withLock Result.failure(
@@ -2262,12 +1627,14 @@ class KaspaWalletService(
                     )
                 }
 
+                // 1. Fetch bytecodes and derive public-only identity upfront
                 val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
+                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed)
                 val expectedPrefix = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-                val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                    seedPhrase = senderSeed,
+                val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                    signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes
+                    passphrase = passphrase
                 )
                 val ownerPubKey = identity.publicKeyBytes
                 val expectedPubHex = identity.publicKeyHex
@@ -2276,7 +1643,9 @@ class KaspaWalletService(
                 var lastPendingDeedSpk = ByteArray(0)
                 var lastPendingDeedAddr = ""
                 var commitSucceeded = false
+                var lastCommitError = ""
 
+                // Operational retry loop for Commit step (handles concurrent gap-split conflicts)
                 val maxCommitAttempts = 1
                 try {
                     for (attempt in 1..maxCommitAttempts) {
@@ -2285,6 +1654,7 @@ class KaspaWalletService(
                             return@withLock Result.failure(IllegalStateException("Domain '$cleanName.k' is already taken (status: ${keyLookup.kind})"))
                         }
 
+                        // Resolve covering gap
                         var gapInfo = DotkProtocol.fetchCoveringGap(cleanName, client)
                         if (keyLookup?.coveringLo != null && keyLookup.coveringHi != null) {
                             val derivedGapAddr = DotkProtocol.deriveGapP2shAddress(
@@ -2306,7 +1676,8 @@ class KaspaWalletService(
                         }
 
                         if (gapInfo == null) {
-                            break
+                            lastCommitError = "No active covering gap found for domain: $cleanName"
+                            break // Fallback immediately to direct deed on-chain registration
                         }
 
                         val splitResult = buildSplitTransaction(
@@ -2318,34 +1689,14 @@ class KaspaWalletService(
                             availableUtxos = availableUtxos
                         )
 
-                        val userIndices = splitResult.tx.inputs.indices.filter { splitResult.tx.inputs[it].signatureScript.isEmpty() }
-                        val commitReviewHash = KaspaTransactionEngine.computeReviewHash(
-                            splitResult.tx,
-                            splitResult.allUtxoEntries,
-                            userIndices
-                        )
-                        val commitReceipt = authorizeTransaction("Commit domain $cleanName.k", commitReviewHash)
-                        CryptoUtils.withEphemeralKaspaSignerBytes(
-                            seedPhrase = senderSeed,
+                        // Sign only user funding inputs inside ephemeral signer scope
+                        CryptoUtils.withEphemeralKaspaSigner(
+                            seedPhrase = signingSeed,
                             prefix = expectedPrefix,
-                            passphraseBytes = passphraseBytes,
+                            passphrase = passphrase,
                             expectedPublicKeyHex = expectedPubHex
                         ) { signer ->
-                            SigningAuthorizationManager.withTicket(
-                                receipt = commitReceipt,
-                                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                                walletIdentity = signer.publicKeyHex,
-                                networkId = expectedPrefix,
-                                reviewHash = commitReviewHash
-                            ) { ticket ->
-                                KaspaTransactionEngine.signUserInputsOnlyAuthorized(
-                                    tx = splitResult.tx,
-                                    utxoEntries = splitResult.allUtxoEntries,
-                                    signer = signer,
-                                    ticket = ticket,
-                                    networkId = expectedPrefix
-                                )
-                            }
+                            KaspaTransactionEngine.signUserInputsOnly(splitResult.tx, splitResult.allUtxoEntries, signer)
                         }
 
                         val curCommitTxId = KaspaTransactionEngine.calcTransactionId(splitResult.tx)
@@ -2357,11 +1708,13 @@ class KaspaWalletService(
                             commitSucceeded = true
                             break
                         } else {
-                            break
+                            lastCommitError = commitResult.errorMessage
+                            break // Fast failover to direct registration
                         }
                     }
 
                     if (!commitSucceeded) {
+                        // Fallback to direct on-chain deed registration on the Kaspa BlockDAG
                         val currentUtxos = fetchLiveUtxos(senderAddress).ifEmpty { availableUtxos }
                         val (directTx, directUtxos) = buildDirectDeedRegistrationTransaction(
                             senderAddress = senderAddress,
@@ -2371,29 +1724,13 @@ class KaspaWalletService(
                             targetCid = targetCid,
                             availableUtxos = currentUtxos
                         )
-                        val directReviewHash = KaspaTransactionEngine.computeReviewHash(directTx, directUtxos)
-                        val directReceipt = authorizeTransaction("Register domain $cleanName.k", directReviewHash)
-                        CryptoUtils.withEphemeralKaspaSignerBytes(
-                            seedPhrase = senderSeed,
+                        CryptoUtils.withEphemeralKaspaSigner(
+                            seedPhrase = signingSeed,
                             prefix = expectedPrefix,
-                            passphraseBytes = passphraseBytes,
+                            passphrase = passphrase,
                             expectedPublicKeyHex = expectedPubHex
                         ) { signer ->
-                            SigningAuthorizationManager.withTicket(
-                                receipt = directReceipt,
-                                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                                walletIdentity = signer.publicKeyHex,
-                                networkId = expectedPrefix,
-                                reviewHash = directReviewHash
-                            ) { ticket ->
-                                KaspaTransactionEngine.signTransactionAuthorized(
-                                    tx = directTx,
-                                    utxoEntries = directUtxos,
-                                    signer = signer,
-                                    ticket = ticket,
-                                    networkId = expectedPrefix
-                                )
-                            }
+                            KaspaTransactionEngine.signTransaction(directTx, directUtxos, signer)
                         }
                         val directTxId = KaspaTransactionEngine.calcTransactionId(directTx)
                         val directResult = broadcastTransactionWithFailover(directTx, directTxId, senderAddress)
@@ -2412,6 +1749,7 @@ class KaspaWalletService(
                         ))
                     }
 
+                    // Confirm PENDING deed UTXO is visible on the node before broadcasting reveal
                     val maxDeedPollAttempts = 2
                     for (poll in 1..maxDeedPollAttempts) {
                         delay(300)
@@ -2425,7 +1763,10 @@ class KaspaWalletService(
                         }
                     }
 
+                    // Fetch refreshed UTXOs for reveal transaction funding
                     val refreshedUtxos = fetchLiveUtxos(senderAddress)
+
+                    // 3. Build and Sign Reveal (Activate) Transaction
                     val (revealTx, revealUtxos) = buildActivateTransaction(
                         senderAddress = senderAddress,
                         ownerKey = ownerPubKey,
@@ -2436,30 +1777,14 @@ class KaspaWalletService(
                         availableUtxos = refreshedUtxos
                     )
 
-                    val revealUserIndices = revealTx.inputs.indices.filter { revealTx.inputs[it].signatureScript.isEmpty() }
-                    val revealReviewHash = KaspaTransactionEngine.computeReviewHash(revealTx, revealUtxos, revealUserIndices)
-                    val revealReceipt = authorizeTransaction("Reveal domain $cleanName.k", revealReviewHash)
-                    CryptoUtils.withEphemeralKaspaSignerBytes(
-                        seedPhrase = senderSeed,
+                    // Sign only user funding inputs inside ephemeral signer scope
+                    CryptoUtils.withEphemeralKaspaSigner(
+                        seedPhrase = signingSeed,
                         prefix = expectedPrefix,
-                        passphraseBytes = passphraseBytes,
+                        passphrase = passphrase,
                         expectedPublicKeyHex = expectedPubHex
                     ) { signer ->
-                        SigningAuthorizationManager.withTicket(
-                            receipt = revealReceipt,
-                            opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                            walletIdentity = signer.publicKeyHex,
-                            networkId = expectedPrefix,
-                            reviewHash = revealReviewHash
-                        ) { ticket ->
-                            KaspaTransactionEngine.signUserInputsOnlyAuthorized(
-                                tx = revealTx,
-                                utxoEntries = revealUtxos,
-                                signer = signer,
-                                ticket = ticket,
-                                networkId = expectedPrefix
-                            )
-                        }
+                        KaspaTransactionEngine.signUserInputsOnly(revealTx, revealUtxos, signer)
                     }
 
                     val revealTxId = KaspaTransactionEngine.calcTransactionId(revealTx)
@@ -2499,6 +1824,7 @@ class KaspaWalletService(
     ): Pair<KaspaTransactionEngine.KaspaTransaction, List<KaspaTransactionEngine.KaspaUtxoEntry>> {
         val ownerType: Byte = 0x00.toByte()
 
+        // Derive active deed P2SH address
         val deedAddress = DotkProtocol.deriveActiveDeedP2shAddress(
             name = cleanName,
             ownerType = ownerType,
@@ -2530,7 +1856,10 @@ class KaspaWalletService(
         val inputs = selectedUtxos.map { KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint) }
         val outputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionOutput>()
 
+        // Output 0: Deed output locked to KNS covenant / Deed address
         outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = bondSompi, scriptPublicKey = deedSpk))
+
+        // Output 1: Change output
         if (change > 0L) {
             outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = change, scriptPublicKey = senderSpk))
         }
@@ -2684,18 +2013,18 @@ class KaspaWalletService(
         senderSeed: String,
         domain: String,
         newOwnerAddress: String,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = transactionMutex.withLock {
         withContext(Dispatchers.IO) {
             try {
                 val cleanName = domain.lowercase().removeSuffix(".k").trim()
                 val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
+                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed)
                 val expectedPrefix = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-                val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                    seedPhrase = senderSeed,
+                val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                    signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes
+                    passphrase = passphrase
                 )
                 val currentOwnerKey = identity.publicKeyBytes
                 val expectedPubHex = identity.publicKeyHex
@@ -2706,6 +2035,7 @@ class KaspaWalletService(
                         ?: return@withContext Result.failure(IllegalArgumentException("Invalid recipient Kaspa address: $newOwnerAddress"))
                     val newOwnerType: Byte = 0x00.toByte()
 
+                    // Find active deed P2SH address for this domain
                     val deedAddress = DotkProtocol.deriveActiveDeedP2shAddress(
                         name = cleanName,
                         ownerType = currentOwnerType,
@@ -2719,7 +2049,7 @@ class KaspaWalletService(
                         ?: return@withContext Result.failure(IllegalStateException("No active deed UTXO found at $deedAddress for domain $domain"))
 
                     val availableUtxos = fetchLiveUtxos(senderAddress)
-                    val fee = 20_000L
+                    val fee = 20_000L // 0.0002 KAS
                     val selectedFundingUtxos = mutableListOf<KaspaTransactionEngine.KaspaUtxo>()
                     var accumulated = 0L
                     for (u in availableUtxos.sortedByDescending { it.utxoEntry.amount }) {
@@ -2731,6 +2061,7 @@ class KaspaWalletService(
                         return@withContext Result.failure(IllegalStateException("Insufficient funds to pay transfer fee (need 0.0002 KAS)"))
                     }
 
+                    // Initial unsigned transaction
                     val initialTx = DotkProtocol.buildTransferTransaction(
                         activeDeedUtxo = activeDeedUtxo,
                         name = cleanName,
@@ -2747,34 +2078,19 @@ class KaspaWalletService(
                     )
 
                     val allUtxos = listOf(activeDeedUtxo.utxoEntry) + selectedFundingUtxos.map { it.utxoEntry }
-                    val signIndices = allUtxos.indices.toList()
-                    val txJson = KaspaTransactionEngine.txJsonForNativeSigning(initialTx, allUtxos)
-                    val signInputsJson = KaspaTransactionEngine.buildSignInputsJson(signIndices)
-                    val reviewHash = KaspaTransactionEngine.computeReviewHash(initialTx, allUtxos, signIndices)
-
-                    val signedTransferTx = CryptoUtils.withEphemeralKaspaSignerBytes(
-                        seedPhrase = senderSeed,
+                    val signedTransferTx = CryptoUtils.withEphemeralKaspaSigner(
+                        seedPhrase = signingSeed,
                         prefix = expectedPrefix,
-                        passphraseBytes = passphraseBytes,
+                        passphrase = passphrase,
                         expectedPublicKeyHex = expectedPubHex
                     ) { signer ->
-                        val nativeRes = SigningAuthorizationManager.withTicket(
-                            receipt = authReceipt,
-                            opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                            walletIdentity = signer.publicKeyHex,
-                            networkId = expectedPrefix,
-                            reviewHash = reviewHash
-                        ) { ticket ->
-                            signer.signTransactionAuthorized(ticket, expectedPrefix, txJson, signInputsJson)
-                        }
-                        val sigsArr = nativeRes.getJSONArray("signatures")
-                        val sigMap = HashMap<Int, String>(sigsArr.length())
-                        for (k in 0 until sigsArr.length()) {
-                            val item = sigsArr.getJSONObject(k)
-                            sigMap[item.getInt("index")] = item.getString("signatureHex")
-                        }
-                        val deedSigHex = sigMap[0]
-                            ?: throw IllegalStateException("Native signer did not return deed signature")
+                        val deedSighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                            initialTx,
+                            0,
+                            KaspaTransactionEngine.SIGHASH_ALL,
+                            activeDeedUtxo.utxoEntry
+                        )
+                        val deedSigHex = signer.signSighash(deedSighash)
                         val deedSig = CryptoUtils.hexToBytes(deedSigHex)
                         val rebuilt = DotkProtocol.buildTransferTransaction(
                             activeDeedUtxo = activeDeedUtxo,
@@ -2790,15 +2106,7 @@ class KaspaWalletService(
                             deedSuffix = bytecodes.deedSuffix,
                             ownerSignature = deedSig
                         )
-                        for (idx in 1 until rebuilt.inputs.size) {
-                            if (rebuilt.inputs[idx].signatureScript.isEmpty()) {
-                                val fSigHex = sigMap[idx]
-                                    ?: throw IllegalStateException("Native signer missing signature for input $idx")
-                                rebuilt.inputs[idx].signatureScript = "41" + fSigHex + "01"
-                            }
-                        }
-                        rebuilt.mass = KaspaTransactionEngine.calculateMass(rebuilt, allUtxos)
-                        rebuilt
+                        KaspaTransactionEngine.signUserInputsOnly(rebuilt, allUtxos, signer)
                     }
 
                     val txId = KaspaTransactionEngine.calcTransactionId(signedTransferTx)
@@ -2835,23 +2143,24 @@ class KaspaWalletService(
         domain: String,
         records: Map<String, Any>,
         cardValue: Long = DotkProtocol.DEFAULT_CARD_VALUE,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = domain.lowercase().removeSuffix(".k").trim()
             val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
+            val signingSeed = CryptoUtils.getDecryptedSeedForSigning(ownerSeed)
             val expectedPrefix = if (ownerAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-            val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                seedPhrase = ownerSeed,
+            val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                signingSeed,
                 prefix = expectedPrefix,
-                passphraseBytes = passphraseBytes
+                passphrase = passphrase
             )
             val ownerPubKey = identity.publicKeyBytes
             val expectedPubHex = identity.publicKeyHex
             val ownerType: Byte = 0x00.toByte()
 
             try {
+                // Derive current ACTIVE deed address
                 val currentDeedAddress = DotkProtocol.deriveActiveDeedP2shAddress(
                     name = cleanName,
                     ownerType = ownerType,
@@ -2878,6 +2187,7 @@ class KaspaWalletService(
                     return@withContext Result.failure(IllegalStateException("Insufficient funds in $ownerAddress to attach card: need ${neededFunding / 100_000_000.0} KAS, have ${accumulated / 100_000_000.0} KAS"))
                 }
 
+                // Build initial unsigned records transaction
                 val initialTx = DotkProtocol.buildRecordsTransaction(
                     activeDeedUtxo = activeDeedUtxo,
                     name = cleanName,
@@ -2896,34 +2206,20 @@ class KaspaWalletService(
                 )
 
                 val allUtxos = listOf(activeDeedUtxo.utxoEntry) + selectedFundingUtxos.map { it.utxoEntry }
-                val signIndices = allUtxos.indices.toList()
-                val txJson = KaspaTransactionEngine.txJsonForNativeSigning(initialTx, allUtxos)
-                val signInputsJson = KaspaTransactionEngine.buildSignInputsJson(signIndices)
-                val reviewHash = KaspaTransactionEngine.computeReviewHash(initialTx, allUtxos, signIndices)
 
-                val signedRecordsTx = CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = ownerSeed,
+                val signedRecordsTx = CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes,
+                    passphrase = passphrase,
                     expectedPublicKeyHex = expectedPubHex
                 ) { signer ->
-                    val nativeRes = SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = expectedPrefix,
-                        reviewHash = reviewHash
-                    ) { ticket ->
-                        signer.signTransactionAuthorized(ticket, expectedPrefix, txJson, signInputsJson)
-                    }
-                    val sigsArr = nativeRes.getJSONArray("signatures")
-                    val sigMap = HashMap<Int, String>(sigsArr.length())
-                    for (k in 0 until sigsArr.length()) {
-                        val item = sigsArr.getJSONObject(k)
-                        sigMap[item.getInt("index")] = item.getString("signatureHex")
-                    }
-                    val deedSigHex = sigMap[0]
-                        ?: throw IllegalStateException("Native signer did not return deed signature")
+                    val deedSighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                        initialTx,
+                        0, // Seat 0 = ACTIVE deed input
+                        KaspaTransactionEngine.SIGHASH_ALL,
+                        activeDeedUtxo.utxoEntry
+                    )
+                    val deedSigHex = signer.signSighash(deedSighash)
                     val deedSig = CryptoUtils.hexToBytes(deedSigHex)
                     val rebuilt = DotkProtocol.buildRecordsTransaction(
                         activeDeedUtxo = activeDeedUtxo,
@@ -2941,15 +2237,7 @@ class KaspaWalletService(
                         deedSuffix = bytecodes.deedSuffix,
                         ownerSignature = deedSig
                     )
-                    for (idx in 1 until rebuilt.inputs.size) {
-                        if (rebuilt.inputs[idx].signatureScript.isEmpty()) {
-                            val fSigHex = sigMap[idx]
-                                ?: throw IllegalStateException("Native signer missing signature for input $idx")
-                            rebuilt.inputs[idx].signatureScript = "41" + fSigHex + "01"
-                        }
-                    }
-                    rebuilt.mass = KaspaTransactionEngine.calculateMass(rebuilt, allUtxos)
-                    rebuilt
+                    KaspaTransactionEngine.signUserInputsOnly(rebuilt, allUtxos, signer)
                 }
 
                 val txId = KaspaTransactionEngine.calcTransactionId(signedRecordsTx)
@@ -2986,6 +2274,9 @@ class KaspaWalletService(
         val isRetired: Boolean = true
     )
 
+    /**
+     * Queries discovered cards for a given spender from the indexer or local wallet memory.
+     */
     suspend fun fetchSpenderCards(
         spenderType: Byte,
         spenderKey: ByteArray
@@ -3043,15 +2334,15 @@ class KaspaWalletService(
         spenderSeed: String,
         destinationAddress: String = spenderAddress,
         cardsOverride: List<DotkProtocol.CardUtxo>? = null,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
+            val signingSeed = CryptoUtils.getDecryptedSeedForSigning(spenderSeed)
             val expectedPrefix = if (spenderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-            val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                seedPhrase = spenderSeed,
+            val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                signingSeed,
                 prefix = expectedPrefix,
-                passphraseBytes = passphraseBytes
+                passphrase = passphrase
             )
             val spenderKey = identity.publicKeyBytes
             val expectedPubHex = identity.publicKeyHex
@@ -3065,7 +2356,7 @@ class KaspaWalletService(
                 } else {
                     val candidates = fetchSpenderCards(spenderType, spenderKey)
                     for (cand in candidates) {
-                        if (!cand.isRetired) continue
+                        if (!cand.isRetired) continue // skip active live records cards
                         val redeem = DotkProtocol.buildCardRedeemScript(
                             key = cand.key,
                             recordsHash = cand.recordsHash,
@@ -3103,58 +2394,42 @@ class KaspaWalletService(
                     return@withContext Result.failure(IllegalStateException("Reclaimable amount (${KaspaTransactionEngine.formatKas(totalReclaimed / 100_000_000.0)} KAS) does not exceed network fee (${KaspaTransactionEngine.formatKas(fee / 100_000_000.0)} KAS)."))
                 }
 
+                // 1. Build initial unsigned sweep transaction
                 val initialTx = DotkProtocol.buildCardSweepTransaction(
                     cardsToSweep = sweepableCards,
                     destination = destinationAddress,
                     fee = fee
                 )
-                val cardEntries = sweepableCards.map { card ->
-                    val cardSpk = DotkProtocol.p2shScriptPubKey(card.redeemScript)
-                    KaspaTransactionEngine.KaspaUtxoEntry(
-                        amount = card.amount,
-                        scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(
-                            0,
-                            cardSpk.joinToString("") { "%02x".format(it) }
-                        ),
-                        blockDaaScore = 0L,
-                        isCoinbase = false
-                    )
-                }
-                val redeemMap = sweepableCards.mapIndexed { idx, card ->
-                    idx to card.redeemScript.joinToString("") { "%02x".format(it) }
-                }.toMap()
-                val signIndices = initialTx.inputs.indices.toList()
-                val txJson = KaspaTransactionEngine.txJsonForNativeSigning(initialTx, cardEntries)
-                val signInputsJson = KaspaTransactionEngine.buildSignInputsJson(signIndices, redeemMap)
-                val reviewHash = KaspaTransactionEngine.computeReviewHash(initialTx, cardEntries, signIndices, redeemMap)
 
-                val signedInputs = CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = spenderSeed,
+                // 2. Sign each card input inside ephemeral signer scope
+                val signedInputs = CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes,
+                    passphrase = passphrase,
                     expectedPublicKeyHex = expectedPubHex
                 ) { signer ->
-                    val nativeRes = SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = expectedPrefix,
-                        reviewHash = reviewHash
-                    ) { ticket ->
-                        signer.signTransactionAuthorized(ticket, expectedPrefix, txJson, signInputsJson)
-                    }
-                    val sigsArr = nativeRes.getJSONArray("signatures")
-                    val sigMap = HashMap<Int, String>(sigsArr.length())
-                    for (k in 0 until sigsArr.length()) {
-                        val item = sigsArr.getJSONObject(k)
-                        sigMap[item.getInt("index")] = item.getString("signatureHex")
-                    }
                     initialTx.inputs.mapIndexed { i, input ->
                         val card = sweepableCards[i]
-                        val sigHex = sigMap[i]
-                            ?: throw IllegalStateException("Native signer did not return card sweep signature for input $i")
+                        val cardSpk = DotkProtocol.p2shScriptPubKey(card.redeemScript)
+                        val cardUtxoEntry = KaspaTransactionEngine.KaspaUtxoEntry(
+                            amount = card.amount,
+                            scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(
+                                0,
+                                cardSpk.joinToString("") { "%02x".format(it) }
+                            ),
+                            blockDaaScore = 0L,
+                            isCoinbase = false
+                        )
+                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                            initialTx,
+                            i,
+                            KaspaTransactionEngine.SIGHASH_ALL,
+                            cardUtxoEntry
+                        )
+                        val sigHex = signer.signSighash(sighash)
                         val sigBytes = CryptoUtils.hexToBytes(sigHex)
                         val sigScriptBytes = DotkProtocol.buildCardSweepSignatureScript(sigBytes, card.redeemScript)
+
                         input.copy(
                             signatureScript = sigScriptBytes.joinToString("") { "%02x".format(it) }
                         )
@@ -3195,24 +2470,25 @@ class KaspaWalletService(
         ownerSeed: String,
         domain: String,
         refundAddress: String = ownerAddress,
-        authReceipt: SigningAuthorizationManager.FreshAuthReceipt,
-        passphraseBytes: ByteArray = ByteArray(0)
+        passphrase: String = ""
     ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
         try {
             val cleanName = domain.lowercase().removeSuffix(".k").trim()
             val deedKey = CryptoUtils.blake3(cleanName.encodeToByteArray())
             val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
+            val signingSeed = CryptoUtils.getDecryptedSeedForSigning(ownerSeed)
             val expectedPrefix = if (ownerAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-            val identity = CryptoUtils.deriveKaspaPublicIdentityBytes(
-                seedPhrase = ownerSeed,
+            val identity = CryptoUtils.deriveKaspaPublicIdentity(
+                signingSeed,
                 prefix = expectedPrefix,
-                passphraseBytes = passphraseBytes
+                passphrase = passphrase
             )
             val ownerPubKey = identity.publicKeyBytes
             val expectedPubHex = identity.publicKeyHex
             val ownerType: Byte = 0x00.toByte()
 
             try {
+                // 1. Derive and find ACTIVE deed UTXO (Seat 1)
                 val deedAddress = DotkProtocol.deriveActiveDeedP2shAddress(
                     name = cleanName,
                     ownerType = ownerType,
@@ -3224,6 +2500,7 @@ class KaspaWalletService(
                 val activeDeedUtxo = deedUtxos.firstOrNull { it.utxoEntry.amount == DotkProtocol.BOND_AMOUNT }
                     ?: return@withContext Result.failure(IllegalStateException("No active deed UTXO found at $deedAddress for domain $domain"))
 
+                // 2. Fetch flanking predecessor and successor gaps
                 val neighbours = DotkProtocol.fetchActiveDomainNeighbours(cleanName, client)
                 val predLo = neighbours?.predecessorLo ?: ByteArray(32)
                 val predHi = neighbours?.predecessorHi ?: deedKey
@@ -3250,9 +2527,10 @@ class KaspaWalletService(
                 val successorGapUtxo = succUtxos.firstOrNull { it.utxoEntry.amount == DotkProtocol.GAP_VALUE }
                     ?: return@withContext Result.failure(IllegalStateException("Successor gap UTXO not found at $succGapAddress"))
 
-                val fee = 20_000L
+                val fee = 20_000L // 0.0002 KAS
                 val fundingUtxos = emptyList<KaspaTransactionEngine.KaspaUtxo>()
 
+                // 3. Build initial unsigned release transaction
                 val initialTx = DotkProtocol.buildReleaseTransaction(
                     predecessorGapUtxo = predecessorGapUtxo,
                     predecessorLo = predLo,
@@ -3280,34 +2558,19 @@ class KaspaWalletService(
                     successorGapUtxo.utxoEntry
                 ) + fundingUtxos.map { it.utxoEntry }
 
-                val signIndices = listOf(1) + (3 until allUtxos.size).toList()
-                val txJson = KaspaTransactionEngine.txJsonForNativeSigning(initialTx, allUtxos)
-                val signInputsJson = KaspaTransactionEngine.buildSignInputsJson(signIndices)
-                val reviewHash = KaspaTransactionEngine.computeReviewHash(initialTx, allUtxos, signIndices)
-
-                val signedReleaseTx = CryptoUtils.withEphemeralKaspaSignerBytes(
-                    seedPhrase = ownerSeed,
+                val signedReleaseTx = CryptoUtils.withEphemeralKaspaSigner(
+                    seedPhrase = signingSeed,
                     prefix = expectedPrefix,
-                    passphraseBytes = passphraseBytes,
+                    passphrase = passphrase,
                     expectedPublicKeyHex = expectedPubHex
                 ) { signer ->
-                    val nativeRes = SigningAuthorizationManager.withTicket(
-                        receipt = authReceipt,
-                        opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                        walletIdentity = signer.publicKeyHex,
-                        networkId = expectedPrefix,
-                        reviewHash = reviewHash
-                    ) { ticket ->
-                        signer.signTransactionAuthorized(ticket, expectedPrefix, txJson, signInputsJson)
-                    }
-                    val sigsArr = nativeRes.getJSONArray("signatures")
-                    val sigMap = HashMap<Int, String>(sigsArr.length())
-                    for (k in 0 until sigsArr.length()) {
-                        val item = sigsArr.getJSONObject(k)
-                        sigMap[item.getInt("index")] = item.getString("signatureHex")
-                    }
-                    val deedSigHex = sigMap[1]
-                        ?: throw IllegalStateException("Native signer did not return deed release signature")
+                    val deedSighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                        initialTx,
+                        1, // Seat 1 = ACTIVE deed input
+                        KaspaTransactionEngine.SIGHASH_ALL,
+                        activeDeedUtxo.utxoEntry
+                    )
+                    val deedSigHex = signer.signSighash(deedSighash)
                     val deedSig = CryptoUtils.hexToBytes(deedSigHex)
                     val rebuilt = DotkProtocol.buildReleaseTransaction(
                         predecessorGapUtxo = predecessorGapUtxo,
@@ -3329,15 +2592,7 @@ class KaspaWalletService(
                         ownerKey = ownerPubKey,
                         name = cleanName
                     )
-                    for (idx in 3 until rebuilt.inputs.size) {
-                        if (rebuilt.inputs[idx].signatureScript.isEmpty()) {
-                            val fSigHex = sigMap[idx]
-                                ?: throw IllegalStateException("Native signer missing signature for input $idx")
-                            rebuilt.inputs[idx].signatureScript = "41" + fSigHex + "01"
-                        }
-                    }
-                    rebuilt.mass = KaspaTransactionEngine.calculateMass(rebuilt, allUtxos)
-                    rebuilt
+                    KaspaTransactionEngine.signUserInputsOnly(rebuilt, allUtxos, signer)
                 }
 
                 val txId = KaspaTransactionEngine.calcTransactionId(signedReleaseTx)
@@ -3402,73 +2657,6 @@ class KaspaWalletService(
             }
         } catch (_: Exception) {}
         0L
-    }
-
-    data class KaspaAcceptingBlockTransactions(
-        val blockHash: String? = null,
-        val daaScore: Long? = null,
-        val transactions: List<JSONObject> = emptyList()
-    )
-
-    /**
-     * Rusty Kaspa v2.3.0 PR #1164: getTransactionsByAcceptingBlock
-     * Queries transactions and their input UTXO metadata accepted by a block hash or selected-chain DAA score.
-     */
-    suspend fun getTransactionsByAcceptingBlock(
-        blockHash: String? = null,
-        daaScore: Long? = null,
-        isTestnet: Boolean = false
-    ): KaspaAcceptingBlockTransactions = withContext(Dispatchers.IO) {
-        val cleanHash = blockHash?.trim()?.lowercase()?.removePrefix("0x")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
-        val cleanDaa = daaScore?.takeIf { it >= 0L }
-        require(cleanHash != null || cleanDaa != null) {
-            "Either blockHash or daaScore must be provided"
-        }
-        val base = if (isTestnet) API_TESTNET else API_MAINNET
-        val params = mutableListOf<String>()
-        if (cleanHash != null) params.add("blockHash=$cleanHash")
-        if (cleanDaa != null) params.add("daaScore=$cleanDaa")
-        val url = "$base/transactions/by-accepting-block?${params.joinToString("&")}"
-        try {
-            val req = Request.Builder().url(url).get().build()
-            client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val bodyStr = resp.body?.string()
-                    if (!bodyStr.isNullOrBlank()) {
-                        val txList = mutableListOf<JSONObject>()
-                        var returnedHash: String? = cleanHash
-                        var returnedDaa: Long? = cleanDaa
-                        if (bodyStr.trim().startsWith("{")) {
-                            val root = JSONObject(bodyStr)
-                            returnedHash = root.optString("blockHash", root.optString("block_hash", returnedHash ?: ""))
-                                .takeIf { it.isNotBlank() }
-                            if (root.has("daaScore") || root.has("daa_score")) {
-                                returnedDaa = root.optLong("daaScore", root.optLong("daa_score", 0L))
-                            }
-                            val arr = root.optJSONArray("transactions")
-                                ?: root.optJSONArray("txs")
-                                ?: JSONArray()
-                            for (i in 0 until arr.length()) {
-                                arr.optJSONObject(i)?.let { txList.add(it) }
-                            }
-                        } else if (bodyStr.trim().startsWith("[")) {
-                            val arr = JSONArray(bodyStr)
-                            for (i in 0 until arr.length()) {
-                                arr.optJSONObject(i)?.let { txList.add(it) }
-                            }
-                        }
-                        return@withContext KaspaAcceptingBlockTransactions(
-                            blockHash = returnedHash,
-                            daaScore = returnedDaa,
-                            transactions = txList
-                        )
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            android.util.Log.w("KaspaWalletService", "getTransactionsByAcceptingBlock failed: ${e.message}")
-        }
-        KaspaAcceptingBlockTransactions(blockHash = cleanHash, daaScore = cleanDaa, transactions = emptyList())
     }
 
     data class ConfirmationResult(

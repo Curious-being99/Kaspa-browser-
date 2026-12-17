@@ -4,18 +4,21 @@ import PackageDescription
 let package = Package(
     name: "Kazium",
     platforms: [
-        .iOS(.v17)
+        .iOS(.v16),
+        .macOS(.v13)
     ],
     products: [
         .library(
-            name: "Kazium",
-            targets: ["Kazium"]
-        )
+            name: "KaziumKit",
+            targets: ["KaziumKit"]
+        ),
     ],
+    dependencies: [],
     targets: [
         .target(
-            name: "Kazium",
+            name: "KaziumKit",
+            dependencies: [],
             path: "Kazium"
-        )
+        ),
     ]
 )

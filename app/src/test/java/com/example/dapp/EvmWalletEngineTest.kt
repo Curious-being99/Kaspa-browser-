@@ -1,17 +1,13 @@
 package com.example.dapp
 
-import com.example.network.SigningAuthorizationManager
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36])
 class EvmWalletEngineTest {
     @Test
     fun publishesOnlyTheTwoSupportedMainnetChains() {
@@ -53,16 +49,12 @@ class EvmWalletEngineTest {
             .put("value", "0x1")
             .put("data", "0x")
         val signed = EvmWalletEngine.signTransaction(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            seedPhrase = mnemonic,
-            network = EvmWalletEngine.network(202555L),
-            tx = tx
+            mnemonic,
+            EvmWalletEngine.network(202555L),
+            tx
         )
         assertTrue(signed.startsWith("0x"))
         assertTrue(signed.length > 100)
-        assertThrows(SecurityException::class.java) {
-            EvmWalletEngine.signTransaction(mnemonic, EvmWalletEngine.network(202555L), tx)
-        }
     }
 
     @Test
@@ -88,34 +80,18 @@ class EvmWalletEngineTest {
     @Test
     fun signsEthSignRawHashWithoutPersonalMessagePrefix() {
         val mnemonic = "test test test test test test test test test test test junk"
-        val signature = EvmWalletEngine.signEthMessage(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            seedPhrase = mnemonic,
-            messageHex = "0x68656c6c6f",
-            networkId = EvmWalletEngine.evmNetworkId(202555L)
-        )
+        val signature = EvmWalletEngine.signEthMessage(mnemonic, "0x68656c6c6f")
         assertTrue(signature.startsWith("0x"))
         assertEquals(132, signature.length)
-        assertThrows(SecurityException::class.java) {
-            EvmWalletEngine.signEthMessage(mnemonic, "0x68656c6c6f", 202555L, "")
-        }
     }
 
     @Test
     fun signsEip712TypedData() {
         val mnemonic = "test test test test test test test test test test test junk"
         val typedData = """{"types":{"EIP712Domain":[{"name":"name","type":"string"},{"name":"version","type":"string"},{"name":"chainId","type":"uint256"}],"Mail":[{"name":"contents","type":"string"}]},"primaryType":"Mail","domain":{"name":"Example","version":"1","chainId":202555},"message":{"contents":"hello"}}"""
-        val signature = EvmWalletEngine.signTypedData(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            seedPhrase = mnemonic,
-            typedDataJson = typedData,
-            networkId = EvmWalletEngine.evmNetworkId(202555L)
-        )
+        val signature = EvmWalletEngine.signTypedData(mnemonic, typedData)
         assertTrue(signature.startsWith("0x"))
         assertEquals(132, signature.length)
-        assertThrows(SecurityException::class.java) {
-            EvmWalletEngine.signTypedData(mnemonic, typedData, 202555L, "")
-        }
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -127,10 +103,9 @@ class EvmWalletEngineTest {
             .put("gas", "0x5208")
             .put("gasPrice", "0x3b9aca00")
         EvmWalletEngine.signTransaction(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            seedPhrase = "test test test test test test test test test test test junk",
-            network = EvmWalletEngine.network(202555L),
-            tx = tx
+            "test test test test test test test test test test test junk",
+            EvmWalletEngine.network(202555L),
+            tx
         )
     }
 
@@ -143,10 +118,9 @@ class EvmWalletEngineTest {
             .put("gas", "0x5208")
             .put("gasPrice", "0x3b9aca00")
         EvmWalletEngine.signTransaction(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            seedPhrase = "test test test test test test test test test test test junk",
-            network = EvmWalletEngine.network(38833L),
-            tx = tx
+            "test test test test test test test test test test test junk",
+            EvmWalletEngine.network(38833L),
+            tx
         )
     }
 }

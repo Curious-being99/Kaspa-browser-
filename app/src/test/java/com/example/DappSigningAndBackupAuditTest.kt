@@ -4,7 +4,6 @@ import com.example.dapp.DappPsktTransaction
 import com.example.dapp.EvmWalletEngine
 import com.example.data.AccountEntity
 import com.example.network.CryptoUtils
-import com.example.network.SigningAuthorizationManager
 import com.example.network.kaspa.KaspaTransactionEngine
 import org.json.JSONArray
 import org.json.JSONObject
@@ -156,35 +155,14 @@ class DappSigningAndBackupAuditTest {
 
         var leakedSignerRef: CryptoUtils.KaspaSighashSigner? = null
         val personalMessage = "Kazium dApp Security Boundary Audit".toByteArray(Charsets.UTF_8)
-        val txReviewHash = requireNotNull(prepared.reviewSummary).reviewHash
-        val msgReviewHash = SigningAuthorizationManager.computeKaspaMsgReview(personalMessage)
         val (signedTxJson, personalSigHex) = CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = safeMnemonic,
             prefix = "kaspa",
             expectedPublicKeyHex = identity.publicKeyHex
         ) { signer ->
             leakedSignerRef = signer
-            val signed = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = txReviewHash
-            ) { ticket ->
-                DappPsktTransaction.signForDapp(prepared, signer, ticket = ticket, networkId = "kaspa")
-            }
-            val msgSig = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = msgReviewHash
-            ) { ticket ->
-                signer.signPersonalMessageAuthorized(ticket, "kaspa", personalMessage)
-            }
-            assertThrows(SecurityException::class.java) {
-                signer.signPersonalMessage(personalMessage)
-            }
+            val signed = DappPsktTransaction.signForDapp(prepared, signer)
+            val msgSig = signer.signPersonalMessage(personalMessage)
             signed to msgSig
         }
 
@@ -203,25 +181,11 @@ class DappSigningAndBackupAuditTest {
 
         val postCloseSigner = requireNotNull(leakedSignerRef)
         assertTrue(postCloseSigner.publicKeyBytes.all { it == 0.toByte() })
-        assertThrows(SecurityException::class.java) {
+        assertThrows(IllegalStateException::class.java) {
             postCloseSigner.signSighash(sighash)
         }
-        assertThrows(SecurityException::class.java) {
+        assertThrows(IllegalStateException::class.java) {
             postCloseSigner.signPersonalMessage(personalMessage)
-        }
-        val postCloseTicket = SigningAuthorizationManager.authorize(
-            SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
-            identity.publicKeyHex,
-            "kaspa",
-            msgReviewHash
-        )
-        try {
-            assertThrows(IllegalStateException::class.java) {
-                postCloseSigner.signPersonalMessageAuthorized(postCloseTicket, "kaspa", personalMessage)
-            }
-        } finally {
-            SigningAuthorizationManager.revoke(postCloseTicket)
         }
         assertFalse(postCloseSigner.publicKeyBytes.contentEquals(identity.publicKeyBytes))
     }
@@ -306,22 +270,13 @@ class DappSigningAndBackupAuditTest {
             identity.publicKeyHex
         )
 
-        val reviewHash = requireNotNull(prepared.reviewSummary).reviewHash
         CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = safeMnemonic,
             prefix = "kaspa",
             passphrase = "mismatch-passphrase"
         ) { wrongSigner ->
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = wrongSigner.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = reviewHash
-            ) { ticket ->
-                assertThrows(IllegalArgumentException::class.java) {
-                    DappPsktTransaction.sign(prepared, wrongSigner, ticket = ticket, networkId = "kaspa")
-                }
+            assertThrows(IllegalArgumentException::class.java) {
+                DappPsktTransaction.sign(prepared, wrongSigner)
             }
         }
     }
@@ -366,25 +321,12 @@ class DappSigningAndBackupAuditTest {
             )
         )
 
-        val partialReviewHash = KaspaTransactionEngine.computeReviewHash(
-            txPartial,
-            entries,
-            inputIndices = listOf(1)
-        )
         CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = safeMnemonic,
             prefix = "kaspa",
             expectedPublicKeyHex = identity.publicKeyHex
         ) { signer ->
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = partialReviewHash
-            ) { ticket ->
-                KaspaTransactionEngine.signUserInputsOnlyAuthorized(txPartial, entries, signer, ticket, "kaspa")
-            }
+            KaspaTransactionEngine.signUserInputsOnly(txPartial, entries, signer)
         }
 
         assertEquals(prefilledCovenantScript, txPartial.inputs[0].signatureScript)
@@ -419,25 +361,13 @@ class DappSigningAndBackupAuditTest {
         )
 
         var closedSigner: CryptoUtils.KaspaSighashSigner? = null
-        val fullReviewHash = KaspaTransactionEngine.computeReviewHash(txFull, fullEntries)
         CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = safeMnemonic,
             prefix = "kaspa",
             expectedPublicKeyHex = identity.publicKeyHex
         ) { signer ->
             closedSigner = signer
-            assertThrows(SecurityException::class.java) {
-                KaspaTransactionEngine.signTransaction(txFull, fullEntries, signer)
-            }
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = fullReviewHash
-            ) { ticket ->
-                KaspaTransactionEngine.signTransactionAuthorized(txFull, fullEntries, signer, ticket, "kaspa")
-            }
+            KaspaTransactionEngine.signTransaction(txFull, fullEntries, signer)
         }
 
         val fullSigScript = txFull.inputs[0].signatureScript
@@ -455,25 +385,8 @@ class DappSigningAndBackupAuditTest {
                 identity.publicKeyBytes
             )
         )
-        val closedTicket = SigningAuthorizationManager.authorize(
-            SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-            SigningAuthorizationManager.OperationType.KASPA_TX,
-            identity.publicKeyHex,
-            "kaspa",
-            fullReviewHash
-        )
-        try {
-            assertThrows(IllegalStateException::class.java) {
-                KaspaTransactionEngine.signTransactionAuthorized(
-                    txFull,
-                    fullEntries,
-                    requireNotNull(closedSigner),
-                    closedTicket,
-                    "kaspa"
-                )
-            }
-        } finally {
-            SigningAuthorizationManager.revoke(closedTicket)
+        assertThrows(IllegalStateException::class.java) {
+            KaspaTransactionEngine.signTransaction(txFull, fullEntries, requireNotNull(closedSigner))
         }
     }
 
@@ -488,28 +401,16 @@ class DappSigningAndBackupAuditTest {
             ) { }
         }
 
-        val migMsg = "Migrate legacy balance".toByteArray(Charsets.UTF_8)
-        val migReviewHash = SigningAuthorizationManager.computeKaspaMsgReview(migMsg)
+        val testHash = ByteArray(32) { 0x5a }
         val sigHex = CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = legacyVectorMnemonic,
             prefix = "kaspa",
             expectedPublicKeyHex = legacyIdentity.publicKeyHex,
             isAuthorizedMigration = true
         ) { signer ->
-            assertThrows(SecurityException::class.java) {
-                signer.signSighash(ByteArray(32) { 0x5a })
-            }
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = migReviewHash
-            ) { ticket ->
-                signer.signPersonalMessageAuthorized(ticket, "kaspa", migMsg)
-            }
+            signer.signSighash(testHash)
         }
-        assertTrue(CryptoUtils.verifyKaspaPersonalMessage(sigHex, migMsg, legacyIdentity.publicKeyBytes))
+        assertTrue(CryptoUtils.verifySchnorrSignature(sigHex, testHash, legacyIdentity.publicKeyBytes))
     }
 
     @Test
@@ -528,50 +429,24 @@ class DappSigningAndBackupAuditTest {
         var leakedSigner: EvmWalletEngine.EvmSigner? = null
         val messageBytes = "EVM Isolation Audit".toByteArray(Charsets.UTF_8)
         val rawHash = ByteArray(32) { 0x3c }
-        val evmNetworkId = EvmWalletEngine.evmNetworkId(202555L)
-        val msgReviewHash = EvmWalletEngine.computePersonalMessageReviewHash(messageBytes)
-        val txReviewHash = EvmWalletEngine.computeTxReviewHash(rawTx, 202555L, expectedAddress)
-        val canonicalTxJson = EvmWalletEngine.rawTransactionToCanonicalJson(rawTx, 202555L, expectedAddress)
-        val (msgSig, txBytes) = EvmWalletEngine.withEphemeralEvmSigner(
+        val signedTuple = EvmWalletEngine.withEphemeralEvmSigner(
             seedPhrase = safeMnemonic,
             expectedAddress = expectedAddress
         ) { signer ->
             leakedSigner = signer
             assertEquals(expectedAddress.lowercase(), signer.address)
-            assertThrows(SecurityException::class.java) { signer.signPrefixedMessage(messageBytes) }
-            assertThrows(SecurityException::class.java) { signer.signRawHash(rawHash) }
-            assertThrows(SecurityException::class.java) { signer.signTransaction(rawTx, 202555L) }
-            val signedMsg = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.EVM_PERSONAL_MSG,
-                walletIdentity = signer.address,
-                networkId = evmNetworkId,
-                reviewHash = msgReviewHash
-            ) { ticket ->
-                signer.signPrefixedMessageAuthorized(ticket, evmNetworkId, messageBytes)
-            }
-            val signedTx = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.EVM_TX,
-                walletIdentity = signer.address,
-                networkId = evmNetworkId,
-                reviewHash = txReviewHash
-            ) { ticket ->
-                signer.signTransactionAuthorized(ticket, evmNetworkId, 202555L, canonicalTxJson)
-            }
-            signedMsg to signedTx
+            val msgSig = signer.signPrefixedMessage(messageBytes)
+            val hashSig = signer.signRawHash(rawHash)
+            val txBytes = signer.signTransaction(rawTx, 202555L)
+            Triple(msgSig, hashSig, txBytes)
         }
 
         assertEquals(
-            EvmWalletEngine.signPersonalMessage(
-                authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                seedPhrase = safeMnemonic,
-                message = "EVM Isolation Audit",
-                networkId = evmNetworkId
-            ),
-            msgSig
+            EvmWalletEngine.signPersonalMessage(safeMnemonic, "EVM Isolation Audit"),
+            signedTuple.first
         )
-        assertTrue(txBytes.isNotEmpty())
+        assertTrue(signedTuple.second.matches(Regex("0x[0-9a-f]{130}")))
+        assertTrue(signedTuple.third.isNotEmpty())
 
         assertThrows(IllegalArgumentException::class.java) {
             EvmWalletEngine.withEphemeralEvmSigner(
@@ -627,26 +502,16 @@ class DappSigningAndBackupAuditTest {
         assertTrue(kaspaId.publicKeyHex.matches(Regex("[0-9a-f]{64}")))
         assertTrue(kaspaId.kaspaAddress.startsWith("kaspa:"))
 
-        val testMsg = "Native Rust boundary audit".toByteArray(Charsets.UTF_8)
-        val kaspaMsgReviewHash = SigningAuthorizationManager.computeKaspaMsgReview(testMsg)
+        val sighash = ByteArray(32) { 0x42 }
         val kaspaSig = CryptoUtils.withEphemeralKaspaSigner(
             seedPhrase = testSeed,
             expectedPublicKeyHex = kaspaId.publicKeyHex
         ) { signer ->
             assertEquals(kaspaId.publicKeyHex, signer.publicKeyHex)
             assertEquals(kaspaId.kaspaAddress, signer.kaspaAddress)
-            assertThrows(SecurityException::class.java) { signer.signSighash(ByteArray(32) { 0x42 }) }
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_PERSONAL_MSG,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspa",
-                reviewHash = kaspaMsgReviewHash
-            ) { ticket ->
-                signer.signPersonalMessageAuthorized(ticket, "kaspa", testMsg)
-            }
+            signer.signSighash(sighash)
         }
-        assertTrue(CryptoUtils.verifyKaspaPersonalMessage(kaspaSig, testMsg, kaspaId.publicKeyBytes))
+        assertTrue(CryptoUtils.verifySchnorrSignature(kaspaSig, sighash, kaspaId.publicKeyBytes))
 
         val evmAddr = EvmWalletEngine.address(testSeed)
         assertTrue(evmAddr.matches(Regex("0x[0-9a-f]{40}")))
@@ -669,37 +534,18 @@ class DappSigningAndBackupAuditTest {
             BigInteger.valueOf(25_000_000_000L)
         )
 
-        val evmNetworkId = EvmWalletEngine.evmNetworkId(202555L)
-        val legacyCanonical = EvmWalletEngine.rawTransactionToCanonicalJson(legacyTx, 202555L, evmAddr)
-        val eipCanonical = EvmWalletEngine.rawTransactionToCanonicalJson(eip1559Tx, 202555L, evmAddr)
-        val legacyReviewHash = EvmWalletEngine.computeTxReviewHash(legacyTx, 202555L, evmAddr)
-        val eipReviewHash = EvmWalletEngine.computeTxReviewHash(eip1559Tx, 202555L, evmAddr)
-        val (signedLegacy, signed1559) = EvmWalletEngine.withEphemeralEvmSigner(
+        val evmHash = ByteArray(32) { 0x7e }
+        val (evmSig, signedLegacy, signed1559) = EvmWalletEngine.withEphemeralEvmSigner(
             seedPhrase = testSeed,
             expectedAddress = evmAddr
         ) { signer ->
             assertEquals(evmAddr.lowercase(), signer.address.lowercase())
-            assertThrows(SecurityException::class.java) { signer.signRawHash(ByteArray(32) { 0x7e }) }
-            val leg = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.EVM_TX,
-                walletIdentity = signer.address,
-                networkId = evmNetworkId,
-                reviewHash = legacyReviewHash
-            ) { ticket ->
-                signer.signTransactionAuthorized(ticket, evmNetworkId, 202555L, legacyCanonical)
-            }
-            val eip = SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.EVM_TX,
-                walletIdentity = signer.address,
-                networkId = evmNetworkId,
-                reviewHash = eipReviewHash
-            ) { ticket ->
-                signer.signTransactionAuthorized(ticket, evmNetworkId, 202555L, eipCanonical)
-            }
-            leg to eip
+            val sig = signer.signRawHash(evmHash)
+            val leg = signer.signTransaction(legacyTx, 202555L)
+            val eip = signer.signTransaction(eip1559Tx, 202555L)
+            Triple(sig, leg, eip)
         }
+        assertTrue(evmSig.matches(Regex("0x[0-9a-f]{130}")))
 
         val decodedLegacy = org.web3j.crypto.TransactionDecoder.decode(org.web3j.utils.Numeric.toHexString(signedLegacy))
                 as org.web3j.crypto.SignedRawTransaction
@@ -715,25 +561,8 @@ class DappSigningAndBackupAuditTest {
         val safeMnemonic = CryptoUtils.generateMnemonic()
         val network = EvmWalletEngine.network(202555L)
         val passphrase = "audit-bip39-passphrase"
-        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
-        val expectedAddress = EvmWalletEngine.addressBytes(safeMnemonic, passphraseBytes)
+        val expectedAddress = EvmWalletEngine.address(safeMnemonic, passphrase)
         val recipient = "0x3333333333333333333333333333333333333333"
-
-        // Derive Web3j reference credentials directly from BIP-39/BIP-44 in test scope
-        val bip39Seed = org.web3j.crypto.MnemonicUtils.generateSeed(safeMnemonic, passphrase)
-        val master = org.web3j.crypto.Bip32ECKeyPair.generateKeyPair(bip39Seed)
-        val path = intArrayOf(
-            44 or org.web3j.crypto.Bip32ECKeyPair.HARDENED_BIT,
-            60 or org.web3j.crypto.Bip32ECKeyPair.HARDENED_BIT,
-            0 or org.web3j.crypto.Bip32ECKeyPair.HARDENED_BIT,
-            0,
-            0
-        )
-        val refCreds = org.web3j.crypto.Credentials.create(org.web3j.crypto.Bip32ECKeyPair.deriveKeyPair(master, path))
-        java.util.Arrays.fill(bip39Seed, 0.toByte())
-        assertThrows(SecurityException::class.java) {
-            EvmWalletEngine.credentials(safeMnemonic, passphrase)
-        }
 
         // 1. Legacy type-0 tx with nullable optional fields ("data": null, "value": null, "chainId": null)
         val legacyJson = JSONObject()
@@ -747,12 +576,12 @@ class DappSigningAndBackupAuditTest {
             .put("chainId", JSONObject.NULL)
 
         val signedLegacyHex = EvmWalletEngine.signTransaction(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
             seedPhrase = safeMnemonic,
             network = network,
             tx = legacyJson,
-            passphraseBytes = passphraseBytes
+            passphrase = passphrase
         )
+        val refCreds = EvmWalletEngine.credentials(safeMnemonic, passphrase)
         val refLegacyRaw = RawTransaction.createTransaction(
             BigInteger.valueOf(3L),
             BigInteger.valueOf(20_000_000_000L),
@@ -793,11 +622,10 @@ class DappSigningAndBackupAuditTest {
             .put("type", "0x2")
 
         val signed1559Hex = EvmWalletEngine.signTransaction(
-            authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
             seedPhrase = "",
             network = network,
             tx = eip1559Json,
-            passphraseBytes = passphraseBytes,
+            passphrase = passphrase,
             account = account
         )
         val ref1559Raw = RawTransaction.createTransaction(
@@ -841,68 +669,34 @@ class DappSigningAndBackupAuditTest {
         )
         assertThrows(IllegalStateException::class.java) {
             EvmWalletEngine.signTransaction(
-                authReceipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
                 seedPhrase = "",
                 network = network,
                 tx = legacyJson.put("from", EvmWalletEngine.address(legacyVectorMnemonic)),
                 account = legacyAccount
             )
         }
-        passphraseBytes.fill(0)
     }
 
     @Test
     fun kaspaSignTransactionVerifiesAgainstDerivedIdentityAndPassphrase() {
         val safeMnemonic = CryptoUtils.generateMnemonic()
         val passphrase = "kaspa-audit-passphrase"
-        val passBytes = passphrase.toByteArray(Charsets.UTF_8)
         val identity = CryptoUtils.deriveKaspaPublicIdentity(
             seedPhrase = safeMnemonic,
             prefix = "kaspatest",
             passphrase = passphrase
         )
-        assertThrows(SecurityException::class.java) {
-            CryptoUtils.signTransaction("""{"version":0}""", safeMnemonic, passphrase)
-        }
-        val senderScript = KaspaTransactionEngine.decodeAddressToScriptPublicKey(identity.kaspaAddress)
-        val entry = KaspaTransactionEngine.KaspaUtxoEntry(10_000_000L, senderScript)
-        val tx = KaspaTransactionEngine.KaspaTransaction(
-            version = 0,
-            inputs = listOf(
-                KaspaTransactionEngine.KaspaTransactionInput(
-                    KaspaTransactionEngine.KaspaOutpoint("aa".repeat(32), 0L)
-                )
-            ),
-            outputs = listOf(KaspaTransactionEngine.KaspaTransactionOutput(9_900_000L, senderScript))
-        )
-        val reviewHash = KaspaTransactionEngine.computeReviewHash(tx, listOf(entry))
-        CryptoUtils.withEphemeralKaspaSignerBytes(
-            seedPhrase = safeMnemonic,
-            prefix = "kaspatest",
-            passphraseBytes = passBytes,
-            expectedPublicKeyHex = identity.publicKeyHex
-        ) { signer ->
-            SigningAuthorizationManager.withTicket(
-                receipt = SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                opType = SigningAuthorizationManager.OperationType.KASPA_TX,
-                walletIdentity = signer.publicKeyHex,
-                networkId = "kaspatest",
-                reviewHash = reviewHash
-            ) { ticket ->
-                KaspaTransactionEngine.signTransactionAuthorized(tx, listOf(entry), signer, ticket, "kaspatest")
-            }
-        }
-        val sigHex = tx.inputs[0].signatureScript.substring(2, 130)
-        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(tx, 0, KaspaTransactionEngine.SIGHASH_ALL, entry)
-        assertTrue(CryptoUtils.verifySchnorrSignature(sigHex, sighash, identity.publicKeyBytes))
+        val txPayload = """{"version":0,"inputs":[{"txId":"${"aa".repeat(32)}","index":0}],"amount":100000000}"""
+        val sigHex = CryptoUtils.signTransaction(txPayload, safeMnemonic, passphrase)
+        assertEquals(128, sigHex.length)
+        assertTrue(CryptoUtils.verifyTransaction(txPayload, sigHex, identity.publicKeyBytes))
 
         val wrongIdentity = CryptoUtils.deriveKaspaPublicIdentity(
             seedPhrase = safeMnemonic,
             prefix = "kaspatest",
             passphrase = ""
         )
-        assertFalse(CryptoUtils.verifySchnorrSignature(sigHex, sighash, wrongIdentity.publicKeyBytes))
-        passBytes.fill(0)
+        assertFalse(CryptoUtils.verifyTransaction(txPayload, sigHex, wrongIdentity.publicKeyBytes))
     }
 
     @Test

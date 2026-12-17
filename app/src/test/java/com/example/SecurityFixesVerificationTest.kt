@@ -53,29 +53,11 @@ class SecurityFixesVerificationTest {
                     )
                 )
             )
-            val networkId = "kaspatest"
-            val reviewHash = com.example.network.kaspa.KaspaTransactionEngine.computeReviewHash(transaction, listOf(entry))
-            CryptoUtils.withEphemeralKaspaSigner(
-                seedPhrase = mnemonic,
-                prefix = "kaspatest",
-                isAuthorizedMigration = true
-            ) { signer ->
-                com.example.network.SigningAuthorizationManager.withTicket(
-                    receipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                    opType = com.example.network.SigningAuthorizationManager.OperationType.KASPA_TX,
-                    walletIdentity = signer.publicKeyHex,
-                    networkId = networkId,
-                    reviewHash = reviewHash
-                ) { ticket ->
-                    com.example.network.kaspa.KaspaTransactionEngine.signTransactionAuthorized(
-                        tx = transaction,
-                        utxoEntries = listOf(entry),
-                        signer = signer,
-                        ticket = ticket,
-                        networkId = networkId
-                    )
-                }
-            }
+            com.example.network.kaspa.KaspaTransactionEngine.signTransaction(
+                transaction,
+                listOf(entry),
+                sender.privateKey
+            )
             val signedMass = com.example.network.kaspa.KaspaTransactionEngine.calculateMass(
                 transaction,
                 listOf(inputAmount)
@@ -552,15 +534,9 @@ class SecurityFixesVerificationTest {
     @Test
     fun evmWalletEngineRefusesSigningForLegacySeed() {
         val legacyPhrase = List(12) { "cable" }.joinToString(" ")
-        val networkId = com.example.dapp.EvmWalletEngine.evmNetworkId(202555L)
         var personalBlocked = false
         try {
-            com.example.dapp.EvmWalletEngine.signPersonalMessage(
-                authReceipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                seedPhrase = legacyPhrase,
-                message = "hello",
-                networkId = networkId
-            )
+            com.example.dapp.EvmWalletEngine.signPersonalMessage(legacyPhrase, "hello")
         } catch (_: IllegalStateException) {
             personalBlocked = true
         }
@@ -568,12 +544,7 @@ class SecurityFixesVerificationTest {
 
         var rawBlocked = false
         try {
-            com.example.dapp.EvmWalletEngine.signEthMessage(
-                authReceipt = com.example.network.SigningAuthorizationManager.issueBiometricOrDeviceCredentialReceipt(),
-                seedPhrase = legacyPhrase,
-                messageHex = "0x" + "11".repeat(32),
-                networkId = networkId
-            )
+            com.example.dapp.EvmWalletEngine.signEthMessage(legacyPhrase, "0x" + "11".repeat(32))
         } catch (_: IllegalStateException) {
             rawBlocked = true
         }

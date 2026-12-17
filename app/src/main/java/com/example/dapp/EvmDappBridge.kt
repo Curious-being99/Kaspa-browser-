@@ -6,13 +6,9 @@ import android.os.Looper
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
-import androidx.lifecycle.viewModelScope
-import com.example.network.SigningAuthorizationManager
 import com.example.viewmodel.DecentralViewModel
-import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import org.web3j.utils.Numeric
 import java.math.BigInteger
 import java.net.URI
 import java.util.Locale
@@ -54,44 +50,32 @@ internal object EvmDappBridge {
                 val account = viewModel.activeAccount.value
                 val seedPhrase = account?.seedPhrase.orEmpty()
                 val accountId = account?.did?.takeIf { it.isNotBlank() } ?: account?.handle.orEmpty()
-                val expectedPub = account?.publicKeyHex?.trim()?.removePrefix("0x")?.removePrefix("0X")?.lowercase().orEmpty()
-                fun <T> withVerifiedEvmPassphraseBytes(block: (ByteArray) -> T): T {
-                    val verifyAndRun: (ByteArray) -> T = { pBytes ->
-                        if (seedPhrase.isNotBlank() && expectedPub.matches(Regex("[0-9a-f]{64}"))) {
-                            val derivedIdentity = com.example.network.CryptoUtils.deriveKaspaPublicIdentityBytes(
-                                seedPhrase = seedPhrase,
-                                prefix = "kaspa",
-                                passphraseBytes = pBytes
+                val passphraseLoad = runCatching {
+                    val loaded = if (accountId.isBlank()) "" else EvmPassphraseVault.load(context, accountId)
+                    val expectedPub = account?.publicKeyHex?.trim()?.removePrefix("0x")?.removePrefix("0X")?.lowercase().orEmpty()
+                    if (seedPhrase.isNotBlank() && expectedPub.matches(Regex("[0-9a-f]{64}"))) {
+                        val derivedIdentity = com.example.network.CryptoUtils.deriveKaspaPublicIdentity(
+                            seedPhrase = seedPhrase,
+                            prefix = "kaspa",
+                            passphrase = loaded
+                        )
+                        val matches = derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
+                        java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
+                        if (!matches) {
+                            throw IllegalStateException(
+                                "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
                             )
-                            val matches = derivedIdentity.publicKeyHex.equals(expectedPub, ignoreCase = true)
-                            java.util.Arrays.fill(derivedIdentity.publicKeyBytes, 0.toByte())
-                            if (!matches) {
-                                throw IllegalStateException(
-                                    "This wallet uses a BIP-39 passphrase that is not unlocked on this device. Enter it in Wallet -> Manage -> BIP-39 Passphrase."
-                                )
-                            }
-                        }
-                        block(pBytes)
-                    }
-                    return if (accountId.isBlank()) {
-                        verifyAndRun(ByteArray(0))
-                    } else {
-                        EvmPassphraseVault.withDecryptedPassphraseBytes(context, accountId, verifyAndRun)
-                    }
-                }
-                val evmAddressLoad = if (seedPhrase.isBlank()) {
-                    Result.success("")
-                } else {
-                    runCatching {
-                        withVerifiedEvmPassphraseBytes { pBytes ->
-                            EvmWalletEngine.addressBytes(seedPhrase, pBytes)
                         }
                     }
+                    loaded
                 }
-                val passphraseError = evmAddressLoad.exceptionOrNull()?.message
+                val passphrase = passphraseLoad.getOrDefault("")
+                val passphraseError = passphraseLoad.exceptionOrNull()?.message
                     ?: "Saved BIP-39 passphrase is unavailable. Open Wallet -> Manage -> BIP-39 Passphrase."
                 val standardMnemonic = runCatching { EvmWalletEngine.isStandardMnemonic(seedPhrase) }.getOrDefault(false)
-                val currentEvmAddress = evmAddressLoad.getOrDefault("")
+                val currentEvmAddress = if (seedPhrase.isNotBlank() && passphraseLoad.isSuccess) {
+                    runCatching { EvmWalletEngine.address(seedPhrase, passphrase) }.getOrDefault("")
+                } else ""
                 val legacyPhraseUnconfirmed = seedPhrase.isNotBlank() && !standardMnemonic &&
                     !runCatching {
                         EvmPassphraseVault.isLegacyPhraseConfirmed(context, accountId, currentEvmAddress)
@@ -167,7 +151,7 @@ internal object EvmDappBridge {
                         respond(code = 4100, error = "Review and confirm the derived legacy EVM address in wallet settings before connecting dApps")
                         return
                     }
-                    if (evmAddressLoad.isFailure) {
+                    if (passphraseLoad.isFailure) {
                         respond(code = 4100, error = passphraseError)
                         return
                     }
@@ -188,7 +172,7 @@ internal object EvmDappBridge {
                         }
                         return
                     }
-                    val evmAddress = evmAddressLoad.getOrElse { e ->
+                    val evmAddress = try { EvmWalletEngine.address(seedPhrase, passphrase) } catch (e: Throwable) {
                         respond(code = 4100, error = e.message ?: "EVM account derivation failed")
                         return
                     }
@@ -241,9 +225,10 @@ internal object EvmDappBridge {
                     "eth_requestAccounts" -> requestConnection()
                     "eth_accounts" -> {
                         if (legacyPhraseUnconfirmed) respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before connecting dApps")
-                        else if (evmAddressLoad.isFailure) respond(code = 4100, error = passphraseError)
+                        else if (passphraseLoad.isFailure) respond(code = 4100, error = passphraseError)
                         else if (!connected || seedPhrase.isBlank()) respond(JSONArray())
-                        else respond(JSONArray().put(currentEvmAddress))
+                        else try { respond(JSONArray().put(EvmWalletEngine.address(seedPhrase, passphrase))) }
+                        catch (e: Throwable) { respond(code = 4100, error = e.message ?: "EVM account unavailable") }
                     }
                     "eth_chainId" -> respond(chain.chainIdHex)
                     "net_version" -> respond(chain.chainId.toString())
@@ -300,7 +285,7 @@ internal object EvmDappBridge {
                             respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before signing")
                             return@addWebMessageListener
                         }
-                        if (evmAddressLoad.isFailure) {
+                        if (passphraseLoad.isFailure) {
                             respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
@@ -310,7 +295,7 @@ internal object EvmDappBridge {
                         }
                         val messageHex = params.optString(0)
                         val requestedAddress = params.optString(1).lowercase(Locale.ROOT)
-                        val address = evmAddressLoad.getOrElse { e ->
+                        val address = try { EvmWalletEngine.address(seedPhrase, passphrase) } catch (e: Throwable) {
                             respond(code = 4100, error = e.message ?: "EVM account unavailable")
                             return@addWebMessageListener
                         }
@@ -331,55 +316,14 @@ internal object EvmDappBridge {
                                 message = messageText,
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    viewModel.viewModelScope.launch {
-                                        try {
-                                            val reviewHash = try {
-                                                SigningAuthorizationManager.computeEvmMsgReview(
-                                                    SigningAuthorizationManager.OP_EVM_PERSONAL_MSG,
-                                                    messageBytes,
-                                                    chain.chainId,
-                                                    address
-                                                )
-                                            } finally {
-                                                messageBytes.fill(0)
-                                            }
-                                            val ticket = viewModel.authorizeSigningOperation(
-                                                uiContext = context,
-                                                title = "Sign Personal Message",
-                                                subtitle = "Origin: $origin",
-                                                opType = SigningAuthorizationManager.OP_EVM_PERSONAL_MSG,
-                                                walletIdentity = address,
-                                                networkId = SigningAuthorizationManager.canonicalEvmNetworkId(chain.chainId),
-                                                reviewHash = reviewHash,
-                                                origin = origin
-                                            )
-                                            executor.execute {
-                                                try {
-                                                    val sig = withVerifiedEvmPassphraseBytes { pBytes ->
-                                                        EvmWalletEngine.signPersonalMessageHex(
-                                                            seedPhrase = seedPhrase,
-                                                            messageHex = messageHex,
-                                                            chainId = chain.chainId,
-                                                            authorization = ticket,
-                                                            passphraseBytes = pBytes,
-                                                            account = account
-                                                        )
-                                                    }
-                                                    mainHandler.post { respond(sig) }
-                                                } catch (e: Throwable) {
-                                                    mainHandler.post { respond(code = -32603, error = e.message ?: "Signing failed") }
-                                                } finally {
-                                                    ticket.revokeAndWipe()
-                                                }
-                                            }
-                                        } catch (e: Throwable) {
-                                            messageBytes.fill(0)
-                                            respond(code = 4001, error = e.message ?: "User rejected message signature")
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try { val sig = EvmWalletEngine.signPersonalMessageHex(seedPhrase, messageHex, passphrase, account); mainHandler.post { respond(sig) } }
+                                            catch (e: Throwable) { mainHandler.post { respond(code = -32603, error = e.message ?: "Signing failed") } }
                                         }
                                     }
                                 },
                                 onReject = {
-                                    messageBytes.fill(0)
                                     viewModel.dappPromptState.value = null
                                     respond(code = 4001, error = "User rejected message signature")
                                 }
@@ -395,7 +339,7 @@ internal object EvmDappBridge {
                             respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before signing")
                             return@addWebMessageListener
                         }
-                        if (evmAddressLoad.isFailure) {
+                        if (passphraseLoad.isFailure) {
                             respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
@@ -405,7 +349,7 @@ internal object EvmDappBridge {
                         }
                         val requestedAddress = params.optString(0).lowercase(Locale.ROOT)
                         val messageHex = params.optString(1)
-                        val address = evmAddressLoad.getOrElse { e ->
+                        val address = try { EvmWalletEngine.address(seedPhrase, passphrase) } catch (e: Throwable) {
                             respond(code = 4100, error = e.message ?: "EVM account unavailable")
                             return@addWebMessageListener
                         }
@@ -423,50 +367,14 @@ internal object EvmDappBridge {
                                 message = "Raw-hash signature request:\n$messageHex",
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    viewModel.viewModelScope.launch {
-                                        try {
-                                            val msgBytes = Numeric.hexStringToByteArray(messageHex)
-                                            val reviewHash = try {
-                                                SigningAuthorizationManager.computeEvmMsgReview(
-                                                    SigningAuthorizationManager.OP_EVM_ETH_SIGN,
-                                                    msgBytes,
-                                                    chain.chainId,
-                                                    address
-                                                )
-                                            } finally {
-                                                msgBytes.fill(0)
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try {
+                                                val signature = EvmWalletEngine.signEthMessage(seedPhrase, messageHex, passphrase, account)
+                                                mainHandler.post { respond(signature) }
+                                            } catch (e: Throwable) {
+                                                mainHandler.post { respond(code = -32603, error = e.message ?: "eth_sign failed") }
                                             }
-                                            val ticket = viewModel.authorizeSigningOperation(
-                                                uiContext = context,
-                                                title = "eth_sign Message",
-                                                subtitle = "Origin: $origin",
-                                                opType = SigningAuthorizationManager.OP_EVM_ETH_SIGN,
-                                                walletIdentity = address,
-                                                networkId = SigningAuthorizationManager.canonicalEvmNetworkId(chain.chainId),
-                                                reviewHash = reviewHash,
-                                                origin = origin
-                                            )
-                                            executor.execute {
-                                                try {
-                                                    val signature = withVerifiedEvmPassphraseBytes { pBytes ->
-                                                        EvmWalletEngine.signEthMessage(
-                                                            seedPhrase = seedPhrase,
-                                                            messageHex = messageHex,
-                                                            chainId = chain.chainId,
-                                                            authorization = ticket,
-                                                            passphraseBytes = pBytes,
-                                                            account = account
-                                                        )
-                                                    }
-                                                    mainHandler.post { respond(signature) }
-                                                } catch (e: Throwable) {
-                                                    mainHandler.post { respond(code = -32603, error = e.message ?: "eth_sign failed") }
-                                                } finally {
-                                                    ticket.revokeAndWipe()
-                                                }
-                                            }
-                                        } catch (e: Throwable) {
-                                            respond(code = 4001, error = e.message ?: "User rejected eth_sign")
                                         }
                                     }
                                 },
@@ -486,7 +394,7 @@ internal object EvmDappBridge {
                             respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before signing")
                             return@addWebMessageListener
                         }
-                        if (evmAddressLoad.isFailure) {
+                        if (passphraseLoad.isFailure) {
                             respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
@@ -500,7 +408,7 @@ internal object EvmDappBridge {
                             respond(code = -32602, error = "Typed-data payload is empty or too large")
                             return@addWebMessageListener
                         }
-                        val address = evmAddressLoad.getOrElse { e ->
+                        val address = try { EvmWalletEngine.address(seedPhrase, passphrase) } catch (e: Throwable) {
                             respond(code = 4100, error = e.message ?: "EVM account unavailable")
                             return@addWebMessageListener
                         }
@@ -556,49 +464,14 @@ internal object EvmDappBridge {
                                 message = "EIP-712 Typed Data:\n$typedData",
                                 onApprove = {
                                     viewModel.dappPromptState.value = null
-                                    viewModel.viewModelScope.launch {
-                                        try {
-                                            val typedBytes = typedData.toByteArray(Charsets.UTF_8)
-                                            val reviewSummary = try {
-                                                SigningAuthorizationManager.computeEvmTypedDataReview(
-                                                    typedBytes,
-                                                    chain.chainId,
-                                                    address
-                                                )
-                                            } finally {
-                                                typedBytes.fill(0)
+                                    ensureUnlocked {
+                                        executor.execute {
+                                            try {
+                                                val signature = EvmWalletEngine.signTypedData(seedPhrase, typedData, passphrase, account)
+                                                mainHandler.post { respond(signature) }
+                                            } catch (e: Throwable) {
+                                                mainHandler.post { respond(code = -32603, error = e.message ?: "Typed-data signing failed") }
                                             }
-                                            val ticket = viewModel.authorizeSigningOperation(
-                                                uiContext = context,
-                                                title = "Sign Typed Data (EIP-712)",
-                                                subtitle = "Origin: $origin",
-                                                opType = SigningAuthorizationManager.OP_EVM_TYPED_DATA,
-                                                walletIdentity = address,
-                                                networkId = SigningAuthorizationManager.canonicalEvmNetworkId(chain.chainId),
-                                                reviewHash = reviewSummary.reviewHash,
-                                                origin = origin
-                                            )
-                                            executor.execute {
-                                                try {
-                                                    val signature = withVerifiedEvmPassphraseBytes { pBytes ->
-                                                        EvmWalletEngine.signTypedData(
-                                                            seedPhrase = seedPhrase,
-                                                            typedDataJson = typedData,
-                                                            chainId = chain.chainId,
-                                                            authorization = ticket,
-                                                            passphraseBytes = pBytes,
-                                                            account = account
-                                                        )
-                                                    }
-                                                    mainHandler.post { respond(signature) }
-                                                } catch (e: Throwable) {
-                                                    mainHandler.post { respond(code = -32603, error = e.message ?: "Typed-data signing failed") }
-                                                } finally {
-                                                    ticket.revokeAndWipe()
-                                                }
-                                            }
-                                        } catch (e: Throwable) {
-                                            respond(code = 4001, error = e.message ?: "User rejected typed-data signature")
                                         }
                                     }
                                 },
@@ -618,7 +491,7 @@ internal object EvmDappBridge {
                             respond(code = 4100, error = "Confirm the legacy EVM address in wallet settings before signing")
                             return@addWebMessageListener
                         }
-                        if (evmAddressLoad.isFailure) {
+                        if (passphraseLoad.isFailure) {
                             respond(code = 4100, error = passphraseError)
                             return@addWebMessageListener
                         }
@@ -664,7 +537,7 @@ internal object EvmDappBridge {
                         }
                         executor.execute {
                             try {
-                                val address = evmAddressLoad.getOrThrow()
+                                val address = EvmWalletEngine.address(seedPhrase, passphrase)
                                 val tx = JSONObject(txInput.toString())
                                 listOf("nonce", "gas", "gasLimit", "gasPrice", "maxFeePerGas", "maxPriorityFeePerGas", "value", "type", "chainId", "data", "input")
                                     .forEach { key ->
@@ -739,54 +612,22 @@ internal object EvmDappBridge {
                                         walletBalanceKas = DappBalanceEvaluator.formatWei(nativeBalance, chain.currency),
                                         onApprove = {
                                             viewModel.dappPromptState.value = null
-                                            viewModel.viewModelScope.launch {
-                                                try {
-                                                    val rawTx = EvmWalletEngine.prepareTransaction(address, chain, tx)
-                                                    val reviewSummary = SigningAuthorizationManager.computeEvmTxReview(
-                                                        rawTx = rawTx,
-                                                        chainId = chain.chainId,
-                                                        fromAddress = address
-                                                    )
-                                                    val ticket = viewModel.authorizeSigningOperation(
-                                                        uiContext = context,
-                                                        title = if (method == "eth_signTransaction") "Sign EVM Transaction" else "Send EVM Transaction",
-                                                        subtitle = "Origin: $origin",
-                                                        opType = SigningAuthorizationManager.OP_EVM_TX,
-                                                        walletIdentity = address,
-                                                        networkId = SigningAuthorizationManager.canonicalEvmNetworkId(chain.chainId),
-                                                        reviewHash = reviewSummary.reviewHash,
-                                                        origin = origin
-                                                    )
-                                                    executor.execute {
-                                                        try {
-                                                            val raw = withVerifiedEvmPassphraseBytes { pBytes ->
-                                                                EvmWalletEngine.signPreparedTransaction(
-                                                                    seedPhrase = seedPhrase,
-                                                                    network = chain,
-                                                                    rawTx = rawTx,
-                                                                    expectedSenderAddress = address,
-                                                                    authorization = ticket,
-                                                                    passphraseBytes = pBytes,
-                                                                    account = account
-                                                                )
+                                            ensureUnlocked {
+                                                executor.execute {
+                                                    try {
+                                                        val raw = EvmWalletEngine.signTransaction(seedPhrase, chain, tx, passphrase, account)
+                                                        if (method == "eth_signTransaction") {
+                                                            mainHandler.post { respond(raw) }
+                                                        } else {
+                                                            val hash = rpc(chain, "eth_sendRawTransaction", JSONArray().put(raw))
+                                                            mainHandler.post {
+                                                                viewModel.triggerPostSwapRefresh()
+                                                                respond(hash)
                                                             }
-                                                            if (method == "eth_signTransaction") {
-                                                                mainHandler.post { respond(raw) }
-                                                            } else {
-                                                                val hash = rpc(chain, "eth_sendRawTransaction", JSONArray().put(raw))
-                                                                mainHandler.post {
-                                                                    viewModel.triggerPostSwapRefresh()
-                                                                    respond(hash)
-                                                                }
-                                                            }
-                                                        } catch (e: Throwable) {
-                                                            mainHandler.post { respond(code = -32603, error = e.message ?: "Transaction signing or submission failed") }
-                                                        } finally {
-                                                            ticket.revokeAndWipe()
                                                         }
+                                                    } catch (e: Throwable) {
+                                                        mainHandler.post { respond(code = -32603, error = e.message ?: "Transaction signing or submission failed") }
                                                     }
-                                                } catch (e: Throwable) {
-                                                    respond(code = 4001, error = e.message ?: "User rejected transaction")
                                                 }
                                             }
                                         },
