@@ -98,9 +98,20 @@ pub fn generate_and_submit(
 
         let operation = async {
             processor.start().await.map_err(|error| format!("Unable to start official UtxoProcessor: {error}"))?;
-            let daa_score = processor.current_daa_score();
+            let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if let Some(score) = processor.current_daa_score() {
+                        if processor.is_synced() {
+                            break score;
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .map_err(|_| "Timed out waiting for the official UtxoProcessor to connect and synchronize".to_string())?;
             context
-                .scan_and_register_addresses(vec![sender.clone()], daa_score)
+                .scan_and_register_addresses(vec![sender.clone()], Some(daa_score))
                 .await
                 .map_err(|error| format!("Official UTXO scan/maturity initialization failed: {error}"))?;
 
@@ -174,17 +185,17 @@ mod tests {
 
     #[test]
     fn rejects_zero_amount_before_network_access() {
-        let address = Address::try_from("kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju").unwrap();
+        let address = Address::try_from("kaspa:qrdqp4ngc5xnggrd6j7j2rl9f6gc8686zdzpgc7vahj0sg4py82svf4dr4c8a").unwrap();
         let signer = NativeKaspaSigner::new(address, [1u8; 32]);
-        let result = generate_and_submit(signer, "mainnet", "kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju", 0, 1.0);
+        let result = generate_and_submit(signer, "mainnet", "kaspa:qrdqp4ngc5xnggrd6j7j2rl9f6gc8686zdzpgc7vahj0sg4py82svf4dr4c8a", 0, 1.0);
         assert!(result.unwrap_err().contains("greater than zero"));
     }
 
     #[test]
     fn rejects_invalid_fee_before_network_access() {
-        let address = Address::try_from("kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju").unwrap();
+        let address = Address::try_from("kaspa:qrdqp4ngc5xnggrd6j7j2rl9f6gc8686zdzpgc7vahj0sg4py82svf4dr4c8a").unwrap();
         let signer = NativeKaspaSigner::new(address, [1u8; 32]);
-        let result = generate_and_submit(signer, "mainnet", "kaspa:qqz22l98sf8jun72rwh5rqe2tm8lhwtdxdmynrz4ypwak427qed5juktjt7ju", 1, f64::NAN);
+        let result = generate_and_submit(signer, "mainnet", "kaspa:qrdqp4ngc5xnggrd6j7j2rl9f6gc8686zdzpgc7vahj0sg4py82svf4dr4c8a", 1, f64::NAN);
         assert!(result.unwrap_err().contains("finite positive"));
     }
 }
