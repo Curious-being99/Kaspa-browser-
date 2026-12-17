@@ -20,9 +20,9 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 type HmacSha512 = Hmac<Sha512>;
 
 const KASPA_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
-const SESSION_TTL: Duration = Duration::from_secs(300);
+const SESSION_TTL: Duration = Duration::from_secs(30);
 const MAX_ACTIVE_SESSIONS: usize = 64;
-const TICKET_TTL: Duration = Duration::from_secs(60);
+const TICKET_TTL: Duration = Duration::from_secs(30);
 const MAX_ACTIVE_TICKETS: usize = 128;
 
 pub const OP_KASPA_TX: i32 = 1;
