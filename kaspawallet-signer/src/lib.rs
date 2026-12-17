@@ -84,6 +84,11 @@ fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
 pub fn signer_from_session(handle: i64) -> Result<NativeKaspaSigner, &'static str> {
     let store = session_store().lock().map_err(|_| "Native signer session store is unavailable")?;
     let session = store.get(&handle).ok_or("Native signer session is missing or expired")?;
+    if session.created_at.elapsed() >= SESSION_TTL {
+        drop(store);
+        close_session(handle);
+        return Err("Native signing session has expired");
+    }
     match &session.kind {
         SessionKind::Kaspa { scalar, address, .. } => {
             let parsed_address = kaspa_addresses::Address::try_from(address.as_str())
