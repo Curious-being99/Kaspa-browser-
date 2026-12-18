@@ -414,7 +414,7 @@ pub fn prepare_full_balance(
                 return Err("Native full-balance session id exhausted".into());
             }
             let session = PreparedFullBalanceNative {
-                pending, client: client.clone(), processor, context,
+                pending, client: client.clone(), processor: processor.clone(), context: context.clone(),
             };
             prepared_full_balance_sessions().lock()
                 .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
