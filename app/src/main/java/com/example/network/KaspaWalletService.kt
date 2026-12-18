@@ -1253,10 +1253,11 @@ class KaspaWalletService(
                 val feeSompi = result[1].toLong()
                 val mass = result[2].toLong()
                 val inputCount = result[3].toLong()
+                val outputSompi = result[4].toLong()
                 val txItem = KaspaTransactionItem(
                     txId = txId,
                     blockTime = System.currentTimeMillis(),
-                    amountKas = 0.0,
+                    amountKas = outputSompi / 100_000_000.0,
                     type = "COMPOUND",
                     isAccepted = false,
                     feeKas = feeSompi / 100_000_000.0,
