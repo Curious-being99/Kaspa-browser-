@@ -473,6 +473,45 @@ pub fn authenticate_reference_cell(
     Ok(state)
 }
 
+/// A token cell whose redeem program has been authenticated against its exact
+/// node-selected UTXO. The outpoint is retained beside the decoded state so a
+/// caller cannot accidentally reorder states independently of their inputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthenticatedKcc20Cell {
+    pub outpoint: TransactionOutpoint,
+    pub state: Kcc20State,
+}
+
+/// Authenticate every selected reference-template token cell as one bounded
+/// batch. Each tuple is (node-selected outpoint, node UTXO entry, recovered
+/// redeem program). Programs are deliberately supplied per outpoint: a single
+/// leader program must never be reused to authenticate unrelated token cells.
+///
+/// This function does not discover historical redeem programs. Callers must
+/// recover each program from the chain's spend history and bind it to the
+/// matching outpoint before calling; missing or duplicate cells fail closed.
+pub fn authenticate_reference_cells(
+    cells: &[(TransactionOutpoint, UtxoEntry, Vec<u8>)],
+    expected_family_id: &Hash,
+) -> Result<Vec<AuthenticatedKcc20Cell>> {
+    if cells.is_empty() || cells.len() > DEFAULT_MAX_TOKEN_INPUTS {
+        return Err(Kcc20Error::InvalidInputCount);
+    }
+
+    let mut authenticated = Vec::with_capacity(cells.len());
+    for (index, (outpoint, entry, program)) in cells.iter().enumerate() {
+        if cells[..index].iter().any(|(prior, _, _)| prior == outpoint) {
+            return Err(Kcc20Error::InvalidCovenantBinding);
+        }
+        let state = authenticate_reference_cell(program, entry, expected_family_id)?;
+        authenticated.push(AuthenticatedKcc20Cell {
+            outpoint: outpoint.clone(),
+            state,
+        });
+    }
+    Ok(authenticated)
+}
+
 /// Enforce KIP-20 family input ordering and exact ordered continuation bindings.
 /// The caller supplies the output indexes decoded from the leader's transfer
 /// next_states; any extra/missing/reordered family continuation fails closed.
