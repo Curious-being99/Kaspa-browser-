@@ -7,7 +7,7 @@ use kaspa_addresses::Address;
 use kaspa_consensus_core::network::NetworkId;
 use kaspa_wallet_core::{
     rpc::{Rpc, RpcApi},
-    tx::{Fees, Generator, GeneratorSettings, PaymentOutput},
+    tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput},
     utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor},
 };
 use kaspa_wrpc_client::{client::{ConnectOptions, KaspaRpcClient}, Resolver, WrpcEncoding};
@@ -170,6 +170,117 @@ pub fn generate_and_submit(
                 "Official Generator produced no final transaction; check mature balance and fee rate".to_string()
             })?;
             Ok((txid, total_fees, total_mass))
+        }.await;
+
+        let _ = processor.stop().await;
+        let _ = context.clear().await;
+        let _ = client.disconnect().await;
+        operation
+    })
+}
+
+
+
+/// Consolidate every mature wallet UTXO into one sender-owned output using the
+/// official Rusty-Kaspa Generator. No transaction is submitted unless the
+/// generator produces exactly one transaction, so compounding is atomic from
+/// the user's point of view and cannot silently submit partial batches.
+pub fn compound_and_submit(
+    signer: NativeKaspaSigner,
+    network_id_text: &str,
+    fee_rate_sompi_per_gram: f64,
+) -> Result<(String, u64, u64, u64), String> {
+    if !fee_rate_sompi_per_gram.is_finite() || fee_rate_sompi_per_gram <= 0.0 {
+        return Err("Fee rate must be a finite positive number".into());
+    }
+    let network_id = NetworkId::from_str(network_id_text)
+        .map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
+    let sender = signer.address().clone();
+
+    runtime()?.block_on(async move {
+        let client = Arc::new(
+            KaspaRpcClient::new(
+                WrpcEncoding::Borsh, None, Some(Resolver::default()),
+                Some(network_id), None,
+            ).map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
+        );
+        if let Err(error) = client.connect(Some(ConnectOptions {
+            url: None, strategy: Default::default(), ..Default::default()
+        })).await {
+            let _ = client.disconnect().await;
+            return Err(format!("Native wRPC connection failed: {error}"));
+        }
+
+        let server_info = match client.get_server_info().await {
+            Ok(info) => info,
+            Err(error) => {
+                let _ = client.disconnect().await;
+                return Err(format!("Unable to verify Kaspa node: {error}"));
+            }
+        };
+        if !server_info.is_synced || server_info.network_id != network_id {
+            let _ = client.disconnect().await;
+            return Err("Kaspa node is unsynced or on the wrong network; refusing to compound".into());
+        }
+
+        let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
+        let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
+        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+        let operation = async {
+            processor.start().await
+                .map_err(|error| format!("Unable to start official UtxoProcessor: {error}"))?;
+            let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    if let Some(score) = processor.current_daa_score() {
+                        if processor.is_synced() { break score; }
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }).await.map_err(|_| "Timed out waiting for synchronized UTXO state".to_string())?;
+
+            context.scan_and_register_addresses(vec![sender.clone()], Some(daa_score)).await
+                .map_err(|error| format!("Official UTXO scan failed: {error}"))?;
+            let mature_count = context.mature_utxo_size() as u64;
+            if mature_count < 2 {
+                return Err(format!("Compounding requires at least 2 mature UTXOs; found {mature_count}"));
+            }
+
+            let settings = GeneratorSettings::try_new_with_context(
+                context.clone(),
+                None,
+                sender.clone(),
+                1,
+                1,
+                PaymentDestination::Change,
+                Some(fee_rate_sompi_per_gram),
+                Fees::SenderPays(0),
+                None,
+                None,
+            ).map_err(|error| format!("Official compound generator setup failed: {error}"))?;
+            let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
+                .map_err(|error| format!("Official compound generator initialization failed: {error}"))?;
+
+            let mut pending_transactions = Vec::new();
+            while let Some(pending) = generator.generate_transaction()
+                .map_err(|error| format!("Official compound generation failed: {error}"))? {
+                pending_transactions.push(pending);
+                if pending_transactions.len() > 1 {
+                    return Err("Compounding would require multiple transactions; refusing partial consolidation".into());
+                }
+            }
+            if pending_transactions.len() != 1 {
+                return Err("No single compound transaction could be generated from mature UTXOs".into());
+            }
+
+            let pending = pending_transactions.pop().expect("one pending transaction checked");
+            let txid = pending.id().to_string();
+            let fees = pending.fees();
+            let mass = pending.mass();
+            pending.try_sign()
+                .map_err(|error| format!("Native compound signing failed: {error}"))?;
+            pending.try_submit(&client.rpc_api()).await
+                .map_err(|error| format!("Native compound submission failed: {error}"))?;
+            Ok((txid, fees, mass, mature_count))
         }.await;
 
         let _ = processor.stop().await;
