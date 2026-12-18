@@ -609,7 +609,7 @@ pub fn discover_kcc20_spend_inputs(
                     else { funding_inputs.push(candidate); }
                 }
 
-                token_inputs.sort_by_key(|candidate| (candidate.input.outpoint.transaction_id(), candidate.input.outpoint.index()));
+                token_inputs.sort_by_key(|candidate| (candidate.input.outpoint.transaction_id, candidate.input.outpoint.index));
                 if token_inputs.is_empty() {
                     return Err("No mature node-indexed KCC-20 cells for this covenant family were found".into());
                 }
