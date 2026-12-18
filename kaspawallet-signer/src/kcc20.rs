@@ -793,7 +793,7 @@ pub fn authenticate_deployment_cell(
     expected_script.extend_from_slice(digest.as_bytes());
     expected_script.push(0x87);
     if node_entry.script_public_key.version() != 0
-        || node_entry.script_public_key.script().as_bytes() != expected_script.as_slice() {
+        || node_entry.script_public_key.script() != expected_script.as_slice() {
         return Err(Kcc20Error::InvalidCellAddress);
     }
     Ok(state)
