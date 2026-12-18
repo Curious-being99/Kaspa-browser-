@@ -8,6 +8,8 @@ use blake3::Hasher;
 use std::io::Read;
 use base64::Engine as _;
 use kaspa_consensus_core::tx::{VerifiableTransaction, TransactionOutput, CovenantBinding, ScriptPublicKey};
+use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
+use kaspa_txscript::{caches::{Cache, SigCacheKey}, covenants::CovenantsContext, EngineCtxUnsync, EngineFlags, TxScriptEngine};
 use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
 use kaspa_hashes::Hash;
 
@@ -573,4 +575,79 @@ pub fn verify_reference_program_bytes(program: &[u8]) -> Result<Kcc20State> {
         return Err(Kcc20Error::InvalidProgram);
     }
     Ok(state)
+}
+
+
+/// Execute every populated input using the same Rusty-Kaspa v2.3.0 transaction
+/// script engine and covenant context used by consensus validation. This is
+/// not a substitute for node mempool validation (maturity, sequence locks,
+/// mass commitment and current UTXO state are still node-enforced).
+pub fn execute_kcc20_transaction_scripts(
+    populated: &impl VerifiableTransaction,
+) -> Result<()> {
+    if populated.inputs().is_empty() || (0..populated.inputs().len()).any(|i| populated.utxo(i).is_none()) {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    let covenant_context = CovenantsContext::from_tx(populated)
+        .map_err(|_| Kcc20Error::InvalidCovenantBinding)?;
+    let signature_cache: Cache<SigCacheKey, bool> = Cache::new(0);
+    let reused_values = SigHashReusedValuesUnsync::new();
+    let context = EngineCtxUnsync::new(&signature_cache)
+        .with_reused(&reused_values)
+        .with_covenants_ctx(&covenant_context);
+    for (index, (input, entry)) in populated.populated_inputs().enumerate() {
+        let mut engine = TxScriptEngine::from_transaction_input(
+            populated,
+            input,
+            index,
+            entry,
+            context,
+            EngineFlags::default(),
+        );
+        engine.execute().map_err(|_| Kcc20Error::InvalidWitness)?;
+    }
+    Ok(())
+}
+
+/// Assemble the KCC-20 reference leader unlocking script:
+/// PushMinimal(signature || SIGHASH_ALL), PushMinimal(transfer tag),
+/// PushMinimal(the authenticated covenant program).
+pub fn build_reference_unlocking_script(
+    signature_with_hash_type: &[u8],
+    program: &[u8],
+) -> Result<Vec<u8>> {
+    if signature_with_hash_type.len() != 65 || signature_with_hash_type[64] != 0x01
+        || program.len() != REFERENCE_PROGRAM_LENGTH
+    {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    let mut script = Vec::with_capacity(1 + 65 + 5 + 4 + 5 + program.len());
+    push_minimal(&mut script, signature_with_hash_type)?;
+    push_minimal(&mut script, &TRANSFER_TAG)?;
+    push_minimal(&mut script, program)?;
+    Ok(script)
+}
+
+/// Validate token amount conservation and ordered KIP-20 bindings, then run
+/// the actual transaction script engine on all inputs.
+pub fn validate_signed_reference_transfer(
+    populated: &impl VerifiableTransaction,
+    leader_input_index: usize,
+    input_states: &[Kcc20State],
+    output_states: &[Kcc20State],
+    continuation_output_indexes: &[usize],
+) -> Result<Hash> {
+    validate_normal_transition(
+        input_states,
+        output_states,
+        DEFAULT_MAX_TOKEN_INPUTS,
+        DEFAULT_MAX_TOKEN_OUTPUTS,
+    )?;
+    let family_id = verify_kip20_family_bindings(
+        populated,
+        leader_input_index,
+        continuation_output_indexes,
+    )?;
+    execute_kcc20_transaction_scripts(populated)?;
+    Ok(family_id)
 }
