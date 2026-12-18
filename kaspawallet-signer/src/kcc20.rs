@@ -290,3 +290,39 @@ mod tests {
         assert_eq!(validate_state(&s), Err(Kcc20Error::UnsupportedBorrowScheme(4)));
     }
 }
+
+
+/// Verify a KCC-20 65-byte Schnorr witness against the exact Rusty-Kaspa
+/// transaction sighash. The supplied transaction MUST contain the complete,
+/// correctly ordered UTXO entries for every input (including covenant IDs).
+/// This verifies cryptographic authorization only; covenant VM execution and
+/// token state-transition checks remain separate mandatory validation steps.
+pub fn verify_kcc20_sighash_all(
+    transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
+    input_index: usize,
+    x_only_public_key: &[u8; 32],
+    signature_with_hash_type: &[u8],
+) -> Result<(), Kcc20Error> {
+    use kaspa_consensus_core::hashing::{
+        sighash::{calc_schnorr_signature_hash, SigHashReusedValuesUnsync},
+        sighash_type::SIG_HASH_ALL,
+    };
+    use secp256k1::{schnorr::Signature, Message, XOnlyPublicKey};
+
+    if signature_with_hash_type.len() != 65 || signature_with_hash_type[64] != 0x01 {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    let public_key = XOnlyPublicKey::from_slice(x_only_public_key)
+        .map_err(|_| Kcc20Error::InvalidWitness)?;
+    let signature = Signature::from_slice(&signature_with_hash_type[..64])
+        .map_err(|_| Kcc20Error::InvalidWitness)?;
+    let reused = SigHashReusedValuesUnsync::new();
+    let digest = calc_schnorr_signature_hash(transaction, input_index, SIG_HASH_ALL, &reused);
+    let message = Message::from_digest_slice(digest.as_bytes())
+        .map_err(|_| Kcc20Error::InvalidWitness)?;
+    signature.verify(&message, &public_key)
+        .map_err(|_| Kcc20Error::InvalidWitness)
+}
