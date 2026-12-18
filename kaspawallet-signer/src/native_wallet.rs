@@ -485,3 +485,155 @@ mod tests {
         assert!(result.unwrap_err().contains("finite positive"));
     }
 }
+
+
+/// A spendable KCC-20 UTXO selected from the connected node. Token cells are
+/// identified by their authenticated KIP-20 family id; funding inputs must be
+/// ordinary address UTXOs without a covenant id.
+#[derive(Clone, Debug)]
+pub struct NativeKcc20SpendInput {
+    pub is_token_cell: bool,
+    pub input: crate::kcc20::Kcc20BuildInput,
+}
+
+/// Query the selected network's own UTXO index and intersect the response with
+/// the synchronized wallet UtxoContext's mature set. This prevents Kotlin or an
+/// external indexer from supplying fabricated outpoints or immature coinbase
+/// outputs to the Rust KCC-20 transaction builder.
+pub fn discover_kcc20_spend_inputs(
+    signer: NativeKaspaSigner,
+    network_id_text: &str,
+    token_cell_address_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+) -> Result<Vec<NativeKcc20SpendInput>, String> {
+    if minimum_funding_sompi == 0 {
+        return Err("KCC-20 funding reserve must be greater than zero".into());
+    }
+    let network_id = NetworkId::from_str(network_id_text)
+        .map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
+    let sender = signer.address().clone();
+    let token_address = Address::try_from(token_cell_address_text)
+        .map_err(|error| format!("Invalid KCC-20 cell address: {error}"))?;
+    if token_address == sender {
+        return Err("KCC-20 covenant cell address cannot be the wallet funding address".into());
+    }
+
+    runtime()?.block_on(async move {
+        let client = Arc::new(
+            KaspaRpcClient::new(
+                WrpcEncoding::Borsh, None, Some(Resolver::default()),
+                Some(network_id), None,
+            ).map_err(|error| format!("Unable to create native KCC-20 wRPC client: {error}"))?,
+        );
+        if let Err(error) = client.connect(Some(ConnectOptions {
+            url: None, strategy: Default::default(), ..Default::default()
+        })).await {
+            let _ = client.disconnect().await;
+            return Err(format!("Native KCC-20 wRPC connection failed: {error}"));
+        }
+
+        let operation = async {
+            let server_info = client.get_server_info().await
+                .map_err(|error| format!("Unable to verify KCC-20 node: {error}"))?;
+            if !server_info.is_synced || server_info.network_id != network_id {
+                return Err("KCC-20 node is unsynchronized or on the wrong network".into());
+            }
+
+            let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
+            let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
+            let context = UtxoContext::new(&processor, UtxoContextBinding::default());
+            processor.start().await
+                .map_err(|error| format!("Unable to start KCC-20 UTXO processor: {error}"))?;
+            let scan = async {
+                let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
+                    loop {
+                        if let Some(score) = processor.current_daa_score() {
+                            if processor.is_synced() { break score; }
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }).await.map_err(|_| "Timed out waiting for synchronized KCC-20 UTXO state".to_string())?;
+
+                let addresses = vec![sender.clone(), token_address.clone()];
+                context.scan_and_register_addresses(addresses.clone(), Some(daa_score)).await
+                    .map_err(|error| format!("KCC-20 UTXO scan failed: {error}"))?;
+
+                // The RPC response carries outpoints; the wallet context supplies
+                // the authoritative maturity-filtered set.
+                let mature = context.get_utxos(Some(addresses.clone()), None).await
+                    .map_err(|error| format!("Unable to read mature KCC-20 UTXOs: {error}"))?;
+                let node_utxos = client.rpc_api().get_utxos_by_addresses(addresses).await
+                    .map_err(|error| format!("Node KCC-20 UTXO query failed: {error}"))?;
+
+                let mut token_inputs = Vec::new();
+                let mut funding_inputs = Vec::new();
+                for utxo in node_utxos {
+                    let is_mature = mature.iter().any(|entry| {
+                        entry.amount == utxo.amount
+                            && entry.script_public_key == utxo.script_public_key
+                            && entry.block_daa_score == utxo.block_daa_score
+                            && entry.is_coinbase == utxo.is_coinbase
+                            && entry.covenant_id == utxo.covenant_id
+                    });
+                    if !is_mature { continue; }
+                    let address = match utxo.address.as_ref() {
+                        Some(address) => address,
+                        None => continue,
+                    };
+                    let is_token_cell = address == &token_address;
+                    if is_token_cell && utxo.covenant_id != Some(family_id) { continue; }
+                    if !is_token_cell && (address != &sender || utxo.covenant_id.is_some()) { continue; }
+
+                    let entry = UtxoEntry::new(
+                        utxo.amount,
+                        utxo.script_public_key.clone(),
+                        utxo.block_daa_score,
+                        utxo.is_coinbase,
+                        utxo.covenant_id,
+                    );
+                    let candidate = NativeKcc20SpendInput {
+                        is_token_cell,
+                        input: crate::kcc20::Kcc20BuildInput {
+                            outpoint: utxo.outpoint.clone(),
+                            entry,
+                            sequence: u64::MAX,
+                            compute_budget: 0,
+                            signature_script: Vec::new(),
+                        },
+                    };
+                    if is_token_cell { token_inputs.push(candidate); }
+                    else { funding_inputs.push(candidate); }
+                }
+
+                token_inputs.sort_by_key(|candidate| candidate.input.outpoint.clone());
+                if token_inputs.is_empty() {
+                    return Err("No mature node-indexed KCC-20 cells for this covenant family were found".into());
+                }
+                token_inputs.truncate(crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS);
+
+                funding_inputs.sort_by(|a, b| b.input.entry.amount.cmp(&a.input.entry.amount));
+                let mut funding_total = 0u64;
+                let mut selected_funding = Vec::new();
+                for candidate in funding_inputs {
+                    if funding_total >= minimum_funding_sompi { break; }
+                    funding_total = funding_total.checked_add(candidate.input.entry.amount)
+                        .ok_or_else(|| "KCC-20 funding amount overflow".to_string())?;
+                    selected_funding.push(candidate);
+                }
+                if funding_total < minimum_funding_sompi {
+                    return Err(format!(
+                        "Insufficient mature KAS funding UTXOs: need {minimum_funding_sompi} sompi, found {funding_total}"
+                    ));
+                }
+                token_inputs.extend(selected_funding);
+                Ok(token_inputs)
+            }.await;
+            let _ = processor.stop().await;
+            let _ = context.clear().await;
+            scan
+        }.await;
+        let _ = client.disconnect().await;
+        operation
+    })
+}
