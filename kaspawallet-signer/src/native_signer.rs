@@ -53,6 +53,8 @@ impl NativeKaspaSigner {
         input_index: usize,
         owner_scheme: u8,
         owner: &[u8; 32],
+        next_states: &[crate::kcc20::Kcc20State],
+        witness: &[u8],
         program: &[u8],
     ) -> Result<Vec<u8>, String> {
         use kaspa_consensus_core::sign::sign_input;
@@ -68,7 +70,7 @@ impl NativeKaspaSigner {
             return Err("KCC-20 cell owner does not match this native signer session".into());
         }
         let signature = sign_input(transaction, input_index, self.key.as_ref(), SIG_HASH_ALL);
-        crate::kcc20::build_reference_unlocking_script(&signature, program)
+        crate::kcc20::build_reference_unlocking_script(&signature, next_states, witness, program)
             .map_err(|error| format!("Unable to assemble KCC-20 unlocking script: {error:?}"))
     }
 }
