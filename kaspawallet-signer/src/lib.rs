@@ -1157,8 +1157,8 @@ pub fn close_session(handle: i64) -> bool {
             inputs.iter().map(|candidate| format!(
                 "{}|{}|{}|{}|{}|{}|{}",
                 if candidate.is_token_cell { 1 } else { 0 },
-                candidate.input.outpoint.transaction_id(),
-                candidate.input.outpoint.index(),
+                candidate.input.outpoint.transaction_id,
+                candidate.input.outpoint.index,
                 candidate.input.entry.amount,
                 candidate.input.entry.block_daa_score,
                 if candidate.input.entry.is_coinbase { 1 } else { 0 },
