@@ -1232,147 +1232,36 @@ class KaspaWalletService(
         passphrase: String = ""
     ): Result<KaspaTransactionItem> = transactionMutex.withLock {
         withContext(Dispatchers.IO) {
-            val cleanSender = senderAddress.trim().lowercase()
-            val isTestnet = cleanSender.startsWith("kaspatest:")
-            val expectedPrefix = if (isTestnet) "kaspatest" else "kaspa"
-            val signingSeed = try {
-                CryptoUtils.getDecryptedSeedForSigning(senderSeed)
-            } catch (e: Exception) {
-                return@withContext Result.failure(e)
-            }
-            val senderIdentity = CryptoUtils.deriveKaspaPublicIdentity(
-                signingSeed,
-                prefix = expectedPrefix,
-                passphrase = passphrase
-            )
-            val expectedSenderPubHex = senderIdentity.publicKeyHex
-            senderIdentity.publicKeyBytes.fill(0)
-
             try {
-                val senderScriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanSender)
-                val liveUtxos = fetchLiveUtxos(cleanSender, networkName)
-
-                if (liveUtxos.size <= 1) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Wallet already has ${liveUtxos.size} UTXO(s). Compounding requires at least 2 UTXOs to consolidate.")
-                    )
+                val cleanSender = senderAddress.trim()
+                val networkId = when {
+                    networkName.equals("Kaspa Mainnet", ignoreCase = true) -> "mainnet"
+                    networkName.equals("Kaspa Testnet 10", ignoreCase = true) -> "testnet-10"
+                    networkName.equals("Kaspa Testnet 11", ignoreCase = true) -> "testnet-11"
+                    else -> throw IllegalArgumentException("Unsupported Kaspa network for native compounding")
                 }
-
-                // Batch up to 80 UTXOs to ensure mass stays well below the 100,000 maximum standard transaction limit
-                val utxosToCompound = liveUtxos.take(80)
-                val totalInputSompis = utxosToCompound.sumOf { it.utxoEntry.amount }
-
-                val selectedInputs = utxosToCompound.map { 
-                    KaspaTransactionEngine.KaspaTransactionInput(previousOutpoint = it.outpoint) 
-                }
-                val selectedUtxoEntries = utxosToCompound.map { utxo ->
-                    if (utxo.utxoEntry.scriptPublicKey.script.isBlank()) {
-                        utxo.utxoEntry.copy(scriptPublicKey = senderScriptPubKey)
-                    } else {
-                        utxo.utxoEntry
-                    }
-                }
-
-                val plannedFee = KaspaTransactionEngine.calculatePlannedFee(
-                    inputsCount = utxosToCompound.size,
-                    outputsCount = 1,
-                    payloadByteCount = 0,
-                    sompiPerMass = sompiPerMass,
-                    inputAmounts = selectedUtxoEntries.map { it.amount },
-                    outputAmounts = listOf(totalInputSompis)
+                val prefix = if (cleanSender.startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
+                val result = CryptoUtils.compoundKaspaUtxosNative(
+                    encryptedSeedPhrase = senderSeed,
+                    senderAddress = cleanSender,
+                    networkId = networkId,
+                    feeRate = sompiPerMass.toDouble(),
+                    prefix = prefix,
+                    passphrase = passphrase
                 )
-
-                var netAmountSompis = totalInputSompis - plannedFee
-                if (netAmountSompis <= 0L) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Total UTXO balance is insufficient to cover the network compounding fee.")
-                    )
-                }
-
-                var tx = KaspaTransactionEngine.KaspaTransaction(
-                    version = 0,
-                    inputs = selectedInputs,
-                    outputs = listOf(
-                        KaspaTransactionEngine.KaspaTransactionOutput(
-                            amount = netAmountSompis,
-                            scriptPublicKey = senderScriptPubKey
-                        )
-                    ),
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID,
-                    gas = 0L,
-                    payload = "",
-                    mass = 0L
-                )
-
-                // Sign and verify fee convergence inside ephemeral signer scope
-                var signedMass = 0L
-                var requiredSignedFee = 0L
-                var signedAndFeeValid = false
-
-                CryptoUtils.withEphemeralKaspaSigner(
-                    seedPhrase = signingSeed,
-                    prefix = expectedPrefix,
-                    passphrase = passphrase,
-                    expectedPublicKeyHex = expectedSenderPubHex
-                ) { signer ->
-                    for (attempt in 0 until 4) {
-                        KaspaTransactionEngine.signTransaction(tx, selectedUtxoEntries, signer)
-                        signedMass = KaspaTransactionEngine.calculateMass(
-                            tx,
-                            selectedUtxoEntries.map { it.amount }
-                        )
-                        requiredSignedFee = maxOf(
-                            KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS,
-                            KaspaTransactionEngine.calculateToccataMinimumStandardFee(tx),
-                            KaspaTransactionEngine.calculateFeeForMass(signedMass, sompiPerMass)
-                        )
-                        val currentFee = totalInputSompis - tx.outputs[0].amount
-                        if (currentFee >= requiredSignedFee) {
-                            signedAndFeeValid = true
-                            break
-                        }
-                        val deficit = requiredSignedFee - currentFee
-                        netAmountSompis -= deficit
-                        if (netAmountSompis <= 0L) {
-                            throw IllegalStateException("Consolidation fee exceeds available input value.")
-                        }
-                        tx = tx.copy(
-                            outputs = listOf(
-                                KaspaTransactionEngine.KaspaTransactionOutput(
-                                    amount = netAmountSompis,
-                                    scriptPublicKey = senderScriptPubKey
-                                )
-                            )
-                        )
-                    }
-                }
-
-                require(signedAndFeeValid) {
-                    "Compounding fee planning did not converge. Transaction was not broadcast."
-                }
-                tx.mass = signedMass
-
-                val finalFee = totalInputSompis - tx.outputs[0].amount
-                val computedTxId = KaspaTransactionEngine.calcTransactionId(tx)
-                val broadcast = broadcastTransactionWithFailover(tx, computedTxId, cleanSender, networkName)
-
-                if (!broadcast.isConfirmed) {
-                    return@withContext Result.failure(
-                        IllegalStateException("Kaspa node rejected compounding transaction: ${broadcast.errorMessage}")
-                    )
-                }
-
+                val txId = result[0]
+                val feeSompi = result[1].toLong()
+                val mass = result[2].toLong()
+                val inputCount = result[3].toLong()
                 val txItem = KaspaTransactionItem(
-                    txId = broadcast.txId,
+                    txId = txId,
                     blockTime = System.currentTimeMillis(),
-                    amountKas = KaspaTransactionEngine.sompiToKas(tx.outputs[0].amount),
+                    amountKas = 0.0,
                     type = "COMPOUND",
                     isAccepted = false,
-                    feeKas = KaspaTransactionEngine.sompiToKas(finalFee),
-                    counterpartyAddress = "Consolidated ${utxosToCompound.size} UTXOs into 1"
+                    feeKas = feeSompi / 100_000_000.0,
+                    counterpartyAddress = "Consolidated $inputCount mature UTXOs into 1 (mass $mass)"
                 )
-
                 Result.success(txItem)
             } catch (e: Exception) {
                 Result.failure(e)
