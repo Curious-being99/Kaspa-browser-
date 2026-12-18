@@ -51,6 +51,7 @@ pub enum Kcc20Error {
     InvalidCovenantBinding,
     InvalidCellAddress,
     InvalidStorageMass,
+    ArtifactAuthenticationFailed,
 }
 
 pub type Result<T> = std::result::Result<T, Kcc20Error>;
@@ -634,6 +635,107 @@ pub fn authenticate_reference_cell(
     Ok(state)
 }
 
+
+
+/// Application-provided trust root for KCC-1 deployment artifacts.
+///
+/// Implementations MUST verify the signature over the canonical manifest and
+/// prove that the manifest binds the supplied artifact bytes to expected_digest.
+/// A plain hash comparison is integrity checking, not provenance authentication.
+pub trait Kcc20ArtifactTrustStore: Send + Sync {
+    fn verify_signed_artifact_manifest(
+        &self,
+        signed_manifest: &[u8],
+        artifact_bytes: &[u8],
+        expected_digest: &Hash,
+    ) -> bool;
+}
+
+/// A deployment descriptor that has crossed the configured artifact trust
+/// boundary. Its fields are private so production builders cannot construct
+/// this value by merely copying untrusted RPC metadata.
+pub struct AuthenticatedKcc20Artifact {
+    deployment: Kcc20Deployment,
+    layout: Kcc20ProgramLayout,
+    program_template: Vec<u8>,
+}
+
+impl AuthenticatedKcc20Artifact {
+    pub fn authenticate(
+        deployment: Kcc20Deployment,
+        layout: Kcc20ProgramLayout,
+        artifact_bytes: &[u8],
+        signed_manifest: &[u8],
+        program_template: &[u8],
+        trust_store: &dyn Kcc20ArtifactTrustStore,
+    ) -> Result<Self> {
+        deployment.validate()?;
+        layout.validate()?;
+        if artifact_bytes.is_empty()
+            || signed_manifest.is_empty()
+            || blake3::hash(artifact_bytes).as_bytes() != deployment.artifact_digest.as_bytes()
+            || !trust_store.verify_signed_artifact_manifest(
+                signed_manifest, artifact_bytes, &deployment.artifact_digest
+            )
+        {
+            return Err(Kcc20Error::ArtifactAuthenticationFailed);
+        }
+        layout.verify_program(program_template)?;
+        Ok(Self {
+            deployment,
+            layout,
+            program_template: program_template.to_vec(),
+        })
+    }
+
+    pub fn deployment(&self) -> &Kcc20Deployment {
+        &self.deployment
+    }
+
+    pub fn authenticate_cell(
+        &self,
+        program: &[u8],
+        node_entry: &UtxoEntry,
+    ) -> Result<Kcc20State> {
+        authenticate_deployment_cell(
+            program, node_entry, &self.deployment, &self.layout
+        )
+    }
+
+    /// Construct a successor covenant output from the authenticated program
+    /// template. Only the ABI-declared mutable state range is replaced.
+    pub fn build_continuation_output(
+        &self,
+        state: &Kcc20State,
+        kas_value: u64,
+        authorizing_input: u16,
+    ) -> Result<TransactionOutput> {
+        self.deployment.validate_state(state)?;
+        if kas_value == 0 {
+            return Err(Kcc20Error::InvalidStorageMass);
+        }
+        let encoded_state = encode_state(state)?;
+        if encoded_state.len() != self.layout.state_length {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        let state_end = self.layout.state_offset.checked_add(self.layout.state_length)
+            .ok_or(Kcc20Error::InvalidProgram)?;
+        let mut program = self.program_template.clone();
+        let target = program.get_mut(self.layout.state_offset..state_end)
+            .ok_or(Kcc20Error::InvalidProgram)?;
+        target.copy_from_slice(&encoded_state);
+        self.layout.verify_program(&program)?;
+
+        let digest = blake2b_simd::Params::new().hash_length(32).hash(&program);
+        let mut p2sh_script = Vec::with_capacity(35);
+        p2sh_script.extend_from_slice(&[0xaa, 0x20]);
+        p2sh_script.extend_from_slice(digest.as_bytes());
+        p2sh_script.push(0x87);
+        let script_public_key = ScriptPublicKey::new(0, p2sh_script.into());
+        let binding = CovenantBinding::new(authorizing_input, self.deployment.covenant_id);
+        Ok(TransactionOutput::with_covenant(kas_value, script_public_key, Some(binding)))
+    }
+}
 
 /// Decode the canonical KCC-1 PushExplicit encoding of the six KCC-20 state
 /// fields. The state slice is supplied by the authenticated deployment ABI;
