@@ -889,7 +889,7 @@ pub fn close_session(handle: i64) -> bool {
         }
         let result = match signer_from_session(handle as i64) {
             Ok(signer) => crate::native_wallet::compound_and_submit(signer, &network_id, fee_rate as f64)
-                .map(|(txid, fees, mass, inputs)| format!("{txid}|{fees}|{mass}|{inputs}")),
+                .map(|(txid, fees, mass, inputs, output_sompi)| format!("{txid}|{fees}|{mass}|{inputs}|{output_sompi}")),
             Err(error) => Err(error.to_string()),
         };
         jni_result_string(&mut env, result)
