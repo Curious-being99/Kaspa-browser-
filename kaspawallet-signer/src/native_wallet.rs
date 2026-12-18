@@ -570,7 +570,8 @@ pub fn discover_kcc20_spend_inputs(
                 let mut funding_inputs = Vec::new();
                 for utxo in node_utxos {
                     let is_mature = mature.iter().any(|entry| {
-                        entry.amount == utxo.amount
+                        entry.outpoint == utxo.outpoint
+                            && entry.amount == utxo.amount
                             && entry.script_public_key == utxo.script_public_key
                             && entry.block_daa_score == utxo.block_daa_score
                             && entry.is_coinbase == utxo.is_coinbase
