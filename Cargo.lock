@@ -3359,6 +3359,7 @@ dependencies = [
 name = "kaspawallet-signer"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "getrandom 0.2.17",
  "hmac 0.12.1",
  "jni 0.21.1",
@@ -3371,6 +3372,7 @@ dependencies = [
  "kaspa-wallet-core",
  "kaspa-wrpc-client",
  "pbkdf2",
+ "secp256k1",
  "sha2 0.10.9",
  "sha3",
  "tokio",
