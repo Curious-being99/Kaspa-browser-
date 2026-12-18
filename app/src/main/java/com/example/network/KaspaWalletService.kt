@@ -983,7 +983,7 @@ class KaspaWalletService(
         senderSeed: String,
         recipientAddress: String,
         networkName: String,
-        sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS,
+        sompiPerMass: Long = 1L,
         passphrase: String = ""
     ): Result<PreparedFullBalanceTransfer> = withContext(Dispatchers.IO) {
         try {
