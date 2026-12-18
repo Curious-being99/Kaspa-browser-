@@ -927,7 +927,7 @@ pub fn close_session(handle: i64) -> bool {
 
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedFullBalance(
-        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+        _env: JNIEnv, _class: JClass, prepared_id: jlong,
     ) -> jboolean {
         match crate::native_wallet::cancel_prepared_full_balance(prepared_id as u64) {
             Ok(()) => JNI_TRUE,
