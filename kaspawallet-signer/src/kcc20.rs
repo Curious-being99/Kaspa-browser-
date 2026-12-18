@@ -846,11 +846,16 @@ pub fn authenticate_reference_cells(
 /// Enforce KIP-20 family input ordering and exact ordered continuation bindings.
 /// The caller supplies the output indexes decoded from the leader's transfer
 /// next_states; any extra/missing/reordered family continuation fails closed.
-pub fn verify_kip20_family_bindings(
+/// Production KIP-20 binding validation. Limits are sourced from the
+/// authenticated deployment descriptor; no crate-wide token-family defaults
+/// are used to accept a deployment's transaction shape.
+pub fn verify_kip20_family_bindings_for_deployment(
     transaction: &impl VerifiableTransaction,
     leader_input_index: usize,
     expected_continuation_outputs: &[usize],
+    deployment: &Kcc20Deployment,
 ) -> Result<Hash> {
+    deployment.validate()?;
     if leader_input_index >= transaction.inputs().len() {
         return Err(Kcc20Error::InvalidCovenantBinding);
     }
@@ -863,7 +868,7 @@ pub fn verify_kip20_family_bindings(
         .collect();
     if family_inputs.first().copied() != Some(leader_input_index)
         || family_inputs.is_empty()
-        || family_inputs.len() > DEFAULT_MAX_TOKEN_INPUTS {
+        || family_inputs.len() > deployment.max_token_inputs {
         return Err(Kcc20Error::InvalidCovenantBinding);
     }
 
@@ -874,7 +879,7 @@ pub fn verify_kip20_family_bindings(
         .collect();
     if actual_outputs != expected_continuation_outputs
         || actual_outputs.is_empty()
-        || actual_outputs.len() > DEFAULT_MAX_TOKEN_OUTPUTS {
+        || actual_outputs.len() > deployment.max_token_outputs {
         return Err(Kcc20Error::InvalidCovenantBinding);
     }
     for output_index in actual_outputs {
@@ -885,6 +890,30 @@ pub fn verify_kip20_family_bindings(
         }
     }
     Ok(leader_id)
+}
+
+/// Test-only compatibility wrapper for the former default-limit validator.
+#[cfg(test)]
+pub fn verify_kip20_family_bindings(
+    transaction: &impl VerifiableTransaction,
+    leader_input_index: usize,
+    expected_continuation_outputs: &[usize],
+) -> Result<Hash> {
+    let deployment = Kcc20Deployment {
+        covenant_id: Hash::default(),
+        artifact_digest: Hash::default(),
+        transfer_tag: TRANSFER_TAG,
+        delegator_tag: DELEGATOR_TAG,
+        max_token_inputs: DEFAULT_MAX_TOKEN_INPUTS,
+        max_token_outputs: DEFAULT_MAX_TOKEN_OUTPUTS,
+        supported_owner_schemes: vec![0x00, 0x01, 0x02, 0x03, 0x04],
+    };
+    verify_kip20_family_bindings_for_deployment(
+        transaction,
+        leader_input_index,
+        expected_continuation_outputs,
+        &deployment,
+    )
 }
 
 /// Node-consensus mass/fee quote for a fully populated KCC-20 transaction.
@@ -1030,6 +1059,30 @@ pub fn build_reference_unlocking_script(
 
 /// Validate token amount conservation and ordered KIP-20 bindings, then run
 /// the actual transaction script engine on all inputs.
+pub fn validate_signed_reference_transfer_for_deployment(
+    populated: &impl VerifiableTransaction,
+    leader_input_index: usize,
+    input_states: &[Kcc20State],
+    output_states: &[Kcc20State],
+    continuation_output_indexes: &[usize],
+    deployment: &Kcc20Deployment,
+) -> Result<Hash> {
+    deployment.validate_transition(input_states, output_states)?;
+    let family_id = verify_kip20_family_bindings_for_deployment(
+        populated,
+        leader_input_index,
+        continuation_output_indexes,
+        deployment,
+    )?;
+    if family_id != deployment.covenant_id {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+    execute_kcc20_transaction_scripts(populated)?;
+    Ok(family_id)
+}
+
+/// Test-only compatibility wrapper for the old reference-family vectors.
+#[cfg(test)]
 pub fn validate_signed_reference_transfer(
     populated: &impl VerifiableTransaction,
     leader_input_index: usize,
@@ -1037,19 +1090,25 @@ pub fn validate_signed_reference_transfer(
     output_states: &[Kcc20State],
     continuation_output_indexes: &[usize],
 ) -> Result<Hash> {
-    validate_normal_transition(
-        input_states,
-        output_states,
-        DEFAULT_MAX_TOKEN_INPUTS,
-        DEFAULT_MAX_TOKEN_OUTPUTS,
-    )?;
-    let family_id = verify_kip20_family_bindings(
+    let deployment = Kcc20Deployment {
+        covenant_id: populated.utxo(leader_input_index)
+            .and_then(|entry| entry.covenant_id)
+            .unwrap_or_default(),
+        artifact_digest: [1u8; 32],
+        transfer_tag: TRANSFER_TAG,
+        delegator_tag: DELEGATOR_TAG,
+        max_token_inputs: DEFAULT_MAX_TOKEN_INPUTS,
+        max_token_outputs: DEFAULT_MAX_TOKEN_OUTPUTS,
+        supported_owner_schemes: vec![0x00, 0x01, 0x02, 0x03, 0x04],
+    };
+    validate_signed_reference_transfer_for_deployment(
         populated,
         leader_input_index,
+        input_states,
+        output_states,
         continuation_output_indexes,
-    )?;
-    execute_kcc20_transaction_scripts(populated)?;
-    Ok(family_id)
+        &deployment,
+    )
 }
 
 
