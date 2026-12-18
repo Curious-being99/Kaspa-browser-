@@ -5,6 +5,11 @@
 //! before a transaction can be signed or submitted.
 
 use blake3::Hasher;
+use std::io::Read;
+use base64::Engine as _;
+use kaspa_consensus_core::tx::VerifiableTransaction;
+use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
+use kaspa_hashes::Hash;
 
 pub const TRANSFER_TAG: [u8; 4] = [0x79, 0xc7, 0x1c, 0x23];
 pub const DELEGATOR_TAG: [u8; 4] = [0xfd, 0x3e, 0xf1, 0x4a];
@@ -39,6 +44,10 @@ pub enum Kcc20Error {
     BorrowedOutputKasReduced,
     InvalidHashChain,
     EncodingOverflow,
+    InvalidProgram,
+    InvalidCovenantBinding,
+    InvalidCellAddress,
+    InvalidStorageMass,
 }
 
 pub type Result<T> = std::result::Result<T, Kcc20Error>;
@@ -325,4 +334,182 @@ pub fn verify_kcc20_sighash_all(
         .map_err(|_| Kcc20Error::InvalidWitness)?;
     signature.verify(&message, &public_key)
         .map_err(|_| Kcc20Error::InvalidWitness)
+}
+
+
+pub const REFERENCE_TEMPLATE_HASH: [u8; 32] = [
+    0x97,0x03,0x11,0x2e,0xe6,0xe3,0x55,0x51,0x07,0xcd,0x16,0x88,0x58,0x99,0x2b,0x77,
+    0xd3,0xb7,0x4f,0x65,0x52,0x05,0xb2,0xb4,0x63,0xb1,0xf9,0xec,0x2e,0xc7,0x3c,0xf7
+];
+pub const REFERENCE_PROGRAM_LENGTH: usize = 4031;
+pub const REFERENCE_STATE_OFFSET: usize = 1;
+pub const REFERENCE_STATE_LENGTH: usize = 145;
+pub const REFERENCE_SUFFIX_LENGTH: usize = 3885;
+pub const KCC20_MAX_STANDARD_STORAGE_MASS: u64 = 500_000;
+
+/// Decode the exact compressed reference artifact shipped with the Android app.
+/// It is a build-time pinned resource, never fetched from an untrusted indexer.
+fn pinned_reference_suffix() -> Result<Vec<u8>> {
+    const ARTIFACT: &str = include_str!("../../app/src/main/resources/kcc20-ref-code.bin.gz.b64");
+    let compact: String = ARTIFACT.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let compressed = base64::engine::general_purpose::STANDARD
+        .decode(compact.as_bytes()).map_err(|_| Kcc20Error::InvalidProgram)?;
+    let mut decoder = flate2::read::GzDecoder::new(compressed.as_slice());
+    let mut suffix = Vec::with_capacity(REFERENCE_SUFFIX_LENGTH);
+    decoder.read_to_end(&mut suffix).map_err(|_| Kcc20Error::InvalidProgram)?;
+    if suffix.len() != REFERENCE_SUFFIX_LENGTH {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    Ok(suffix)
+}
+
+/// Encode all seven KCC-20 state fields including the repeated 32-byte template
+/// hash (145 bytes total, not the shorter 112-byte state payload helper above).
+pub fn encode_reference_state_145(state: &Kcc20State) -> Result<[u8; REFERENCE_STATE_LENGTH]> {
+    validate_state(state)?;
+    let mut out = Vec::with_capacity(REFERENCE_STATE_LENGTH);
+    push_explicit(&mut out, &REFERENCE_TEMPLATE_HASH)?;
+    push_explicit(&mut out, &encode_amount(state.amount)?)?;
+    push_explicit(&mut out, &state.owner)?;
+    push_explicit(&mut out, &[state.owner_scheme])?;
+    push_explicit(&mut out, &[state.borrow_scheme])?;
+    push_explicit(&mut out, &state.borrow_guard)?;
+    push_explicit(&mut out, &state.extension_commitment)?;
+    out.try_into().map_err(|_| Kcc20Error::InvalidProgram)
+}
+
+fn decode_reference_state_145(bytes: &[u8]) -> Result<Kcc20State> {
+    if bytes.len() != REFERENCE_STATE_LENGTH { return Err(Kcc20Error::InvalidProgram); }
+    let expected_lengths = [32usize, 8, 32, 1, 1, 32, 32];
+    let mut cursor = 0usize;
+    let mut fields: Vec<&[u8]> = Vec::with_capacity(7);
+    for expected in expected_lengths {
+        if bytes.get(cursor).copied() != Some(expected as u8) {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        cursor += 1;
+        let end = cursor.checked_add(expected).ok_or(Kcc20Error::InvalidProgram)?;
+        fields.push(bytes.get(cursor..end).ok_or(Kcc20Error::InvalidProgram)?);
+        cursor = end;
+    }
+    if cursor != bytes.len() || fields[0] != REFERENCE_TEMPLATE_HASH {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    if fields[1][7] & 0x80 != 0 { return Err(Kcc20Error::InvalidAmount); }
+    let amount = u64::from_le_bytes(fields[1].try_into().map_err(|_| Kcc20Error::InvalidAmount)?);
+    let state = Kcc20State {
+        amount,
+        owner: fields[2].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+        owner_scheme: fields[3][0],
+        borrow_scheme: fields[4][0],
+        borrow_guard: fields[5].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+        extension_commitment: fields[6].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+    };
+    validate_state(&state)?;
+    Ok(state)
+}
+
+/// Verify a live candidate cell against the app's pinned 4,031-byte reference
+/// covenant, its exact P2SH script, and the node-provided KIP-20 family ID.
+/// This intentionally rejects Q4/KB/third-party templates until their artifacts
+/// are independently pinned in this Rust crate.
+pub fn authenticate_reference_cell(
+    program: &[u8],
+    node_entry: &UtxoEntry,
+    expected_family_id: &Hash,
+) -> Result<Kcc20State> {
+    if program.len() != REFERENCE_PROGRAM_LENGTH || program[0] != 0x6b {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let pinned_suffix = pinned_reference_suffix()?;
+    if program[REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH..] != pinned_suffix {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let state = decode_reference_state_145(
+        &program[REFERENCE_STATE_OFFSET..REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH]
+    )?;
+    let rebuilt_state = encode_reference_state_145(&state)?;
+    if program[REFERENCE_STATE_OFFSET..REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH] != rebuilt_state {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+
+    let digest = blake2b_simd::Params::new().hash_length(32).hash(program);
+    let mut expected_script = Vec::with_capacity(35);
+    expected_script.extend_from_slice(&[0xaa, 0x20]);
+    expected_script.extend_from_slice(digest.as_bytes());
+    expected_script.push(0x87);
+    if node_entry.script_public_key.version() != 0
+        || node_entry.script_public_key.script().as_slice() != expected_script.as_slice() {
+        return Err(Kcc20Error::InvalidCellAddress);
+    }
+    if node_entry.covenant_id.as_ref() != Some(expected_family_id) {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+    Ok(state)
+}
+
+/// Enforce KIP-20 family input ordering and exact ordered continuation bindings.
+/// The caller supplies the output indexes decoded from the leader's transfer
+/// next_states; any extra/missing/reordered family continuation fails closed.
+pub fn verify_kip20_family_bindings(
+    transaction: &impl VerifiableTransaction,
+    leader_input_index: usize,
+    expected_continuation_outputs: &[usize],
+) -> Result<Hash> {
+    if leader_input_index >= transaction.inputs().len() {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+    let leader_id = transaction.utxo(leader_input_index)
+        .and_then(|entry| entry.covenant_id)
+        .ok_or(Kcc20Error::InvalidCovenantBinding)?;
+
+    let family_inputs: Vec<usize> = (0..transaction.inputs().len())
+        .filter(|index| transaction.utxo(*index).and_then(|entry| entry.covenant_id) == Some(leader_id))
+        .collect();
+    if family_inputs.first().copied() != Some(leader_input_index)
+        || family_inputs.is_empty()
+        || family_inputs.len() > DEFAULT_MAX_TOKEN_INPUTS {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+
+    let actual_outputs: Vec<usize> = transaction.outputs().iter().enumerate()
+        .filter_map(|(index, output)| output.covenant
+            .filter(|binding| binding.covenant_id == leader_id)
+            .map(|_| index))
+        .collect();
+    if actual_outputs != expected_continuation_outputs
+        || actual_outputs.is_empty()
+        || actual_outputs.len() > DEFAULT_MAX_TOKEN_OUTPUTS {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+    for output_index in actual_outputs {
+        let binding = transaction.outputs()[output_index].covenant
+            .ok_or(Kcc20Error::InvalidCovenantBinding)?;
+        if binding.authorizing_input as usize != leader_input_index {
+            return Err(Kcc20Error::InvalidCovenantBinding);
+        }
+    }
+    Ok(leader_id)
+}
+
+/// Node-consensus mass/fee quote for a fully populated KCC-20 transaction.
+/// Call after assigning final signature scripts and v1 compute budgets. This
+/// includes KIP-0009 contextual storage mass; it does not invent a KCC fee rule.
+pub fn calculate_kcc20_consensus_mass_and_fee(
+    transaction: &kaspa_consensus_core::tx::Transaction,
+    populated: &impl VerifiableTransaction,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(u64, u64, u64, u64)> {
+    use kaspa_consensus_core::mass::{Mass, MassCalculator as ConsensusMassCalculator};
+    let calculator = ConsensusMassCalculator::new_with_consensus_params(params);
+    let non_contextual = calculator.calc_non_contextual_masses(transaction);
+    let contextual = calculator.calc_contextual_masses(populated)
+        .ok_or(Kcc20Error::InvalidStorageMass)?;
+    if contextual.storage_mass > KCC20_MAX_STANDARD_STORAGE_MASS {
+        return Err(Kcc20Error::InvalidStorageMass);
+    }
+    let total = Mass::new(non_contextual, contextual);
+    let normalized_mass = total.normalized_max(&params.block_mass_cofactors());
+    let relay_fee = kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee(normalized_mass);
+    Ok((normalized_mass, non_contextual.compute_mass, contextual.storage_mass, relay_fee))
 }
