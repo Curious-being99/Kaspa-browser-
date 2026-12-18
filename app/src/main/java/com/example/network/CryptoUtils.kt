@@ -68,6 +68,14 @@ object CryptoUtils {
         feeRate: Double
     ): String
 
+
+    @JvmStatic
+    private external fun nativeCompoundKaspaUtxos(
+        handle: Long,
+        networkId: String,
+        feeRate: Double
+    ): String
+
     @JvmStatic
     private external fun nativeCloseSigningSession(
         handle: Long
@@ -1451,6 +1459,60 @@ object CryptoUtils {
             val result = response.substring(3).split("|")
             require(result.size == 3) { "Malformed native transaction result" }
             return Triple(result[0], result[1].toLong(), result[2].toLong())
+        } finally {
+            handle?.let { nativeCloseSigningSession(it) }
+            mnemonicBytes.fill(0)
+            passphraseBytes.fill(0)
+        }
+    }
+
+
+    /**
+     * Consolidate mature UTXOs entirely inside Rusty-Kaspa. Kotlin receives only
+     * transaction metadata; it never selects inputs, builds, signs, or prices the tx.
+     */
+    fun compoundKaspaUtxosNative(
+        encryptedSeedPhrase: String,
+        senderAddress: String,
+        networkId: String,
+        feeRate: Double,
+        prefix: String,
+        passphrase: String = ""
+    ): List<String> {
+        NativeWalletSignerLibrary.requireLoaded("Native Rusty-Kaspa UTXO compounding")
+        require(feeRate.isFinite() && feeRate > 0.0) { "Fee rate must be finite and positive" }
+        val mnemonic = getDecryptedSeedForSigning(encryptedSeedPhrase)
+        val mnemonicBytes = mnemonic.toByteArray(Charsets.UTF_8)
+        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+        var handle: Long? = null
+        try {
+            val identity = deriveKaspaPublicIdentity(mnemonic, prefix, passphrase)
+            try {
+                require(identity.kaspaAddress.equals(senderAddress.trim(), ignoreCase = true)) {
+                    "Signing identity does not match the compounding wallet address"
+                }
+                val open = nativeOpenKaspaSigningSession(
+                    mnemonicBytes, passphraseBytes, prefix, identity.publicKeyHex
+                )
+                if (!open.startsWith("OK:")) {
+                    throw IllegalStateException(open.removePrefix("ERR:").ifBlank { "Native wallet unlock failed" })
+                }
+                val fields = open.substring(3).split("|")
+                require(fields.size >= 3) { "Malformed native wallet session response" }
+                handle = fields[0].toLong()
+                require(fields[2].equals(senderAddress.trim(), ignoreCase = true)) {
+                    "Native signer session address does not match the compounding wallet"
+                }
+                val response = nativeCompoundKaspaUtxos(handle, networkId, feeRate)
+                if (!response.startsWith("OK:")) {
+                    throw IllegalStateException(response.removePrefix("ERR:").ifBlank { "Native UTXO compounding failed" })
+                }
+                val result = response.substring(3).split("|")
+                require(result.size == 4) { "Malformed native compound result" }
+                return result
+            } finally {
+                identity.publicKeyBytes.fill(0)
+            }
         } finally {
             handle?.let { nativeCloseSigningSession(it) }
             mnemonicBytes.fill(0)
