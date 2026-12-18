@@ -335,8 +335,10 @@ pub fn encode_transfer_arguments_for_deployment(
     Ok(out)
 }
 
-/// Compatibility helper for the default KCC-20 ABI. New wallet code must use
-/// encode_transfer_arguments_for_deployment with an authenticated Program ABI.
+/// Test-only compatibility helper for legacy vectors. Production callers
+/// cannot use this default descriptor; they must supply authenticated KCC-1
+/// deployment metadata to encode_transfer_arguments_for_deployment.
+#[cfg(test)]
 pub fn encode_transfer_arguments(next_states: &[Kcc20State], witness: &[u8]) -> Result<Vec<u8>> {
     let deployment = Kcc20Deployment {
         covenant_id: Hash::default(),
