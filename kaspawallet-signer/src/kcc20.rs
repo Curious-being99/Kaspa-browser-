@@ -1030,6 +1030,69 @@ pub fn execute_kcc20_transaction_scripts(
     Ok(())
 }
 
+/// Assemble a KCC-20 transaction using only a trust-verified deployment artifact.
+/// Token input count, successor program layout and covenant ID come from the
+/// authenticated artifact; this path never loads the embedded reference template.
+/// Inputs must be ordered with covenant-family inputs first, then KAS funding inputs.
+pub fn assemble_authenticated_transfer_with_fee(
+    artifact: &AuthenticatedKcc20Artifact,
+    inputs: Vec<Kcc20BuildInput>,
+    input_states: &[Kcc20State],
+    next_states: &[Kcc20State],
+    token_output_kas_values: &[u64],
+    change_script: ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(Transaction, Vec<UtxoEntry>, u64, u64)> {
+    let deployment = artifact.deployment();
+    deployment.validate_transition(input_states, next_states)?;
+    if inputs.is_empty() || input_states.is_empty()
+        || inputs.len() < input_states.len()
+        || token_output_kas_values.len() != next_states.len()
+        || fee_rate_sompi_per_gram == 0
+    { return Err(Kcc20Error::InvalidInputCount); }
+    let family_id = deployment.covenant_id;
+    let family_count = inputs.iter().filter(|i| i.entry.covenant_id == Some(family_id)).count();
+    if family_count != input_states.len() || family_count > deployment.max_token_inputs
+        || inputs.iter().take(family_count).any(|i| i.entry.covenant_id != Some(family_id))
+        || inputs.iter().skip(family_count).any(|i| i.entry.covenant_id == Some(family_id))
+    { return Err(Kcc20Error::InvalidCovenantBinding); }
+    let mut token_kas_total = 0u64;
+    for value in token_output_kas_values {
+        if *value == 0 { return Err(Kcc20Error::InvalidStorageMass); }
+        token_kas_total = token_kas_total.checked_add(*value).ok_or(Kcc20Error::InvalidStorageMass)?;
+    }
+    let input_total = inputs.iter().try_fold(0u64, |sum, input|
+        sum.checked_add(input.entry.amount).ok_or(Kcc20Error::InvalidStorageMass))?;
+    if input_total <= token_kas_total { return Err(Kcc20Error::InvalidStorageMass); }
+    let entries: Vec<UtxoEntry> = inputs.iter().map(|i| i.entry.clone()).collect();
+    let mut fee = 0u64;
+    let mut last_mass = 0u64;
+    for _ in 0..8 {
+        let change = input_total.checked_sub(token_kas_total).and_then(|v| v.checked_sub(fee))
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+        if change == 0 { return Err(Kcc20Error::InvalidStorageMass); }
+        let tx_inputs = inputs.iter().map(|input| TransactionInput::new_with_compute_budget(
+            input.outpoint, input.signature_script.clone(), input.sequence, input.compute_budget
+        )).collect();
+        let mut outputs = Vec::with_capacity(next_states.len() + 1);
+        for (state, kas_value) in next_states.iter().zip(token_output_kas_values.iter()) {
+            outputs.push(artifact.build_continuation_output(state, *kas_value, 0)?);
+        }
+        outputs.push(TransactionOutput::new(change, change_script.clone()));
+        let mut tx = Transaction::new_non_finalized(1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new());
+        let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, entries.clone());
+        let (mass, _compute_mass, storage_mass, relay_fee) = calculate_kcc20_consensus_mass_and_fee(&tx, &populated, params)?;
+        tx.set_storage_mass(storage_mass);
+        tx.finalize();
+        let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
+            .ok_or(Kcc20Error::InvalidStorageMass)?.max(relay_fee);
+        last_mass = mass;
+        if required_fee == fee { return Ok((tx, entries, fee, last_mass)); }
+        fee = required_fee;
+    }
+    Err(Kcc20Error::InvalidStorageMass)
+}
 /// Assemble the KCC-20 reference leader unlocking script for the default
 /// p2pk-schnorr/v1 normal-transfer path. KCC-20 ABI requires the signature to
 /// be inside the single witness byte-array (0x00 || signature), not as a
