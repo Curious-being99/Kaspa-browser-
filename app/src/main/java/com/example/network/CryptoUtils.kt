@@ -77,6 +77,17 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativePrepareFullBalanceTransfer(
+        handle: Long, networkId: String, recipient: String, feeRate: Double
+    ): String
+
+    @JvmStatic
+    private external fun nativeSubmitPreparedFullBalance(preparedId: Long): String
+
+    @JvmStatic
+    private external fun nativeCancelPreparedFullBalance(preparedId: Long): Boolean
+
+    @JvmStatic
     private external fun nativeCloseSigningSession(
         handle: Long
     ): Boolean
@@ -1519,6 +1530,63 @@ object CryptoUtils {
             passphraseBytes.fill(0)
         }
     }
+
+    /**
+     * Prepare a reviewed full-balance transfer in Rust. The signed transaction and
+     * UTXO references remain in a Rust-owned opaque session until submit/cancel.
+     */
+    fun prepareFullBalanceTransferNative(
+        encryptedSeedPhrase: String,
+        senderAddress: String,
+        recipientAddress: String,
+        networkId: String,
+        feeRate: Double,
+        prefix: String,
+        passphrase: String = ""
+    ): List<String> {
+        NativeWalletSignerLibrary.requireLoaded("Native Rusty-Kaspa full-balance preparation")
+        require(feeRate.isFinite() && feeRate > 0.0) { "Fee rate must be finite and positive" }
+        val mnemonic = getDecryptedSeedForSigning(encryptedSeedPhrase, isAuthorizedMigration = true)
+        val mnemonicBytes = mnemonic.toByteArray(Charsets.UTF_8)
+        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+        var handle: Long? = null
+        try {
+            val identity = deriveKaspaPublicIdentity(mnemonic, prefix, passphrase)
+            try {
+                require(identity.kaspaAddress.equals(senderAddress.trim(), ignoreCase = true)) {
+                    "Signing identity does not match the migration source wallet"
+                }
+                val open = nativeOpenKaspaSigningSession(mnemonicBytes, passphraseBytes, prefix, identity.publicKeyHex)
+                if (!open.startsWith("OK:")) throw IllegalStateException(open.removePrefix("ERR:").ifBlank { "Native wallet unlock failed" })
+                val fields = open.substring(3).split("|")
+                require(fields.size >= 3) { "Malformed native wallet session response" }
+                handle = fields[0].toLong()
+                require(fields[2].equals(senderAddress.trim(), ignoreCase = true)) {
+                    "Native signer session address does not match migration source"
+                }
+                val response = nativePrepareFullBalanceTransfer(handle, networkId, recipientAddress, feeRate)
+                if (!response.startsWith("OK:")) throw IllegalStateException(response.removePrefix("ERR:").ifBlank { "Native full-balance preparation failed" })
+                val values = response.substring(3).split("|")
+                require(values.size == 6) { "Malformed native full-balance preparation result" }
+                return values
+            } finally {
+                identity.publicKeyBytes.fill(0)
+            }
+        } finally {
+            handle?.let { nativeCloseSigningSession(it) }
+            mnemonicBytes.fill(0)
+            passphraseBytes.fill(0)
+        }
+    }
+
+    fun submitPreparedFullBalanceTransferNative(preparedId: Long): String {
+        val response = nativeSubmitPreparedFullBalance(preparedId)
+        if (!response.startsWith("OK:")) throw IllegalStateException(response.removePrefix("ERR:").ifBlank { "Native full-balance submission failed" })
+        return response.substring(3)
+    }
+
+    fun cancelPreparedFullBalanceTransferNative(preparedId: Long): Boolean =
+        nativeCancelPreparedFullBalance(preparedId)
 
     private fun expectedPubKeyNormalized(hex: String): String =
         hex.trim().removePrefix("0x").removePrefix("0X").lowercase()
