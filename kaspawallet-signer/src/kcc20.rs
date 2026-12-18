@@ -634,6 +634,70 @@ pub fn authenticate_reference_cell(
     Ok(state)
 }
 
+
+/// Decode the canonical KCC-1 PushExplicit encoding of the six KCC-20 state
+/// fields. The state slice is supplied by the authenticated deployment ABI;
+/// this parser does not assume a fixed location inside the covenant program.
+pub fn decode_deployment_state(bytes: &[u8]) -> Result<Kcc20State> {
+    let lengths = [8usize, 32, 1, 1, 32, 32];
+    let mut cursor = 0usize;
+    let mut fields: Vec<&[u8]> = Vec::with_capacity(lengths.len());
+    for expected in lengths {
+        if bytes.get(cursor).copied() != Some(expected as u8) {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        cursor += 1;
+        let end = cursor.checked_add(expected).ok_or(Kcc20Error::InvalidProgram)?;
+        fields.push(bytes.get(cursor..end).ok_or(Kcc20Error::InvalidProgram)?);
+        cursor = end;
+    }
+    if cursor != bytes.len() || fields[0][7] & 0x80 != 0 {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let state = Kcc20State {
+        amount: u64::from_le_bytes(fields[0].try_into().map_err(|_| Kcc20Error::InvalidAmount)?),
+        owner: fields[1].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+        owner_scheme: fields[2][0],
+        borrow_scheme: fields[3][0],
+        borrow_guard: fields[4].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+        extension_commitment: fields[5].try_into().map_err(|_| Kcc20Error::InvalidProgram)?,
+    };
+    validate_state(&state)?;
+    Ok(state)
+}
+
+/// Authenticate a KCC-20 cell using a deployment-specific KCC-1 layout.
+/// The caller must authenticate the artifact provenance before constructing
+/// the descriptor; the covenant ID is then bound to the node-provided UTXO.
+pub fn authenticate_deployment_cell(
+    program: &[u8],
+    node_entry: &UtxoEntry,
+    deployment: &Kcc20Deployment,
+    layout: &Kcc20ProgramLayout,
+) -> Result<Kcc20State> {
+    deployment.validate()?;
+    layout.verify_program(program)?;
+    if node_entry.covenant_id.as_ref() != Some(&deployment.covenant_id) {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
+    let state_end = layout.state_offset.checked_add(layout.state_length)
+        .ok_or(Kcc20Error::InvalidProgram)?;
+    let state = decode_deployment_state(
+        program.get(layout.state_offset..state_end).ok_or(Kcc20Error::InvalidProgram)?
+    )?;
+    deployment.validate_state(&state)?;
+    let digest = blake2b_simd::Params::new().hash_length(32).hash(program);
+    let mut expected_script = Vec::with_capacity(35);
+    expected_script.extend_from_slice(&[0xaa, 0x20]);
+    expected_script.extend_from_slice(digest.as_bytes());
+    expected_script.push(0x87);
+    if node_entry.script_public_key.version() != 0
+        || node_entry.script_public_key.script().as_slice() != expected_script.as_slice() {
+        return Err(Kcc20Error::InvalidCellAddress);
+    }
+    Ok(state)
+}
+
 /// A token cell whose redeem program has been authenticated against its exact
 /// node-selected UTXO. The outpoint is retained beside the decoded state so a
 /// caller cannot accidentally reorder states independently of their inputs.
