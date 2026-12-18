@@ -133,6 +133,9 @@ internal object DappPsktTransaction {
                 val identifiedKcc20 = runCatching {
                     com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(redeemBytes)
                 }.getOrNull()
+                // Covenant ownership is accepted only for a positively identified,
+                // pinned KCC-20 template. A public-key substring in an arbitrary
+                // redeem script is not proof of covenant semantics or signing authority.
                 val isCovenantNote = if (identifiedKcc20 != null) {
                     val cellState = com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
                     require(cellState.borrowScheme == 0) {
@@ -147,8 +150,7 @@ internal object DappPsktTransaction {
                     val stateOwnerHex = cellState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
                     cellState.ownerScheme == 0x00 && stateOwnerHex == pubHex
                 } else {
-                    (redeemHex.contains("20" + pubHex) || redeemHex.contains(pubHex)) &&
-                        (redeemHex.length >= 68)
+                    false
                 }
                 require(isStandardP2pk || isCovenantNote) {
                     "P2SH input ${request.index} is not a supported single-key P2PK deposit or owner-0x00 KCC-20 cell for the active wallet key"
