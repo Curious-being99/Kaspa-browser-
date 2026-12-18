@@ -896,6 +896,45 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareFullBalanceTransfer(
+        mut env: JNIEnv, _class: JClass, handle: jlong,
+        network_id: JString, recipient: JString, fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid network id")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid recipient address")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::prepare_full_balance(signer, &network_id, &recipient, fee_rate as f64)
+                .map(|(id, txid, amount, fees, mass, inputs)| format!("{id}|{txid}|{amount}|{fees}|{mass}|{inputs}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSubmitPreparedFullBalance(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        jni_result_string(&mut env, crate::native_wallet::submit_prepared_full_balance(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedFullBalance(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jboolean {
+        match crate::native_wallet::cancel_prepared_full_balance(prepared_id as u64) {
+            Ok(()) => JNI_TRUE,
+            Err(_) => JNI_FALSE,
+        }
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
         _env: JNIEnv,
         _class: JClass,
