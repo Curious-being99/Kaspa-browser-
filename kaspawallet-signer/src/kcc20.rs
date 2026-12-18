@@ -7,7 +7,7 @@
 use blake3::Hasher;
 use std::io::Read;
 use base64::Engine as _;
-use kaspa_consensus_core::tx::VerifiableTransaction;
+use kaspa_consensus_core::tx::{VerifiableTransaction, TransactionOutput, CovenantBinding, ScriptPublicKey};
 use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
 use kaspa_hashes::Hash;
 
@@ -512,4 +512,54 @@ pub fn calculate_kcc20_consensus_mass_and_fee(
     let normalized_mass = total.normalized_max(&params.block_mass_cofactors());
     let relay_fee = kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee(normalized_mass);
     Ok((normalized_mass, non_contextual.compute_mass, contextual.storage_mass, relay_fee))
+}
+
+
+/// Rebuild a KCC-20 reference cell's exact P2SH script and KIP-20 continuation
+/// binding. This is an output-construction primitive; callers must still fund
+/// the transaction, populate every input UTXO, calculate final mass/fee and
+/// pass the transaction through the consensus script engine before submission.
+pub fn build_reference_continuation_output(
+    state: &Kcc20State,
+    kas_value: u64,
+    family_id: Hash,
+    authorizing_input: u16,
+) -> Result<TransactionOutput> {
+    let suffix = pinned_reference_suffix()?;
+    let state_bytes = encode_reference_state_145(state)?;
+    let mut program = Vec::with_capacity(REFERENCE_PROGRAM_LENGTH);
+    program.push(0x6b);
+    program.extend_from_slice(&state_bytes);
+    program.extend_from_slice(&suffix);
+    if program.len() != REFERENCE_PROGRAM_LENGTH {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let script_hash = blake2b_simd::Params::new().hash_length(32).hash(&program);
+    let mut p2sh_script = Vec::with_capacity(35);
+    p2sh_script.extend_from_slice(&[0xaa, 0x20]);
+    p2sh_script.extend_from_slice(script_hash.as_bytes());
+    p2sh_script.push(0x87);
+    let spk = ScriptPublicKey::new(0, p2sh_script.into());
+    let binding = CovenantBinding::new(authorizing_input, family_id);
+    Ok(TransactionOutput::with_covenant(kas_value, spk, Some(binding)))
+}
+
+/// Strictly authenticate a candidate reference program without trusting its
+/// own embedded template hash. Exposed for the native JNI verification boundary.
+pub fn verify_reference_program_bytes(program: &[u8]) -> Result<Kcc20State> {
+    if program.len() != REFERENCE_PROGRAM_LENGTH || program[0] != 0x6b {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let suffix = pinned_reference_suffix()?;
+    if program[REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH..] != suffix {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let state = decode_reference_state_145(
+        &program[REFERENCE_STATE_OFFSET..REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH]
+    )?;
+    if encode_reference_state_145(&state)?.as_slice()
+        != &program[REFERENCE_STATE_OFFSET..REFERENCE_STATE_OFFSET + REFERENCE_STATE_LENGTH] {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    Ok(state)
 }
