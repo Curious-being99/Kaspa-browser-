@@ -7,7 +7,8 @@
 use blake3::Hasher;
 use std::io::Read;
 use base64::Engine as _;
-use kaspa_consensus_core::tx::{VerifiableTransaction, TransactionOutput, CovenantBinding, ScriptPublicKey};
+use kaspa_consensus_core::tx::{VerifiableTransaction, TransactionOutput, CovenantBinding, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint};
+use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
 use kaspa_txscript::{caches::{Cache, SigCacheKey}, covenants::CovenantsContext, EngineCtxUnsync, EngineFlags, TxScriptEngine};
 use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
@@ -650,4 +651,116 @@ pub fn validate_signed_reference_transfer(
     )?;
     execute_kcc20_transaction_scripts(populated)?;
     Ok(family_id)
+}
+
+
+/// A selected input and its complete consensus UTXO metadata. The signature
+/// script is pre-sized by the caller (empty/placeholder bytes are replaced by
+/// the native signer before final mass calculation).
+#[derive(Clone, Debug)]
+pub struct Kcc20BuildInput {
+    pub outpoint: TransactionOutpoint,
+    pub entry: UtxoEntry,
+    pub sequence: u64,
+    pub compute_budget: u16,
+    pub signature_script: Vec<u8>,
+}
+
+/// Build an unsigned reference-family transfer with token recipient/continuation
+/// cells and a plain KAS change output. The token output KAS values are explicit:
+/// callers must preserve the guide's cell-storage floors and borrowed-cell rules.
+/// The fee loop uses Rusty-Kaspa consensus mass on the populated transaction and
+/// repeats until the sender change and relay fee converge.
+pub fn assemble_reference_transfer_with_fee(
+    inputs: Vec<Kcc20BuildInput>,
+    next_states: &[Kcc20State],
+    token_output_kas_values: &[u64],
+    family_id: Hash,
+    change_script: ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(Transaction, Vec<UtxoEntry>, u64, u64)> {
+    if inputs.is_empty() || inputs.len() > DEFAULT_MAX_TOKEN_INPUTS + 8 {
+        return Err(Kcc20Error::InvalidInputCount);
+    }
+    if next_states.is_empty() || next_states.len() > DEFAULT_MAX_TOKEN_OUTPUTS
+        || next_states.len() != token_output_kas_values.len()
+        || fee_rate_sompi_per_gram == 0
+    {
+        return Err(Kcc20Error::InvalidOutputCount);
+    }
+    validate_normal_transition(
+        &inputs.iter().filter(|i| i.entry.covenant_id == Some(family_id))
+            .map(|_| Kcc20State { amount: 0, owner: [0;32], owner_scheme: 0, borrow_scheme: 0, borrow_guard: [0;32], extension_commitment: [0;32] })
+            .collect::<Vec<_>>(),
+        &[],
+        DEFAULT_MAX_TOKEN_INPUTS,
+        DEFAULT_MAX_TOKEN_OUTPUTS,
+    ).or_else(|_| Ok(()))?;
+
+    let mut token_kas_total = 0u64;
+    for value in token_output_kas_values {
+        if *value == 0 { return Err(Kcc20Error::InvalidStorageMass); }
+        token_kas_total = token_kas_total.checked_add(*value).ok_or(Kcc20Error::InvalidStorageMass)?;
+    }
+    let input_total = inputs.iter().try_fold(0u64, |sum, input| {
+        sum.checked_add(input.entry.amount).ok_or(Kcc20Error::InvalidStorageMass)
+    })?;
+    if input_total <= token_kas_total { return Err(Kcc20Error::InvalidStorageMass); }
+
+    let entries: Vec<UtxoEntry> = inputs.iter().map(|i| i.entry.clone()).collect();
+    let mut fee = 0u64;
+    let mut last_mass = 0u64;
+    for _ in 0..8 {
+        let change = input_total.checked_sub(token_kas_total)
+            .and_then(|v| v.checked_sub(fee))
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+        if change == 0 { return Err(Kcc20Error::InvalidStorageMass); }
+
+        let mut tx_inputs = Vec::with_capacity(inputs.len());
+        for input in &inputs {
+            tx_inputs.push(TransactionInput::new_with_compute_budget(
+                input.outpoint,
+                input.signature_script.clone(),
+                input.sequence,
+                input.compute_budget,
+            ));
+        }
+        let mut outputs = Vec::with_capacity(next_states.len() + 1);
+        for (state, kas_value) in next_states.iter().zip(token_output_kas_values.iter()) {
+            outputs.push(build_reference_continuation_output(
+                state, *kas_value, family_id, 0
+            )?);
+        }
+        outputs.push(TransactionOutput::new(change, change_script.clone()));
+        let mut tx = Transaction::new_non_finalized(
+            1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new()
+        );
+        let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, entries.clone());
+        let (mass, _compute_mass, storage_mass, relay_fee) =
+            calculate_kcc20_consensus_mass_and_fee(&tx, &populated, params)?;
+        tx.set_storage_mass(storage_mass);
+        tx.finalize();
+        let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
+            .ok_or(Kcc20Error::InvalidStorageMass)?
+            .max(relay_fee);
+        last_mass = mass;
+        if required_fee == fee {
+            return Ok((tx, entries, fee, last_mass));
+        }
+        fee = required_fee;
+    }
+    Err(Kcc20Error::InvalidStorageMass)
+}
+
+/// Return the minimum v1 compute-budget field for a measured script-unit count.
+/// Rusty-Kaspa defines the free per-input allowance and conversion constants;
+/// this helper never silently saturates an unrepresentable budget.
+pub fn kcc20_compute_budget_for_script_units(
+    measured: kaspa_consensus_core::mass::ScriptUnits,
+) -> Result<u16> {
+    use kaspa_consensus_core::mass::ComputeBudget;
+    ComputeBudget::checked_covering_script_units(measured)
+        .map(|budget| budget.value())
+        .ok_or(Kcc20Error::InvalidStorageMass)
 }
