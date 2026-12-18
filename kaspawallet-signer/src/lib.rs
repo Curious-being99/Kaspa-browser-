@@ -1,3 +1,4 @@
+pub mod kcc20;
 pub mod native_wallet;
 pub mod native_signer;
 pub mod utxo_pagination;
