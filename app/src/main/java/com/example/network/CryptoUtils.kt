@@ -57,6 +57,37 @@ object CryptoUtils {
         return response.removePrefix("OK:")
     }
 
+
+    @JvmStatic
+    private external fun nativeDiscoverKcc20SpendInputs(
+        handle: Long,
+        networkId: String,
+        tokenCellAddress: String,
+        familyId: ByteArray,
+        minimumFundingSompi: Long
+    ): String
+
+    /**
+     * Returns mature node-selected KCC-20 token cells and ordinary KAS funding
+     * outpoints. This is discovery only; it does not create or broadcast a tx.
+     */
+    internal fun discoverKcc20SpendInputsNative(
+        handle: Long,
+        networkId: String,
+        tokenCellAddress: String,
+        familyId: ByteArray,
+        minimumFundingSompi: Long
+    ): List<String> {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 native UTXO discovery")
+        require(familyId.size == 32) { "KIP-20 family ID must be 32 bytes" }
+        require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
+        val result = nativeDiscoverKcc20SpendInputs(
+            handle, networkId, tokenCellAddress, familyId, minimumFundingSompi
+        )
+        check(!result.startsWith("ERR:")) { result.removePrefix("ERR:") }
+        return result.split('\n').filter { it.isNotBlank() }
+    }
+
     @JvmStatic
     private external fun nativeDeriveKaspaPublicIdentity(
         mnemonicBytes: ByteArray,
