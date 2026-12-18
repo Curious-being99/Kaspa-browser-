@@ -673,6 +673,7 @@ pub struct Kcc20BuildInput {
 /// repeats until the sender change and relay fee converge.
 pub fn assemble_reference_transfer_with_fee(
     inputs: Vec<Kcc20BuildInput>,
+    input_states: &[Kcc20State],
     next_states: &[Kcc20State],
     token_output_kas_values: &[u64],
     family_id: Hash,
@@ -689,14 +690,22 @@ pub fn assemble_reference_transfer_with_fee(
     {
         return Err(Kcc20Error::InvalidOutputCount);
     }
+    let family_input_count = inputs.iter().filter(|input| input.entry.covenant_id == Some(family_id)).count();
+    if inputs[0].entry.covenant_id != Some(family_id)
+        || family_input_count == 0
+        || family_input_count != input_states.len()
+        || family_input_count > DEFAULT_MAX_TOKEN_INPUTS
+        || inputs.iter().take(family_input_count).any(|input| input.entry.covenant_id != Some(family_id))
+        || inputs.iter().skip(family_input_count).any(|input| input.entry.covenant_id == Some(family_id))
+    {
+        return Err(Kcc20Error::InvalidCovenantBinding);
+    }
     validate_normal_transition(
-        &inputs.iter().filter(|i| i.entry.covenant_id == Some(family_id))
-            .map(|_| Kcc20State { amount: 0, owner: [0;32], owner_scheme: 0, borrow_scheme: 0, borrow_guard: [0;32], extension_commitment: [0;32] })
-            .collect::<Vec<_>>(),
-        &[],
+        input_states,
+        next_states,
         DEFAULT_MAX_TOKEN_INPUTS,
         DEFAULT_MAX_TOKEN_OUTPUTS,
-    ).or_else(|_| Ok(()))?;
+    )?;
 
     let mut token_kas_total = 0u64;
     for value in token_output_kas_values {
