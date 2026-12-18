@@ -189,7 +189,7 @@ pub fn compound_and_submit(
     signer: NativeKaspaSigner,
     network_id_text: &str,
     fee_rate_sompi_per_gram: f64,
-) -> Result<(String, u64, u64, u64), String> {
+) -> Result<(String, u64, u64, u64, u64), String> {
     if !fee_rate_sompi_per_gram.is_finite() || fee_rate_sompi_per_gram <= 0.0 {
         return Err("Fee rate must be a finite positive number".into());
     }
@@ -276,11 +276,12 @@ pub fn compound_and_submit(
             let txid = pending.id().to_string();
             let fees = pending.fees();
             let mass = pending.mass();
+            let output_sompi = pending.aggregate_output_value();
             pending.try_sign()
                 .map_err(|error| format!("Native compound signing failed: {error}"))?;
             pending.try_submit(&client.rpc_api()).await
                 .map_err(|error| format!("Native compound submission failed: {error}"))?;
-            Ok((txid, fees, mass, mature_count))
+            Ok((txid, fees, mass, mature_count, output_sompi))
         }.await;
 
         let _ = processor.stop().await;
