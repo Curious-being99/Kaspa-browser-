@@ -501,6 +501,14 @@ pub fn calculate_kcc20_consensus_mass_and_fee(
     params: &kaspa_consensus_core::config::params::Params,
 ) -> Result<(u64, u64, u64, u64)> {
     use kaspa_consensus_core::mass::{Mass, MassCalculator as ConsensusMassCalculator};
+    // Never combine contextual UTXOs from one transaction with another tx's outputs.
+    if !std::ptr::eq(transaction, populated.tx())
+        || transaction.inputs.is_empty()
+        || transaction.outputs.is_empty()
+        || transaction.outputs.iter().any(|output| output.value == 0)
+    {
+        return Err(Kcc20Error::InvalidStorageMass);
+    }
     let calculator = ConsensusMassCalculator::new_with_consensus_params(params);
     let non_contextual = calculator.calc_non_contextual_masses(transaction);
     let contextual = calculator.calc_contextual_masses(populated)
@@ -510,6 +518,9 @@ pub fn calculate_kcc20_consensus_mass_and_fee(
     }
     let total = Mass::new(non_contextual, contextual);
     let normalized_mass = total.normalized_max(&params.block_mass_cofactors());
+    if normalized_mass > KCC20_MAX_STANDARD_STORAGE_MASS {
+        return Err(Kcc20Error::InvalidStorageMass);
+    }
     let relay_fee = kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee(normalized_mass);
     Ok((normalized_mass, non_contextual.compute_mass, contextual.storage_mass, relay_fee))
 }
