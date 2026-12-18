@@ -93,11 +93,46 @@ pub fn encode_state(state: &Kcc20State) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Authenticated deployment metadata decoded from the KCC-1 Program ABI.
+/// The caller must authenticate artifact provenance and match covenant_id to
+/// node-verified KIP-20 bindings before using this descriptor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kcc20Deployment {
+    pub covenant_id: Hash,
+    pub artifact_digest: Hash,
+    pub transfer_tag: [u8; 4],
+    pub delegator_tag: [u8; 4],
+    pub max_token_inputs: usize,
+    pub max_token_outputs: usize,
+    pub supported_owner_schemes: Vec<u8>,
+}
+
+impl Kcc20Deployment {
+    pub fn validate(&self) -> Result<()> {
+        if self.max_token_inputs == 0 || self.max_token_outputs == 0
+            || self.supported_owner_schemes.is_empty()
+            || self.supported_owner_schemes.iter().any(|scheme| *scheme > 0x04)
+        {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        Ok(())
+    }
+
+    pub fn validate_state(&self, state: &Kcc20State) -> Result<()> {
+        self.validate()?;
+        validate_state(state)?;
+        if !self.supported_owner_schemes.contains(&state.owner_scheme) {
+            return Err(Kcc20Error::UnsupportedOwnerScheme(state.owner_scheme));
+        }
+        Ok(())
+    }
+}
+
 fn validate_family_counts(inputs: usize, outputs: usize, max_inputs: usize, max_outputs: usize) -> Result<()> {
-    if inputs == 0 || inputs > max_inputs || inputs > DEFAULT_MAX_TOKEN_INPUTS {
+    if inputs == 0 || inputs > max_inputs {
         return Err(Kcc20Error::InvalidInputCount);
     }
-    if outputs > max_outputs || outputs > DEFAULT_MAX_TOKEN_OUTPUTS {
+    if outputs > max_outputs {
         return Err(Kcc20Error::InvalidOutputCount);
     }
     Ok(())
@@ -218,11 +253,16 @@ pub fn push_minimal(out: &mut Vec<u8>, value: &[u8]) -> Result<()> {
 /// KCC-20 transfer(next_states,witness) argument pushes, followed by OP_DATA_4
 /// and the finalized transfer dispatch tag. The redeem program is appended by
 /// the transaction assembly layer as the final PushMinimal element.
-pub fn encode_transfer_arguments(next_states: &[Kcc20State], witness: &[u8]) -> Result<Vec<u8>> {
-    if next_states.is_empty() || next_states.len() > DEFAULT_MAX_TOKEN_OUTPUTS {
+pub fn encode_transfer_arguments_for_deployment(
+    next_states: &[Kcc20State],
+    witness: &[u8],
+    deployment: &Kcc20Deployment,
+) -> Result<Vec<u8>> {
+    deployment.validate()?;
+    if next_states.is_empty() || next_states.len() > deployment.max_token_outputs {
         return Err(Kcc20Error::InvalidOutputCount);
     }
-    for state in next_states { validate_state(state)?; }
+    for state in next_states { deployment.validate_state(state)?; }
     let mut amounts = Vec::with_capacity(next_states.len() * 8);
     let mut owners = Vec::with_capacity(next_states.len() * 32);
     let mut owner_schemes = Vec::with_capacity(next_states.len());
@@ -243,8 +283,23 @@ pub fn encode_transfer_arguments(next_states: &[Kcc20State], witness: &[u8]) -> 
         push_minimal(&mut out, field)?;
     }
     out.push(0x04);
-    out.extend_from_slice(&TRANSFER_TAG);
+    out.extend_from_slice(&deployment.transfer_tag);
     Ok(out)
+}
+
+/// Compatibility helper for the default KCC-20 ABI. New wallet code must use
+/// encode_transfer_arguments_for_deployment with an authenticated Program ABI.
+pub fn encode_transfer_arguments(next_states: &[Kcc20State], witness: &[u8]) -> Result<Vec<u8>> {
+    let deployment = Kcc20Deployment {
+        covenant_id: Hash::default(),
+        artifact_digest: Hash::default(),
+        transfer_tag: TRANSFER_TAG,
+        delegator_tag: DELEGATOR_TAG,
+        max_token_inputs: DEFAULT_MAX_TOKEN_INPUTS,
+        max_token_outputs: DEFAULT_MAX_TOKEN_OUTPUTS,
+        supported_owner_schemes: vec![0x00, 0x01, 0x02, 0x03, 0x04],
+    };
+    encode_transfer_arguments_for_deployment(next_states, witness, &deployment)
 }
 
 #[cfg(test)]
