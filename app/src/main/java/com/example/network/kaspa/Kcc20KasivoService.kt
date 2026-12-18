@@ -1239,6 +1239,18 @@ class Kcc20KasivoService(
                                         null
                                     } ?: return@withPermit null
 
+                                    // The native Rust verifier independently authenticates the
+                                    // pinned reference artifact and its KIP-20 family identity.
+                                    // Other compiled families remain on their existing verifier
+                                    // until their bytecode is pinned in the Rust crate as well.
+                                    if (verified.templateKind == Kcc20ReferenceProtocol.TemplateKind.REFERENCE) {
+                                        com.example.network.CryptoUtils.verifyKcc20ReferenceCellNative(
+                                            verified.program,
+                                            KbKcc20ScriptCodec.hexToBytes(Kcc20ReferenceProtocol.p2shScript(verified.program)),
+                                            KbKcc20ScriptCodec.hexToBytes(tokenId)
+                                        )
+                                    }
+
                                     if (verified.state.ownerScheme != 0x00 ||
                                         verified.state.borrowScheme != 0 ||
                                         !verified.state.extensionCommitment.all { it == 0.toByte() } ||
@@ -1436,6 +1448,13 @@ class Kcc20KasivoService(
                                 msg?.let { diagnosticReasons?.add(it) }
                                 null
                             } ?: return@withPermit null
+                            if (verified.templateKind == Kcc20ReferenceProtocol.TemplateKind.REFERENCE) {
+                                com.example.network.CryptoUtils.verifyKcc20ReferenceCellNative(
+                                    verified.program,
+                                    KbKcc20ScriptCodec.hexToBytes(Kcc20ReferenceProtocol.p2shScript(verified.program)),
+                                    KbKcc20ScriptCodec.hexToBytes(cleanTokenId)
+                                )
+                            }
                             if (verified.state.ownerScheme != 0x00 ||
                                 verified.state.borrowScheme != 0 ||
                                 !verified.state.extensionCommitment.all { it == 0.toByte() } ||
