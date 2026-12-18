@@ -609,23 +609,28 @@ pub fn execute_kcc20_transaction_scripts(
     Ok(())
 }
 
-/// Assemble the KCC-20 reference leader unlocking script:
-/// PushMinimal(signature || SIGHASH_ALL), PushMinimal(transfer tag),
-/// PushMinimal(the authenticated covenant program).
+/// Assemble the KCC-20 reference leader unlocking script for the default
+/// p2pk-schnorr/v1 normal-transfer path. KCC-20 ABI requires the signature to
+/// be inside the single witness byte-array (0x00 || signature), not as a
+/// separate stack item.
 pub fn build_reference_unlocking_script(
     signature_with_hash_type: &[u8],
     next_states: &[Kcc20State],
-    witness: &[u8],
+    witness_prefix: &[u8],
     program: &[u8],
 ) -> Result<Vec<u8>> {
-    if signature_with_hash_type.len() != 65 || signature_with_hash_type[64] != 0x01
+    if signature_with_hash_type.len() != 65
+        || signature_with_hash_type[64] != 0x01
+        || witness_prefix != [0x00]
         || program.len() != REFERENCE_PROGRAM_LENGTH
     {
         return Err(Kcc20Error::InvalidWitness);
     }
-    let arguments = encode_transfer_arguments(next_states, witness)?;
-    let mut script = Vec::with_capacity(1 + 65 + arguments.len() + 5 + program.len());
-    push_minimal(&mut script, signature_with_hash_type)?;
+    let mut witness = Vec::with_capacity(1 + signature_with_hash_type.len());
+    witness.extend_from_slice(witness_prefix);
+    witness.extend_from_slice(signature_with_hash_type);
+    let arguments = encode_transfer_arguments(next_states, &witness)?;
+    let mut script = Vec::with_capacity(arguments.len() + 5 + program.len());
     script.extend_from_slice(&arguments);
     push_minimal(&mut script, program)?;
     Ok(script)
