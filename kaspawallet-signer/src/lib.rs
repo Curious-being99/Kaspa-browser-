@@ -1116,6 +1116,58 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
+
+    /// Returns node-selected, maturity-filtered KCC-20 token and funding inputs.
+    /// Format per line: tokenFlag|txid|index|amount|daaScore|coinbase|covenantId
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDiscoverKcc20SpendInputs(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        token_cell_address: JString,
+        family_id: JByteArray,
+        minimum_funding_sompi: jlong,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network ID")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell address")),
+        };
+        if minimum_funding_sompi <= 0 {
+            return jni_result_string(&mut env, Err("KCC-20 funding reserve must be positive"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated family hash length")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(signer) => signer,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let result = crate::native_wallet::discover_kcc20_spend_inputs(
+            signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
+        ).map(|inputs| {
+            inputs.iter().map(|candidate| format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                if candidate.is_token_cell { 1 } else { 0 },
+                candidate.input.outpoint.transaction_id(),
+                candidate.input.outpoint.index(),
+                candidate.input.entry.amount,
+                candidate.input.entry.block_daa_score,
+                if candidate.input.entry.is_coinbase { 1 } else { 0 },
+                candidate.input.entry.covenant_id.map(|id| id.to_string()).unwrap_or_default()
+            )).collect::<Vec<_>>().join("\n")
+        });
+        jni_result_string(&mut env, result)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
