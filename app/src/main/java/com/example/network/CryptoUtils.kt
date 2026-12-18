@@ -33,6 +33,31 @@ object CryptoUtils {
     }
 
     @JvmStatic
+    private external fun nativeVerifyKcc20ReferenceCell(
+        program: ByteArray,
+        nodeScriptPublicKey: ByteArray,
+        covenantId: ByteArray
+    ): String
+
+    /**
+     * Verifies a reference KCC-20 cell using Rust's pinned artifact, exact P2SH
+     * script and node-returned covenant ID. Does not sign or broadcast.
+     */
+    internal fun verifyKcc20ReferenceCellNative(
+        program: ByteArray,
+        nodeScriptPublicKey: ByteArray,
+        covenantId: ByteArray
+    ): String {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 native cell authentication")
+        require(program.size == 4031) { "Reference KCC-20 program must be 4,031 bytes" }
+        require(nodeScriptPublicKey.size == 35) { "Invalid reference-cell P2SH script length" }
+        require(covenantId.size == 32) { "KIP-20 covenant ID must be 32 bytes" }
+        val response = nativeVerifyKcc20ReferenceCell(program, nodeScriptPublicKey, covenantId)
+        check(response.startsWith("OK:")) { response.removePrefix("ERR:") }
+        return response.removePrefix("OK:")
+    }
+
+    @JvmStatic
     private external fun nativeDeriveKaspaPublicIdentity(
         mnemonicBytes: ByteArray,
         passphraseBytes: ByteArray,
