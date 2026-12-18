@@ -5,6 +5,7 @@ use std::{collections::HashMap, str::FromStr, sync::{Arc, Mutex, OnceLock, atomi
 
 use kaspa_addresses::Address;
 use kaspa_consensus_core::network::NetworkId;
+use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
 use kaspa_wallet_core::{
     rpc::{Rpc, RpcApi},
     tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PendingTransaction},
@@ -570,12 +571,13 @@ pub fn discover_kcc20_spend_inputs(
                 let mut funding_inputs = Vec::new();
                 for utxo in node_utxos {
                     let is_mature = mature.iter().any(|entry| {
-                        entry.outpoint == utxo.outpoint
-                            && entry.amount == utxo.amount
-                            && entry.script_public_key == utxo.script_public_key
-                            && entry.block_daa_score == utxo.block_daa_score
-                            && entry.is_coinbase == utxo.is_coinbase
-                            && entry.covenant_id == utxo.covenant_id
+                        entry.outpoint.transaction_id() == utxo.outpoint.transaction_id
+                            && entry.outpoint.index() == utxo.outpoint.index
+                            && entry.amount == utxo.utxo_entry.amount
+                            && entry.script_public_key == utxo.utxo_entry.script_public_key
+                            && entry.block_daa_score == utxo.utxo_entry.block_daa_score
+                            && entry.is_coinbase == utxo.utxo_entry.is_coinbase
+                            && entry.covenant_id == utxo.utxo_entry.covenant_id.map(Into::into)
                     });
                     if !is_mature { continue; }
                     let address = match utxo.address.as_ref() {
@@ -583,15 +585,15 @@ pub fn discover_kcc20_spend_inputs(
                         None => continue,
                     };
                     let is_token_cell = address == &token_address;
-                    if is_token_cell && utxo.covenant_id != Some(family_id) { continue; }
-                    if !is_token_cell && (address != &sender || utxo.covenant_id.is_some()) { continue; }
+                    if is_token_cell && utxo.utxo_entry.covenant_id.map(Into::into) != Some(family_id) { continue; }
+                    if !is_token_cell && (address != &sender || utxo.utxo_entry.covenant_id.is_some()) { continue; }
 
                     let entry = UtxoEntry::new(
-                        utxo.amount,
-                        utxo.script_public_key.clone(),
-                        utxo.block_daa_score,
-                        utxo.is_coinbase,
-                        utxo.covenant_id,
+                        utxo.utxo_entry.amount,
+                        utxo.utxo_entry.script_public_key.clone(),
+                        utxo.utxo_entry.block_daa_score,
+                        utxo.utxo_entry.is_coinbase,
+                        utxo.utxo_entry.covenant_id.map(Into::into),
                     );
                     let candidate = NativeKcc20SpendInput {
                         is_token_cell,
@@ -607,7 +609,7 @@ pub fn discover_kcc20_spend_inputs(
                     else { funding_inputs.push(candidate); }
                 }
 
-                token_inputs.sort_by_key(|candidate| candidate.input.outpoint.clone());
+                token_inputs.sort_by_key(|candidate| (candidate.input.outpoint.transaction_id(), candidate.input.outpoint.index()));
                 if token_inputs.is_empty() {
                     return Err("No mature node-indexed KCC-20 cells for this covenant family were found".into());
                 }
