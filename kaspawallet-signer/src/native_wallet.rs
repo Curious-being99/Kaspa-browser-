@@ -596,7 +596,7 @@ pub fn discover_kcc20_spend_inputs(
                     let candidate = NativeKcc20SpendInput {
                         is_token_cell,
                         input: crate::kcc20::Kcc20BuildInput {
-                            outpoint: utxo.outpoint.clone(),
+                            outpoint: utxo.outpoint.clone().into(),
                             entry,
                             sequence: u64::MAX,
                             compute_budget: 0,
