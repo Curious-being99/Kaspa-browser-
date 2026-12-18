@@ -93,6 +93,62 @@ pub fn encode_state(state: &Kcc20State) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Runtime program layout supplied by an authenticated KCC-1 deployment artifact.
+/// No program length, state offset, template hash, or dispatch tag is selected by
+/// this crate: callers must obtain this descriptor from verified deployment
+/// metadata and bind its artifact digest to the node-verified covenant lineage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kcc20ProgramLayout {
+    pub program_length: usize,
+    pub state_offset: usize,
+    pub state_length: usize,
+    pub template_hash_offset: usize,
+    pub template_hash: Vec<u8>,
+    pub immutable_suffix_digest: Hash,
+}
+
+impl Kcc20ProgramLayout {
+    pub fn validate(&self) -> Result<()> {
+        let state_end = self.state_offset.checked_add(self.state_length)
+            .ok_or(Kcc20Error::InvalidProgram)?;
+        let hash_end = self.template_hash_offset.checked_add(self.template_hash.len())
+            .ok_or(Kcc20Error::InvalidProgram)?;
+        if self.program_length == 0
+            || self.state_length == 0
+            || state_end > self.program_length
+            || self.template_hash.is_empty()
+            || hash_end > self.program_length
+            || (self.template_hash_offset < state_end && self.state_offset < hash_end)
+            || self.immutable_suffix_digest == [0u8; 32]
+        {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        Ok(())
+    }
+
+    /// Check a program against authenticated, deployment-specific layout data.
+    /// The immutable digest is calculated over the program after zeroing the
+    /// mutable state region, so changing token balances/owners does not change
+    /// the covenant family's code identity.
+    pub fn verify_program(&self, program: &[u8]) -> Result<()> {
+        self.validate()?;
+        if program.len() != self.program_length {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        let hash_end = self.template_hash_offset + self.template_hash.len();
+        if program.get(self.template_hash_offset..hash_end) != Some(self.template_hash.as_slice()) {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        let mut immutable = program.to_vec();
+        immutable[self.state_offset..self.state_offset + self.state_length].fill(0);
+        let digest = blake3::hash(&immutable);
+        if digest.as_bytes() != &self.immutable_suffix_digest {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        Ok(())
+    }
+}
+
 /// Authenticated deployment metadata decoded from the KCC-1 Program ABI.
 /// The caller must authenticate artifact provenance and match covenant_id to
 /// node-verified KIP-20 bindings before using this descriptor.
