@@ -871,6 +871,30 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCompoundKaspaUtxos(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::compound_and_submit(signer, &network_id, fee_rate as f64)
+                .map(|(txid, fees, mass, inputs)| format!("{txid}|{fees}|{mass}|{inputs}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
         _env: JNIEnv,
