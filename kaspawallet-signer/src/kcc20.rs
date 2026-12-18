@@ -614,6 +614,8 @@ pub fn execute_kcc20_transaction_scripts(
 /// PushMinimal(the authenticated covenant program).
 pub fn build_reference_unlocking_script(
     signature_with_hash_type: &[u8],
+    next_states: &[Kcc20State],
+    witness: &[u8],
     program: &[u8],
 ) -> Result<Vec<u8>> {
     if signature_with_hash_type.len() != 65 || signature_with_hash_type[64] != 0x01
@@ -621,9 +623,10 @@ pub fn build_reference_unlocking_script(
     {
         return Err(Kcc20Error::InvalidWitness);
     }
-    let mut script = Vec::with_capacity(1 + 65 + 5 + 4 + 5 + program.len());
+    let arguments = encode_transfer_arguments(next_states, witness)?;
+    let mut script = Vec::with_capacity(1 + 65 + arguments.len() + 5 + program.len());
     push_minimal(&mut script, signature_with_hash_type)?;
-    push_minimal(&mut script, &TRANSFER_TAG)?;
+    script.extend_from_slice(&arguments);
     push_minimal(&mut script, program)?;
     Ok(script)
 }
