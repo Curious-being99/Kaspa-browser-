@@ -293,6 +293,28 @@ mod tests {
     }
 
     #[test]
+    fn normal_reference_unlocking_script_encodes_signature_inside_witness() {
+        let signature = [vec![0x44; 64], vec![0x01]].concat();
+        let program = vec![0x51; REFERENCE_PROGRAM_LENGTH];
+        let script = build_reference_unlocking_script(
+            &signature, &[state(10, 2)], &[0x00], &program
+        ).unwrap();
+        let witness = [vec![0x00], signature].concat();
+        let encoded_witness = [vec![witness.len() as u8], witness].concat();
+        assert!(script.windows(encoded_witness.len()).any(|w| w == encoded_witness));
+    }
+
+    #[test]
+    fn normal_reference_unlocking_script_rejects_borrow_path_prefix() {
+        let signature = [vec![0x44; 64], vec![0x01]].concat();
+        let program = vec![0x51; REFERENCE_PROGRAM_LENGTH];
+        assert!(matches!(
+            build_reference_unlocking_script(&signature, &[state(10, 2)], &[0x01], &program),
+            Err(Kcc20Error::InvalidWitness)
+        ));
+    }
+
+    #[test]
     fn rejects_unassigned_owner_and_borrow_schemes() {
         let mut s = state(1, 1);
         s.owner_scheme = 5;
