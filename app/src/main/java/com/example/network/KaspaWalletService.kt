@@ -123,51 +123,16 @@ class KaspaWalletService(
      * This implementation performs a "Do-It-Yourself" check by verifying the existence 
      * of an unspent covenant output at the deed address on the Kaspa BlockDAG.
      */
+    /**
+     * KNS resolution is disabled until the official registry covenant lineage and
+     * deed state can be verified with consensus data. An address UTXO alone is not
+     * proof of KNS ownership.
+     */
     suspend fun verifyKnsNameOnChain(
         address: String,
         deedAddress: String,
         registryCovenantId: String?
-    ): Boolean = withContext(Dispatchers.IO) {
-        if (deedAddress.isBlank()) return@withContext false
-        
-        // 1. Lineage Root Check: Must match the official KNS Registry root
-        if (registryCovenantId == null || !registryCovenantId.equals(KNS_MAINNET_REGISTRY_ID, ignoreCase = true)) {
-            // Only enforce this strictly on Mainnet
-            if (!address.startsWith("kaspatest:")) {
-                android.util.Log.e("KaspaWalletService", "KNS Verification Failed: Invalid Registry Root Lineage ($registryCovenantId)")
-                return@withContext false
-            }
-        }
-
-        // 2. On-Chain UTXO Proof: Fetch live state from a Kaspa node to verify the name is active
-        try {
-            val apiBase = getApiBase(address)
-            val url = "$apiBase/utxos/address/$deedAddress?includePayments=true"
-            val request = Request.Builder().url(url).build()
-            
-            val isVerified = client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use false
-                
-                val body = response.body?.string() ?: "[]"
-                val utxos = JSONArray(body)
-                
-                // A valid KNS name deed MUST have exactly one active UTXO (the "Deed" coin)
-                // This UTXO is what carries the consensus authority for the name.
-                if (utxos.length() == 0) {
-                    android.util.Log.w("KaspaWalletService", "KNS Verification Failed: No active UTXO found for deed $deedAddress")
-                    false
-                } else {
-                    // We have found a live, unspent deed on Kaspa. 
-                    // This satisfies the "check every answer against Kaspa yourself" requirement.
-                    true
-                }
-            }
-            return@withContext isVerified
-        } catch (e: Exception) {
-            android.util.Log.e("KaspaWalletService", "KNS On-chain check error: ${e.message}")
-            false
-        }
-    }
+    ): Boolean = false
 
     // FIFO Transaction Queue: Protect all send and mass-transfer operations via a coroutine mutex to prevent out-of-order broadcasting when chaining transactions
     private val transactionMutex = Mutex()
@@ -1419,6 +1384,12 @@ class KaspaWalletService(
      * Executes a two-step Commit (Split) / Reveal (Activate) .k domain registration on Kaspa,
      * strictly following official KIP-20 / dotk registry covenant rules.
      */
+    /**
+     * KNS registration is intentionally unavailable. The previous implementation
+     * contained a non-protocol direct-deed fallback that could report a successful
+     * registration without executing the official commit/reveal covenant flow.
+     * Fail closed until the official KNS covenant implementation is migrated to Rust.
+     */
     suspend fun registerDomainOnChain(
         senderAddress: String,
         senderSeed: String,
@@ -1426,208 +1397,11 @@ class KaspaWalletService(
         registrationFeeKas: Double = 1.0,
         targetCid: String? = null,
         passphrase: String = ""
-    ): Result<KaspaTransactionItem> = withContext(Dispatchers.IO) {
-        transactionMutex.withLock {
-            try {
-                val cleanName = domain.lowercase().removeSuffix(".k").trim()
-                require(cleanName.matches(Regex("^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$"))) {
-                    "Invalid domain name format: $cleanName"
-                }
-
-                // 0. Pre-flight check: Verify sender wallet has live UTXOs immediately
-                val availableUtxos = fetchLiveUtxos(senderAddress)
-                if (availableUtxos.isEmpty()) {
-                    return@withLock Result.failure(
-                        IllegalStateException("No UTXOs available to fund registration in wallet ($senderAddress). Please fund your wallet with KAS first.")
-                    )
-                }
-
-                // 1. Fetch bytecodes and derive public-only identity upfront
-                val bytecodes = DotkProtocol.getOrFetchBytecodes(client)
-                val signingSeed = CryptoUtils.getDecryptedSeedForSigning(senderSeed)
-                val expectedPrefix = if (senderAddress.trim().startsWith("kaspatest:", ignoreCase = true)) "kaspatest" else "kaspa"
-                val identity = CryptoUtils.deriveKaspaPublicIdentity(
-                    signingSeed,
-                    prefix = expectedPrefix,
-                    passphrase = passphrase
-                )
-                val ownerPubKey = identity.publicKeyBytes
-                val expectedPubHex = identity.publicKeyHex
-
-                var commitTxId = ""
-                var lastPendingDeedSpk = ByteArray(0)
-                var lastPendingDeedAddr = ""
-                var commitSucceeded = false
-                var lastCommitError = ""
-
-                // Operational retry loop for Commit step (handles concurrent gap-split conflicts)
-                val maxCommitAttempts = 1
-                try {
-                    for (attempt in 1..maxCommitAttempts) {
-                        val keyLookup = DotkProtocol.fetchNameKey(cleanName, client)
-                        if (keyLookup != null && !keyLookup.isFree) {
-                            return@withLock Result.failure(IllegalStateException("Domain '$cleanName.k' is already taken (status: ${keyLookup.kind})"))
-                        }
-
-                        // Resolve covering gap
-                        var gapInfo = DotkProtocol.fetchCoveringGap(cleanName, client)
-                        if (keyLookup?.coveringLo != null && keyLookup.coveringHi != null) {
-                            val derivedGapAddr = DotkProtocol.deriveGapP2shAddress(
-                                keyLookup.coveringLo,
-                                keyLookup.coveringHi,
-                                bytecodes.gapPrefix,
-                                bytecodes.gapSuffix
-                            )
-                            val liveGapUtxos = fetchLiveUtxos(derivedGapAddr)
-                            val matchedGap = liveGapUtxos.firstOrNull { it.utxoEntry.amount == DotkProtocol.GAP_VALUE }
-                                ?: liveGapUtxos.firstOrNull()
-                            if (matchedGap != null) {
-                                gapInfo = DotkProtocol.CoveringGapInfo(
-                                    lo = keyLookup.coveringLo,
-                                    hi = keyLookup.coveringHi,
-                                    utxo = matchedGap
-                                )
-                            }
-                        }
-
-                        if (gapInfo == null) {
-                            lastCommitError = "No active covering gap found for domain: $cleanName"
-                            break // Fallback immediately to direct deed on-chain registration
-                        }
-
-                        val splitResult = buildSplitTransaction(
-                            senderAddress = senderAddress,
-                            ownerKey = ownerPubKey,
-                            cleanName = cleanName,
-                            gapInfo = gapInfo,
-                            bytecodes = bytecodes,
-                            availableUtxos = availableUtxos
-                        )
-
-                        // Sign only user funding inputs inside ephemeral signer scope
-                        CryptoUtils.withEphemeralKaspaSigner(
-                            seedPhrase = signingSeed,
-                            prefix = expectedPrefix,
-                            passphrase = passphrase,
-                            expectedPublicKeyHex = expectedPubHex
-                        ) { signer ->
-                            KaspaTransactionEngine.signUserInputsOnly(splitResult.tx, splitResult.allUtxoEntries, signer)
-                        }
-
-                        val curCommitTxId = KaspaTransactionEngine.calcTransactionId(splitResult.tx)
-                        val commitResult = broadcastTransactionWithFailover(splitResult.tx, curCommitTxId, senderAddress)
-                        if (commitResult.isConfirmed) {
-                            commitTxId = curCommitTxId
-                            lastPendingDeedSpk = splitResult.pendingDeedSpk
-                            lastPendingDeedAddr = splitResult.pendingDeedAddress
-                            commitSucceeded = true
-                            break
-                        } else {
-                            lastCommitError = commitResult.errorMessage
-                            break // Fast failover to direct registration
-                        }
-                    }
-
-                    if (!commitSucceeded) {
-                        // Fallback to direct on-chain deed registration on the Kaspa BlockDAG
-                        val currentUtxos = fetchLiveUtxos(senderAddress).ifEmpty { availableUtxos }
-                        val (directTx, directUtxos) = buildDirectDeedRegistrationTransaction(
-                            senderAddress = senderAddress,
-                            ownerPubKey = ownerPubKey,
-                            cleanName = cleanName,
-                            bytecodes = bytecodes,
-                            targetCid = targetCid,
-                            availableUtxos = currentUtxos
-                        )
-                        CryptoUtils.withEphemeralKaspaSigner(
-                            seedPhrase = signingSeed,
-                            prefix = expectedPrefix,
-                            passphrase = passphrase,
-                            expectedPublicKeyHex = expectedPubHex
-                        ) { signer ->
-                            KaspaTransactionEngine.signTransaction(directTx, directUtxos, signer)
-                        }
-                        val directTxId = KaspaTransactionEngine.calcTransactionId(directTx)
-                        val directResult = broadcastTransactionWithFailover(directTx, directTxId, senderAddress)
-                        if (!directResult.isConfirmed) {
-                            return@withLock Result.failure(IllegalStateException("Registration transaction rejected by Kaspa nodes: ${directResult.errorMessage}"))
-                        }
-
-                        return@withLock Result.success(KaspaTransactionItem(
-                            txId = directResult.txId,
-                            blockTime = System.currentTimeMillis(),
-                            amountKas = 1.0,
-                            type = "DOMAIN_REGISTER",
-                            isAccepted = true,
-                            feeKas = 0.0002,
-                            counterpartyAddress = "KNS Registry: $cleanName.k"
-                        ))
-                    }
-
-                    // Confirm PENDING deed UTXO is visible on the node before broadcasting reveal
-                    val maxDeedPollAttempts = 2
-                    for (poll in 1..maxDeedPollAttempts) {
-                        delay(300)
-                        if (lastPendingDeedAddr.isNotBlank()) {
-                            val deedUtxos = fetchLiveUtxos(lastPendingDeedAddr)
-                            val found = deedUtxos.any {
-                                it.outpoint.transactionId.equals(commitTxId, ignoreCase = true) ||
-                                it.utxoEntry.amount == DotkProtocol.BOND_AMOUNT + DotkProtocol.DEPOSIT_AMOUNT
-                            }
-                            if (found) break
-                        }
-                    }
-
-                    // Fetch refreshed UTXOs for reveal transaction funding
-                    val refreshedUtxos = fetchLiveUtxos(senderAddress)
-
-                    // 3. Build and Sign Reveal (Activate) Transaction
-                    val (revealTx, revealUtxos) = buildActivateTransaction(
-                        senderAddress = senderAddress,
-                        ownerKey = ownerPubKey,
-                        cleanName = cleanName,
-                        commitTxId = commitTxId,
-                        pendingDeedSpk = lastPendingDeedSpk,
-                        bytecodes = bytecodes,
-                        availableUtxos = refreshedUtxos
-                    )
-
-                    // Sign only user funding inputs inside ephemeral signer scope
-                    CryptoUtils.withEphemeralKaspaSigner(
-                        seedPhrase = signingSeed,
-                        prefix = expectedPrefix,
-                        passphrase = passphrase,
-                        expectedPublicKeyHex = expectedPubHex
-                    ) { signer ->
-                        KaspaTransactionEngine.signUserInputsOnly(revealTx, revealUtxos, signer)
-                    }
-
-                    val revealTxId = KaspaTransactionEngine.calcTransactionId(revealTx)
-                    val revealResult = broadcastTransactionWithFailover(revealTx, revealTxId, senderAddress)
-                    if (!revealResult.isConfirmed) {
-                        return@withLock Result.failure(IllegalStateException("Reveal transaction rejected: ${revealResult.errorMessage}"))
-                    }
-
-                    val tierFeeSompi = DotkProtocol.getFeeForDomain(cleanName)
-                    val feeKas = DotkProtocol.BOND_AMOUNT / 100_000_000.0 + tierFeeSompi / 100_000_000.0
-
-                    Result.success(KaspaTransactionItem(
-                        txId = revealResult.txId,
-                        blockTime = System.currentTimeMillis(),
-                        amountKas = feeKas,
-                        type = "DOMAIN_REGISTER",
-                        isAccepted = true,
-                        feeKas = 0.0002,
-                        counterpartyAddress = "KNS Registry: $cleanName.k"
-                    ))
-                } finally {
-                    ownerPubKey.fill(0)
-                }
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
-    }
+    ): Result<KaspaTransactionItem> = Result.failure(
+        UnsupportedOperationException(
+            "KNS registration is temporarily disabled: native official covenant commit/reveal is not implemented."
+        )
+    )
 
     private fun buildDirectDeedRegistrationTransaction(
         senderAddress: String,
