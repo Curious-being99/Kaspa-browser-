@@ -1508,7 +1508,7 @@ object CryptoUtils {
                     throw IllegalStateException(response.removePrefix("ERR:").ifBlank { "Native UTXO compounding failed" })
                 }
                 val result = response.substring(3).split("|")
-                require(result.size == 4) { "Malformed native compound result" }
+                require(result.size == 5) { "Malformed native compound result" }
                 return result
             } finally {
                 identity.publicKeyBytes.fill(0)
