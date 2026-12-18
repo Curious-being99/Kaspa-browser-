@@ -430,7 +430,11 @@ mod tests {
         assert_eq!(&encoded[..9], &[8, 0xe8, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(encoded[9], 32);
         assert_eq!(&encoded[10..42], &[0x11; 32]);
-        assert_eq!(&encoded[42..46], &[1, 1, 32, 0]);
+        // Official KCCS vector: owner_scheme and borrow_scheme each use
+        // their own PushExplicit length prefix before the 32-byte guard.
+        assert_eq!(&encoded[42..46], &[1, 1, 1, 1]);
+        assert_eq!(&encoded[46..48], &[32, 0]);
+        assert_eq!(&encoded[79..81], &[32, 0]);
     }
 
     #[test]
