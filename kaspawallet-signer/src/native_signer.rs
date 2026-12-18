@@ -64,12 +64,12 @@ impl NativeKaspaSigner {
         if owner_scheme != 0 {
             return Err("KCC-20 native reference signing currently supports only x-only Schnorr owner scheme 0".into());
         }
-        let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, self.key.as_ref())
+        let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
             .map_err(|error| format!("Invalid native signer key: {error}"))?;
         if keypair.public_key().x_only_public_key().0.serialize() != *owner {
             return Err("KCC-20 cell owner does not match this native signer session".into());
         }
-        let signature = sign_input(transaction, input_index, self.key.as_ref(), SIG_HASH_ALL);
+        let signature = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
         crate::kcc20::build_reference_unlocking_script(&signature, next_states, witness, program)
             .map_err(|error| format!("Unable to assemble KCC-20 unlocking script: {error:?}"))
     }
