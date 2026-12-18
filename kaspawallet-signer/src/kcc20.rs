@@ -109,11 +109,59 @@ pub struct Kcc20Deployment {
 
 impl Kcc20Deployment {
     pub fn validate(&self) -> Result<()> {
-        if self.max_token_inputs == 0 || self.max_token_outputs == 0
+        let zero = [0u8; 32];
+        if self.covenant_id == zero
+            || self.artifact_digest == zero
+            || self.transfer_tag == [0u8; 4]
+            || self.delegator_tag == [0u8; 4]
+            || self.transfer_tag == self.delegator_tag
+            || self.max_token_inputs == 0
+            || self.max_token_outputs == 0
             || self.supported_owner_schemes.is_empty()
             || self.supported_owner_schemes.iter().any(|scheme| *scheme > 0x04)
         {
             return Err(Kcc20Error::InvalidProgram);
+        }
+        let mut schemes = self.supported_owner_schemes.clone();
+        schemes.sort_unstable();
+        schemes.dedup();
+        if schemes.len() != self.supported_owner_schemes.len() {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        Ok(())
+    }
+
+    /// Validate a complete covenant-family transition using only the limits and
+    /// owner-scheme subset carried by the authenticated deployment descriptor.
+    pub fn validate_transition(
+        &self,
+        inputs: &[Kcc20State],
+        outputs: &[Kcc20State],
+    ) -> Result<()> {
+        self.validate()?;
+        validate_family_counts(
+            inputs.len(),
+            outputs.len(),
+            self.max_token_inputs,
+            self.max_token_outputs,
+        )?;
+        for state in inputs.iter().chain(outputs.iter()) {
+            self.validate_state(state)?;
+        }
+        let commitment = inputs.first()
+            .ok_or(Kcc20Error::InvalidInputCount)?
+            .extension_commitment;
+        if inputs.iter().chain(outputs.iter())
+            .any(|state| state.extension_commitment != commitment)
+        {
+            return Err(Kcc20Error::ExtensionMismatch);
+        }
+        let input_total = inputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
+            .ok_or(Kcc20Error::InvalidAmount)?;
+        let output_total = outputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
+            .ok_or(Kcc20Error::InvalidAmount)?;
+        if input_total != output_total {
+            return Err(Kcc20Error::AmountNotConserved);
         }
         Ok(())
     }
