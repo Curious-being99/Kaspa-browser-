@@ -521,9 +521,8 @@ pub fn calculate_kcc20_consensus_mass_and_fee(
     }
     let total = Mass::new(non_contextual, contextual);
     let normalized_mass = total.normalized_max(&params.block_mass_cofactors());
-    if normalized_mass > KCC20_MAX_STANDARD_STORAGE_MASS {
-        return Err(Kcc20Error::InvalidStorageMass);
-    }
+    // The 500,000 KCC-20 guide limit applies to contextual storage mass,
+    // not the normalized total compute/transient/storage mass.
     let relay_fee = kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee(normalized_mass);
     Ok((normalized_mass, non_contextual.compute_mass, contextual.storage_mass, relay_fee))
 }
