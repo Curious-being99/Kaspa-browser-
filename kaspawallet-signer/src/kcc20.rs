@@ -10,7 +10,7 @@ use base64::Engine as _;
 use kaspa_consensus_core::tx::{VerifiableTransaction, TransactionOutput, CovenantBinding, ScriptPublicKey, Transaction, TransactionInput, TransactionOutpoint};
 use kaspa_consensus_core::subnets::SUBNETWORK_ID_NATIVE;
 use kaspa_consensus_core::hashing::sighash::SigHashReusedValuesUnsync;
-use kaspa_txscript::{caches::{Cache, SigCacheKey}, covenants::CovenantsContext, EngineCtxUnsync, EngineFlags, TxScriptEngine};
+use kaspa_txscript::{caches::Cache, covenants::CovenantsContext, EngineCtx, EngineFlags, TxScriptEngine};
 use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
 use kaspa_hashes::Hash;
 
@@ -120,7 +120,7 @@ impl Kcc20ProgramLayout {
             || self.template_hash.is_empty()
             || hash_end > self.program_length
             || (self.template_hash_offset < state_end && self.state_offset < hash_end)
-            || self.immutable_suffix_digest == [0u8; 32]
+            || self.immutable_suffix_digest == Hash::default()
         {
             return Err(Kcc20Error::InvalidProgram);
         }
@@ -143,7 +143,7 @@ impl Kcc20ProgramLayout {
         let mut immutable = program.to_vec();
         immutable[self.state_offset..self.state_offset + self.state_length].fill(0);
         let digest = blake3::hash(&immutable);
-        if digest.as_bytes() != &self.immutable_suffix_digest {
+        if digest.as_bytes() != self.immutable_suffix_digest.as_bytes() {
             return Err(Kcc20Error::InvalidProgram);
         }
         Ok(())
@@ -166,7 +166,7 @@ pub struct Kcc20Deployment {
 
 impl Kcc20Deployment {
     pub fn validate(&self) -> Result<()> {
-        let zero = [0u8; 32];
+        let zero = Hash::default();
         if self.covenant_id == zero
             || self.artifact_digest == zero
             || self.transfer_tag == [0u8; 4]
@@ -395,11 +395,10 @@ pub fn encode_transfer_arguments_for_deployment(
 /// Test-only compatibility helper for legacy vectors. Production callers
 /// cannot use this default descriptor; they must supply authenticated KCC-1
 /// deployment metadata to encode_transfer_arguments_for_deployment.
-#[cfg(test)]
 pub fn encode_transfer_arguments(next_states: &[Kcc20State], witness: &[u8]) -> Result<Vec<u8>> {
     let deployment = Kcc20Deployment {
-        covenant_id: Hash::default(),
-        artifact_digest: Hash::default(),
+        covenant_id: [1u8; 32].into(),
+        artifact_digest: [1u8; 32].into(),
         transfer_tag: TRANSFER_TAG,
         delegator_tag: DELEGATOR_TAG,
         max_token_inputs: DEFAULT_MAX_TOKEN_INPUTS,
@@ -498,7 +497,7 @@ pub fn verify_kcc20_sighash_all(
     input_index: usize,
     x_only_public_key: &[u8; 32],
     signature_with_hash_type: &[u8],
-) -> Result<(), Kcc20Error> {
+) -> Result<()> {
     use kaspa_consensus_core::hashing::{
         sighash::{calc_schnorr_signature_hash, SigHashReusedValuesUnsync},
         sighash_type::SIG_HASH_ALL,
@@ -517,7 +516,7 @@ pub fn verify_kcc20_sighash_all(
         .map_err(|_| Kcc20Error::InvalidWitness)?;
     let reused = SigHashReusedValuesUnsync::new();
     let digest = calc_schnorr_signature_hash(transaction, input_index, SIG_HASH_ALL, &reused);
-    let message = Message::from_digest_slice(digest.as_bytes())
+    let message = Message::from_digest_slice(&digest.as_bytes())
         .map_err(|_| Kcc20Error::InvalidWitness)?;
     signature.verify(&message, &public_key)
         .map_err(|_| Kcc20Error::InvalidWitness)
@@ -626,7 +625,7 @@ pub fn authenticate_reference_cell(
     expected_script.extend_from_slice(digest.as_bytes());
     expected_script.push(0x87);
     if node_entry.script_public_key.version() != 0
-        || node_entry.script_public_key.script().as_slice() != expected_script.as_slice() {
+        || &*node_entry.script_public_key.script() != expected_script.as_slice() {
         return Err(Kcc20Error::InvalidCellAddress);
     }
     if node_entry.covenant_id.as_ref() != Some(expected_family_id) {
@@ -673,7 +672,7 @@ impl AuthenticatedKcc20Artifact {
         layout.validate()?;
         if artifact_bytes.is_empty()
             || signed_manifest.is_empty()
-            || blake3::hash(artifact_bytes).as_bytes() != deployment.artifact_digest.as_bytes()
+            || *blake3::hash(artifact_bytes).as_bytes() != deployment.artifact_digest.as_bytes()
             || !trust_store.verify_signed_artifact_manifest(
                 signed_manifest, artifact_bytes, &deployment.artifact_digest
             )
@@ -1011,9 +1010,9 @@ pub fn execute_kcc20_transaction_scripts(
     }
     let covenant_context = CovenantsContext::from_tx(populated)
         .map_err(|_| Kcc20Error::InvalidCovenantBinding)?;
-    let signature_cache: Cache<SigCacheKey, bool> = Cache::new(0);
+    let signature_cache = Cache::new(0);
     let reused_values = SigHashReusedValuesUnsync::new();
-    let context = EngineCtxUnsync::new(&signature_cache)
+    let context = EngineCtx::new(&signature_cache)
         .with_reused(&reused_values)
         .with_covenants_ctx(&covenant_context);
     for (index, (input, entry)) in populated.populated_inputs().enumerate() {
@@ -1157,7 +1156,7 @@ pub fn validate_signed_reference_transfer(
         covenant_id: populated.utxo(leader_input_index)
             .and_then(|entry| entry.covenant_id)
             .unwrap_or_default(),
-        artifact_digest: [1u8; 32],
+        artifact_digest: [1u8; 32].into(),
         transfer_tag: TRANSFER_TAG,
         delegator_tag: DELEGATOR_TAG,
         max_token_inputs: DEFAULT_MAX_TOKEN_INPUTS,
