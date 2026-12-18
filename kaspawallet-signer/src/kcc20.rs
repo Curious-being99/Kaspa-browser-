@@ -483,9 +483,9 @@ pub struct AuthenticatedKcc20Cell {
 }
 
 /// Authenticate every selected reference-template token cell as one bounded
-/// batch. Each tuple is (node-selected outpoint, node UTXO entry, recovered
-/// redeem program). Programs are deliberately supplied per outpoint: a single
-/// leader program must never be reused to authenticate unrelated token cells.
+/// batch. `max_token_inputs` must come from the authenticated deployment
+/// descriptor, not a UI constant. Each tuple is (node-selected outpoint, node
+/// UTXO entry, recovered redeem program). Programs are supplied per outpoint.
 ///
 /// This function does not discover historical redeem programs. Callers must
 /// recover each program from the chain's spend history and bind it to the
@@ -493,8 +493,12 @@ pub struct AuthenticatedKcc20Cell {
 pub fn authenticate_reference_cells(
     cells: &[(TransactionOutpoint, UtxoEntry, Vec<u8>)],
     expected_family_id: &Hash,
+    max_token_inputs: usize,
 ) -> Result<Vec<AuthenticatedKcc20Cell>> {
-    if cells.is_empty() || cells.len() > DEFAULT_MAX_TOKEN_INPUTS {
+    // The limit comes from the detected, authenticated deployment descriptor;
+    // do not silently assume every KCC-20 family uses the reference template's
+    // input count.
+    if max_token_inputs == 0 || cells.is_empty() || cells.len() > max_token_inputs {
         return Err(Kcc20Error::InvalidInputCount);
     }
 
