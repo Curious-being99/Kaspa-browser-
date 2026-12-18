@@ -1068,6 +1068,54 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
+
+    /// Native KCC-20 reference-cell verification. Kotlin supplies only the
+    /// candidate redeem program, node-returned P2SH script and covenant ID;
+    /// private signing material never crosses this interface.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeVerifyKcc20ReferenceCell(
+        mut env: JNIEnv,
+        _class: JClass,
+        program: JByteArray,
+        script_public_key: JByteArray,
+        family_id: JByteArray,
+    ) -> jstring {
+        let read = |env: &JNIEnv, array: &JByteArray| -> std::result::Result<Vec<u8>, &'static str> {
+            if array.is_null() { return Err("KCC-20 verification argument is null"); }
+            env.convert_byte_array(array).map_err(|_| "Failed to read KCC-20 verification bytes")
+        };
+        let program = match read(&env, &program) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let script = match read(&env, &script_public_key) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let family = match read(&env, &family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family ID")
+        );
+        let spk = kaspa_consensus_core::tx::ScriptPublicKey::new(0, script.into());
+        let node_entry = kaspa_consensus_core::utxo::utxo_entry::UtxoEntry::new(
+            1, spk, 0, false, Some(family_hash)
+        );
+        let result = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_hash)
+            .map(|state| format!(
+                "{}|{}|{}|{}|{}",
+                state.amount,
+                bytes_to_hex_lower(&state.owner),
+                state.owner_scheme,
+                state.borrow_scheme,
+                bytes_to_hex_lower(&state.extension_commitment)
+            ))
+            .map_err(|_| "KCC-20 reference program, P2SH script or covenant ID authentication failed");
+        jni_result_string(&mut env, result)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
