@@ -21,6 +21,18 @@ class DappPsktTransactionTest {
     private val publicKeyHex = CryptoUtils.to32ByteArray(CryptoUtils.pointMultiply(privateKey).x)
         .joinToString("") { "%02x".format(it) }
 
+    /** Build a real pinned KCC-20 cell; arbitrary scripts containing a pubkey are not valid ownership proofs. */
+    private fun validKcc20RedeemScript(amount: Long = 1L): String {
+        val baseProgram = com.example.network.kaspa.Kcc20ReferenceProtocol.pinnedRefProgram
+            ?: error("Pinned KCC-20 reference program is unavailable in unit-test resources")
+        val state = com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+            amount = BigInteger.valueOf(amount),
+            owner = CryptoUtils.hexToBytes(publicKeyHex)
+        )
+        return com.example.network.kaspa.Kcc20ReferenceProtocol.programFor(state, baseProgram)
+            .joinToString("") { "%02x".format(it) }
+    }
+
     private fun transactionJson(nested: Boolean = false, covenantSigScript: String = "51"): String {
         val userScript = "20" + publicKeyHex + "ac"
         val covenantScript = "aa20" + "11".repeat(32) + "87"
@@ -517,13 +529,8 @@ class DappPsktTransactionTest {
 
     @Test
     fun braidSwapKcc20SwapAutoResolvesRedeemScriptFromCacheAndSignsSuccessfully() {
-        // Construct a realistic KCC-20 covenant note redeem script containing the user's public key
-        // Format: <covenant header/state> + 20<publicKeyHex> + <covenant validator tail>
-        val covenantPrefix = "6b20" + "ee".repeat(32)
-        val userPubkeyPush = "20" + publicKeyHex
-        val covenantTail = "8876a914" + "aa".repeat(20) + "88ac"
-        val covenantRedeemScript = (covenantPrefix + userPubkeyPush + covenantTail).lowercase()
-        assertTrue(covenantRedeemScript.length >= 68)
+        // Use a cryptographically valid, pinned KCC-20 reference program with this wallet as owner.
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
 
         // Calculate P2SH hash for the covenant note UTXO
         val p2shHash = CryptoUtils.blake2b256(
@@ -599,7 +606,7 @@ class DappPsktTransactionTest {
 
     @Test
     fun signsKcc20CovenantNoteWithExplicitRedeemScriptProvidedByDapp() {
-        val covenantRedeemScript = ("6b20" + "ff".repeat(32) + "20" + publicKeyHex + "5152ac").lowercase()
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 10L)
         val p2shHash = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(covenantRedeemScript))
             .joinToString("") { "%02x".format(it) }
 
@@ -844,7 +851,7 @@ class DappPsktTransactionTest {
 
     @Test
     fun resolvesFlatScriptPublicKeyP2shAndTopLevelRedeemScriptViaDappBridge() {
-        val covenantRedeemScript = ("6b20" + "cd".repeat(32) + "20" + publicKeyHex + "5152ac").lowercase()
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
         val p2shHash = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(covenantRedeemScript))
             .joinToString("") { "%02x".format(it) }
         val flatLockingScript = "0000aa20" + p2shHash + "87"
