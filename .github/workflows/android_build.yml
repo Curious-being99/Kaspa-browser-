@@ -254,13 +254,25 @@ jobs:
             rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
           fi
 
-      - name: Generate release APK SHA-256
-        if: steps.check_secrets.outputs.HAS_SECRETS == 'true'
+      - name: Generate and verify APK SHA-256 checksums
         run: |
           set -euo pipefail
-          cd release-artifacts
-          sha256sum Kazium-release-signed.apk > Kazium-release-signed.sha256
-          sha256sum --check Kazium-release-signed.sha256
+          shopt -s nullglob
+          apks=(release-artifacts/Kazium-release-*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "No release APKs found; refusing to upload artifacts."
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
+            checksum="${apk}.sha256"
+            echo "Generating SHA-256 for ${apk}"
+            sha256sum "$apk" > "$checksum"
+            echo "Verifying ${checksum}"
+            (cd "$(dirname "$apk")" && sha256sum --check "$(basename "$checksum")")
+          done
+
+          echo "All APK SHA-256 checksums verified successfully."
 
       - name: Determine Release Tag & Title
         id: release_info
@@ -307,5 +319,5 @@ jobs:
           name: kazium-release-apk
           path: |
             release-artifacts/Kazium-release-*.apk
-            release-artifacts/*.sha256
+            release-artifacts/Kazium-release-*.apk.sha256
           if-no-files-found: error
