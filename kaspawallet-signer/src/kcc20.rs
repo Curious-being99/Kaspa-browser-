@@ -1070,7 +1070,6 @@ pub fn assemble_authenticated_transfer_with_fee(
     if input_total <= token_kas_total { return Err(Kcc20Error::InvalidStorageMass); }
     let entries: Vec<UtxoEntry> = inputs.iter().map(|i| i.entry.clone()).collect();
     let mut fee = 0u64;
-    let mut last_mass = 0u64;
     for _ in 0..8 {
         let change = input_total.checked_sub(token_kas_total).and_then(|v| v.checked_sub(fee))
             .ok_or(Kcc20Error::InvalidStorageMass)?;
@@ -1090,8 +1089,7 @@ pub fn assemble_authenticated_transfer_with_fee(
         tx.finalize();
         let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
             .ok_or(Kcc20Error::InvalidStorageMass)?.max(relay_fee);
-        last_mass = mass;
-        if required_fee == fee { return Ok((tx, entries, fee, last_mass)); }
+        if required_fee == fee { return Ok((tx, entries, fee, mass)); }
         fee = required_fee;
     }
     Err(Kcc20Error::InvalidStorageMass)
@@ -1243,7 +1241,6 @@ pub fn assemble_reference_transfer_with_fee(
 
     let entries: Vec<UtxoEntry> = inputs.iter().map(|i| i.entry.clone()).collect();
     let mut fee = 0u64;
-    let mut last_mass = 0u64;
     for _ in 0..8 {
         let change = input_total.checked_sub(token_kas_total)
             .and_then(|v| v.checked_sub(fee))
@@ -1277,9 +1274,8 @@ pub fn assemble_reference_transfer_with_fee(
         let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
             .ok_or(Kcc20Error::InvalidStorageMass)?
             .max(relay_fee);
-        last_mass = mass;
         if required_fee == fee {
-            return Ok((tx, entries, fee, last_mass));
+            return Ok((tx, entries, fee, mass));
         }
         fee = required_fee;
     }
