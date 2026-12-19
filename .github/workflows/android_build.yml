@@ -306,6 +306,6 @@ jobs:
         with:
           name: kazium-release-apk
           path: |
-            release-artifacts/Kazium-release-signed.apk
-            release-artifacts/Kazium-release-signed.sha256
+            release-artifacts/Kazium-release-*.apk
+            release-artifacts/*.sha256
           if-no-files-found: error
