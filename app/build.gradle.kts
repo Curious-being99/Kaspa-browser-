@@ -133,7 +133,7 @@ android {
   // Package ONLY the freshly built Rust signer JNI libraries from build/rustJniLibs.
   // Never fall back to checked-in src/main/jniLibs binaries.
   val generatedSignerJniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
-  val signerAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+  val signerAbis = listOf("arm64-v8a", "armeabi-v7a")
 
   sourceSets {
     getByName("main") {
@@ -270,13 +270,20 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
     @TaskAction
     fun buildNativeSigners() {
         val outDir = outputJniDir.get().asFile
-        val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        val requiredAbis = listOf("arm64-v8a", "armeabi-v7a")
         val cargoManifest = File(rustManifestDir.get().asFile, "Cargo.toml")
         val rustSource = File(rustManifestDir.get().asFile, "src/lib.rs")
-        val newestInputMillis = maxOf(
-            if (cargoManifest.isFile) cargoManifest.lastModified() else 0L,
-            if (rustSource.isFile) rustSource.lastModified() else 0L
-        )
+        // Include every Rust source file and the workspace lockfile in the
+        // freshness check. Watching only lib.rs misses edits to native_wallet.rs,
+        // native_signer.rs, and other modules, allowing stale JNI binaries to be
+        // packaged into a newly-built APK.
+        val crateFiles = rustManifestDir.get().asFile.walkTopDown()
+            .filter { it.isFile && (it.extension == "rs" || it.name == "Cargo.toml") }
+            .toList()
+        val workspaceLock = File(rustManifestDir.get().asFile.parentFile, "Cargo.lock")
+        val newestInputMillis = (crateFiles + listOf(cargoManifest, rustSource, workspaceLock))
+            .filter { it.isFile }
+            .maxOfOrNull { it.lastModified() } ?: 0L
         val allUpToDate = requiredAbis.all { abi ->
             val so = File(outDir, "$abi/libkaspawallet_signer.so")
             so.isFile && so.length() > 0L && so.lastModified() >= newestInputMillis
@@ -346,7 +353,6 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
                 "add",
                 "aarch64-linux-android",
                 "armv7-linux-androideabi",
-                "x86_64-linux-android"
             )
         }
 
@@ -373,7 +379,6 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
                 "ndk",
                 "-t", "arm64-v8a",
                 "-t", "armeabi-v7a",
-                "-t", "x86_64",
                 "-o", outDir.absolutePath,
                 "build",
                 "--release",
@@ -385,7 +390,7 @@ abstract class CargoBuildRustSignerTask : DefaultTask() {
 
 val cargoBuildRustSigner = tasks.register<CargoBuildRustSignerTask>("cargoBuildRustSigner") {
     group = "build"
-    description = "Compiles the kaspawallet-signer Rust crate for arm64-v8a, armeabi-v7a, and x86_64."
+    description = "Compiles the kaspawallet-signer Rust crate for arm64-v8a and armeabi-v7a."
     rustManifestDir.set(rootProject.layout.projectDirectory.dir("kaspawallet-signer"))
     outputJniDir.set(layout.buildDirectory.dir("rustJniLibs"))
 }
@@ -395,7 +400,7 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
     description = "Fails the build if build/rustJniLibs is missing any required kaspawallet_signer ABI."
     dependsOn(cargoBuildRustSigner)
     val jniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
-    val requiredAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+    val requiredAbis = listOf("arm64-v8a", "armeabi-v7a")
     doLast {
         val presentAbis = requiredAbis.filter { abi ->
             val libFile = File(jniDir, "$abi/libkaspawallet_signer.so")
@@ -406,8 +411,8 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
             val message =
                 "Missing Rust wallet signer JNI library in ${jniDir.absolutePath} for ABI(s): " +
                     "${missingAbis.joinToString(", ")}. " +
-                    "Build all three ABIs before assembling the app: " +
-                    "cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml"
+                    "Build both supported ABIs before assembling the app: " +
+                    "cargo ndk -t arm64-v8a -t armeabi-v7a -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml"
             throw GradleException(message)
         }
     }

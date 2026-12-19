@@ -1,10 +1,17 @@
+pub mod kcc20;
+pub mod native_wallet;
+pub mod native_signer;
+pub mod utxo_pagination;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hmac::{Hmac, Mac};
+use crate::native_signer::NativeKaspaSigner;
+use kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jdouble, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::AffineCoordinates;
@@ -71,6 +78,28 @@ static SESSIONS: OnceLock<Mutex<HashMap<i64, EphemeralSession>>> = OnceLock::new
 
 fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Construct the official Generator SignerT adapter from a live native session.
+/// Private key bytes never cross the Rust boundary.
+pub fn signer_from_session(handle: i64) -> Result<NativeKaspaSigner, &'static str> {
+    let store = session_store().lock().map_err(|_| "Native signer session store is unavailable")?;
+    let session = store.get(&handle).ok_or("Native signer session is missing or expired")?;
+    if session.created_at.elapsed() >= SESSION_TTL {
+        drop(store);
+        close_session(handle);
+        return Err("Native signing session has expired");
+    }
+    match &session.kind {
+        SessionKind::Kaspa { scalar, address, .. } => {
+            let parsed_address = kaspa_addresses::Address::try_from(address.as_str())
+                .map_err(|_| "Native signing session contains an invalid Kaspa address")?;
+            let mut key = Zeroizing::new([0u8; 32]);
+            key.copy_from_slice(&scalar.0);
+            Ok(NativeKaspaSigner::new(parsed_address, *key))
+        }
+        SessionKind::Evm { .. } => Err("EVM session cannot sign a Kaspa transaction"),
+    }
 }
 
 fn next_session_handle() -> Result<i64, &'static str> {
@@ -677,7 +706,10 @@ pub fn close_session(handle: i64) -> bool {
         Ok(Zeroizing::new(owned))
     }
 
-    fn jni_result_string(env: &mut JNIEnv, res: Result<String, &str>) -> jstring {
+    fn jni_result_string<E: std::fmt::Display>(
+        env: &mut JNIEnv,
+        res: std::result::Result<String, E>,
+    ) -> jstring {
         let text = match res {
             Ok(payload) => format!("OK:{}", payload),
             Err(msg) => format!("ERR:{}", msg),
@@ -687,7 +719,22 @@ pub fn close_session(handle: i64) -> bool {
             .unwrap_or(std::ptr::null_mut())
     }
 
-    #[no_mangle]
+    /// Rusty-Kaspa v2.3.0 relay-fee floor for an already-computed consensus mass.
+    /// Returns -1 for invalid input or an unrepresentable result.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaMinimumRelayFeeForMass(
+        _env: JNIEnv,
+        _class: JClass,
+        mass: jlong,
+    ) -> jlong {
+        if mass < 0 {
+            return -1;
+        }
+        let fee = calc_minimum_required_transaction_relay_fee(mass as u64);
+        jlong::try_from(fee).unwrap_or(-1)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDeriveKaspaPublicIdentity(
         mut env: JNIEnv,
         _class: JClass,
@@ -716,7 +763,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeOpenKaspaSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -751,7 +798,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignSighash(
         mut env: JNIEnv,
         _class: JClass,
@@ -769,7 +816,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignPersonalMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -787,7 +834,108 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        recipient: JString,
+        amount_sompi: jlong,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        if amount_sompi <= 0 {
+            return jni_result_string(&mut env, Err("Transfer amount must be positive"));
+        }
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::generate_and_submit(
+                signer,
+                &network_id,
+                &recipient,
+                amount_sompi as u64,
+                fee_rate as f64,
+            )
+            .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCompoundKaspaUtxos(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::compound_and_submit(signer, &network_id, fee_rate as f64)
+                .map(|(txid, fees, mass, inputs, output_sompi)| format!("{txid}|{fees}|{mass}|{inputs}|{output_sompi}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareFullBalanceTransfer(
+        mut env: JNIEnv, _class: JClass, handle: jlong,
+        network_id: JString, recipient: JString, fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid network id")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid recipient address")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::prepare_full_balance(signer, &network_id, &recipient, fee_rate as f64)
+                .map(|(id, txid, amount, fees, mass, inputs)| format!("{id}|{txid}|{amount}|{fees}|{mass}|{inputs}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSubmitPreparedFullBalance(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        jni_result_string(&mut env, crate::native_wallet::submit_prepared_full_balance(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedFullBalance(
+        _env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jboolean {
+        match crate::native_wallet::cancel_prepared_full_balance(prepared_id as u64) {
+            Ok(()) => JNI_TRUE,
+            Err(_) => JNI_FALSE,
+        }
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
         _env: JNIEnv,
         _class: JClass,
@@ -800,7 +948,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeDeriveEvmAddress(
         mut env: JNIEnv,
         _class: JClass,
@@ -820,7 +968,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeOpenEvmSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -847,7 +995,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignPrefixedMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -877,7 +1025,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignRawHash(
         mut env: JNIEnv,
         _class: JClass,
@@ -907,7 +1055,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeCloseEvmSigningSession(
         _env: JNIEnv,
         _class: JClass,
@@ -918,6 +1066,106 @@ pub fn close_session(handle: i64) -> bool {
         } else {
             JNI_FALSE
         }
+    }
+
+
+    /// Native KCC-20 reference-cell verification. Kotlin supplies only the
+    /// candidate redeem program, node-returned P2SH script and covenant ID;
+    /// private signing material never crosses this interface.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeVerifyKcc20ReferenceCell(
+        mut env: JNIEnv,
+        _class: JClass,
+        program: JByteArray,
+        script_public_key: JByteArray,
+        family_id: JByteArray,
+    ) -> jstring {
+        let read = |env: &JNIEnv, array: &JByteArray| -> std::result::Result<Vec<u8>, &'static str> {
+            if array.is_null() { return Err("KCC-20 verification argument is null"); }
+            env.convert_byte_array(array).map_err(|_| "Failed to read KCC-20 verification bytes")
+        };
+        let program = match read(&env, &program) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let script = match read(&env, &script_public_key) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let family = match read(&env, &family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family ID")
+        );
+        let spk = kaspa_consensus_core::tx::ScriptPublicKey::new(0, script.into());
+        let node_entry = kaspa_consensus_core::utxo::utxo_entry::UtxoEntry::new(
+            1, spk, 0, false, Some(family_hash)
+        );
+        let result = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_hash)
+            .map(|state| format!(
+                "{}|{}|{}|{}|{}",
+                state.amount,
+                bytes_to_hex_lower(&state.owner),
+                state.owner_scheme,
+                state.borrow_scheme,
+                bytes_to_hex_lower(&state.extension_commitment)
+            ))
+            .map_err(|_| "KCC-20 reference program, P2SH script or covenant ID authentication failed");
+        jni_result_string(&mut env, result)
+    }
+
+
+    /// Returns node-selected, maturity-filtered KCC-20 token and funding inputs.
+    /// Format per line: tokenFlag|txid|index|amount|daaScore|coinbase|covenantId
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDiscoverKcc20SpendInputs(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        token_cell_address: JString,
+        family_id: JByteArray,
+        minimum_funding_sompi: jlong,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network ID")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell address")),
+        };
+        if minimum_funding_sompi <= 0 {
+            return jni_result_string(&mut env, Err("KCC-20 funding reserve must be positive"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated family hash length")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(signer) => signer,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let result = crate::native_wallet::discover_kcc20_spend_inputs(
+            signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
+        ).map(|inputs| {
+            inputs.iter().map(|candidate| format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                if candidate.is_token_cell { 1 } else { 0 },
+                candidate.input.outpoint.transaction_id,
+                candidate.input.outpoint.index,
+                candidate.input.entry.amount,
+                candidate.input.entry.block_daa_score,
+                if candidate.input.entry.is_coinbase { 1 } else { 0 },
+                candidate.input.entry.covenant_id.map(|id| id.to_string()).unwrap_or_default()
+            )).collect::<Vec<_>>().join("\n")
+        });
+        jni_result_string(&mut env, result)
     }
 
     #[cfg(test)]
@@ -954,6 +1202,13 @@ pub fn close_session(handle: i64) -> bool {
             let mut secret = SecretScalar32([0x5a; 32]);
             secret.zeroize();
             assert_eq!(secret.0, [0u8; 32]);
+        }
+
+        #[test]
+        fn test_official_rusty_kaspa_v230_relay_fee_floor() {
+            assert_eq!(calc_minimum_required_transaction_relay_fee(0), 100_000);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1), 100);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1_200), 120_000);
         }
 
         #[test]

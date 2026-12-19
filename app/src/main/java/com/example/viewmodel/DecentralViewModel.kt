@@ -1905,6 +1905,54 @@ class DecentralViewModel(
         return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
     }
 
+    /**
+     * Verifies the configured BIP-39 passphrase against the pinned account public key
+     * using the native signer. The recovery phrase never enters a Kotlin String.
+     */
+    private suspend fun resolveVerifiedKaspaPassphraseNative(
+        account: AccountEntity,
+        prefix: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val passphrase = loadStoredPassphrase(account)
+            var nativePublicKey = ""
+            CryptoUtils.withEphemeralKaspaSigner(
+                account = account,
+                prefix = prefix,
+                passphrase = passphrase
+            ) { signer ->
+                nativePublicKey = signer.publicKeyHex.trim()
+                    .removePrefix("0x").removePrefix("0X").lowercase()
+            }
+            require(nativePublicKey.matches(Regex("[0-9a-f]{64}"))) {
+                "Native wallet returned an invalid public key."
+            }
+            val expectedPub = account.publicKeyHex.trim()
+                .removePrefix("0x").removePrefix("0X").lowercase()
+            when {
+                expectedPub.isEmpty() -> {
+                    val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
+                        did = account.did,
+                        publicKeyHex = nativePublicKey
+                    )
+                    val latest = database.accountDao().getAccountByDid(account.did)
+                        ?: throw IllegalStateException("Wallet account no longer exists.")
+                    val latestPub = latest.publicKeyHex.trim()
+                        .removePrefix("0x").removePrefix("0X").lowercase()
+                    require(latestPub == nativePublicKey) {
+                        if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
+                        else "Unable to persist the wallet public key. Unlock was cancelled."
+                    }
+                }
+                !expectedPub.matches(Regex("[0-9a-f]{64}")) ->
+                    throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
+                expectedPub != nativePublicKey ->
+                    throw IllegalStateException("Incorrect or unavailable BIP-39 passphrase for this wallet.")
+            }
+            passphrase
+        }
+    }
+
     private suspend fun resolveVerifiedPassphrase(
         account: AccountEntity,
         decryptedSeed: String,
@@ -4149,22 +4197,7 @@ class DecentralViewModel(
                     return@launch
                 }
 
-                val decryptedSeed = try {
-                    CryptoUtils.getDecryptedSeedForSigning(senderAcc)
-                } catch (e: Exception) {
-                    val errMsg = e.message ?: "Failed to decrypt wallet seed"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
-
-                val passphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
-                }.getOrElse { err ->
+                val passphrase = resolveVerifiedKaspaPassphraseNative(senderAcc, expectedPrefix).getOrElse { err ->
                     val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
                     _statusMessage.value = errMsg
                     _kaspaWalletState.value = _kaspaWalletState.value.copy(
@@ -4177,12 +4210,12 @@ class DecentralViewModel(
 
                 val result = kaspaWalletService.sendKaspa(
                     senderAddress = senderAddress,
-                    senderSeed = decryptedSeed,
                     recipientAddress = targetRecipient,
                     amountKas = amountKas,
                     sompiPerMass = sompiPerMass,
                     networkName = currentNet,
-                    passphrase = passphrase
+                    passphrase = passphrase,
+                    account = senderAcc
                 )
                 result.onSuccess { txItem ->
                     // Persist the outgoing transaction immediately as pending.

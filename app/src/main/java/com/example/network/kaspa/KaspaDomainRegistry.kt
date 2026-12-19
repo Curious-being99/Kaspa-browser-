@@ -149,38 +149,46 @@ class KaspaDomainRegistry(
                     val registryCovenantId = json.optString("registryCovenantId").ifEmpty { null }
                     
                     if (addressStr.isNotEmpty()) {
-                        // Perform live on-chain verification to ensure this isn't just a cached or social claim
                         val isVerifiedOnChain = walletService.verifyKnsNameOnChain(
                             address = addressStr,
                             deedAddress = deedAddressStr,
                             registryCovenantId = registryCovenantId
                         )
-                        
-                        // If it fails on-chain verification, we treat it as potentially available or at least unverified
                         if (!isVerifiedOnChain) {
-                            android.util.Log.w("KaspaDomainRegistry", "Live API claim failed on-chain verification for $slug")
-                        }
-
-                        val isOwnedByCurrent = currentKaspaAddress != null &&
-                                addressStr.equals(currentKaspaAddress, ignoreCase = true)
-                        val nameVal = json.optString("name", slug)
-                        val domainName = if (nameVal.endsWith(".k")) nameVal else "$nameVal.k"
-                        val txIdVal = json.optJSONObject("card")?.optString("outpointTxid", "") ?: "live_blockdag_claim"
-                        
-                        liveClaimedAvailability = if (isOwnedByCurrent) {
-                            DomainAvailability.OwnedByYou(
-                                domain = domainName,
-                                txId = txIdVal,
-                                registeredAt = System.currentTimeMillis(),
-                                targetCid = json.optJSONObject("card")?.optJSONObject("records")?.optString("url")?.ifEmpty { null }
+                            liveClaimedAvailability = DomainAvailability.Invalid(
+                                domain = "$slug.k",
+                                reason = "The directory returned a claim, but its official KNS covenant lineage and deed state could not be verified on-chain."
                             )
                         } else {
-                            DomainAvailability.ClaimedByOther(
-                                domain = domainName,
-                                ownerAddress = addressStr,
-                                txId = txIdVal,
-                                registeredAt = System.currentTimeMillis()
-                            )
+                            val card = json.optJSONObject("card")
+                            val txIdVal = card?.optString("outpointTxid", "").orEmpty()
+                            val registeredAt = card?.optLong("registeredAt", 0L) ?: 0L
+                            if (txIdVal.isBlank() || registeredAt <= 0L) {
+                                liveClaimedAvailability = DomainAvailability.Invalid(
+                                    domain = "$slug.k",
+                                    reason = "The directory response is missing a verifiable registration transaction and timestamp."
+                                )
+                            } else {
+                                val isOwnedByCurrent = currentKaspaAddress != null &&
+                                    addressStr.equals(currentKaspaAddress, ignoreCase = true)
+                                val nameVal = json.optString("name", slug)
+                                val domainName = if (nameVal.endsWith(".k")) nameVal else "$nameVal.k"
+                                liveClaimedAvailability = if (isOwnedByCurrent) {
+                                    DomainAvailability.OwnedByYou(
+                                        domain = domainName,
+                                        txId = txIdVal,
+                                        registeredAt = registeredAt,
+                                        targetCid = card.optJSONObject("records")?.optString("url")?.ifEmpty { null }
+                                    )
+                                } else {
+                                    DomainAvailability.ClaimedByOther(
+                                        domain = domainName,
+                                        ownerAddress = addressStr,
+                                        txId = txIdVal,
+                                        registeredAt = registeredAt
+                                    )
+                                }
+                            }
                         }
                     }
                 }

@@ -61,10 +61,20 @@ jobs:
             "platforms;android-37.0" \
             "build-tools;37.0.0" \
             "platform-tools" \
-            "ndk;26.3.11579264"
+            "ndk;28.2.13676358"
           test -f "${ANDROID_SDK_ROOT}/platforms/android-37.0/android.jar"
-          test -d "${ANDROID_SDK_ROOT}/ndk/26.3.11579264"
+          test -d "${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
           test -x "${ANDROID_SDK_ROOT}/build-tools/37.0.0/aapt"
+
+      - name: Export Android NDK 28.2
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_DIR="${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
+          test -d "$NDK_DIR"
+          echo "ANDROID_NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "$NDK_DIR" >> "$GITHUB_PATH"
 
       - name: Verify Gradle installation
         run: gradle --version
@@ -120,7 +130,7 @@ jobs:
       - name: Set up Rust toolchain and Android targets
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-unknown-linux-gnu
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-unknown-linux-gnu
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -134,17 +144,17 @@ jobs:
           set -euo pipefail
           SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
           test -n "$SDK_ROOT"
-          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/26.3.11579264"
+          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/28.2.13676358"
           export CARGO_NDK_ANDROID_PLATFORM=24
           test -d "$ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+          cargo ndk -t arm64-v8a -t armeabi-v7a \
             -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
           cargo build --release --target x86_64-unknown-linux-gnu --locked \
             --manifest-path kaspawallet-signer/Cargo.toml
           mkdir -p app/build/testRustJniLibs/linux-x86_64
           install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so \
             app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in arm64-v8a armeabi-v7a; do
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
       - name: Run unit tests
@@ -191,7 +201,7 @@ jobs:
             fi
 
             echo "=== Verifying signer libraries packaged in APK ==="
-            for abi in arm64-v8a armeabi-v7a x86_64; do
+            for abi in arm64-v8a armeabi-v7a; do
               unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
                 echo "Missing wallet signer library for ABI: $abi"
                 exit 1
@@ -240,7 +250,7 @@ jobs:
             fi
 
             echo "=== Verifying signer libraries packaged in APK ==="
-            for abi in arm64-v8a armeabi-v7a x86_64; do
+            for abi in arm64-v8a armeabi-v7a; do
               unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
                 echo "Missing wallet signer library for ABI: $abi"
                 exit 1
@@ -254,13 +264,25 @@ jobs:
             rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
           fi
 
-      - name: Generate release APK SHA-256
-        if: steps.check_secrets.outputs.HAS_SECRETS == 'true'
+      - name: Generate and verify APK SHA-256 checksums
         run: |
           set -euo pipefail
-          cd release-artifacts
-          sha256sum Kazium-release-signed.apk > Kazium-release-signed.sha256
-          sha256sum --check Kazium-release-signed.sha256
+          shopt -s nullglob
+          apks=(release-artifacts/Kazium-release-*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "No release APKs found; refusing to upload artifacts."
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
+            checksum="${apk}.sha256"
+            echo "Generating SHA-256 for ${apk}"
+            sha256sum "$apk" > "$checksum"
+            echo "Verifying ${checksum}"
+            (cd "$(dirname "$apk")" && sha256sum --check "$(basename "$checksum")")
+          done
+
+          echo "All APK SHA-256 checksums verified successfully."
 
       - name: Determine Release Tag & Title
         id: release_info
@@ -306,6 +328,6 @@ jobs:
         with:
           name: kazium-release-apk
           path: |
-            release-artifacts/Kazium-release-signed.apk
-            release-artifacts/Kazium-release-signed.sha256
+            release-artifacts/Kazium-release-*.apk
+            release-artifacts/Kazium-release-*.apk.sha256
           if-no-files-found: error
