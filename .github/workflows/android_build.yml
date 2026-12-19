@@ -275,11 +275,16 @@ jobs:
           fi
 
           for apk in "${apks[@]}"; do
-            checksum="${apk}.sha256"
+            apk_dir="$(dirname "$apk")"
+            apk_name="$(basename "$apk")"
+            checksum_name="${apk_name}.sha256"
             echo "Generating SHA-256 for ${apk}"
-            sha256sum "$apk" > "$checksum"
-            echo "Verifying ${checksum}"
-            (cd "$(dirname "$apk")" && sha256sum --check "$(basename "$checksum")")
+            (
+              cd "$apk_dir"
+              sha256sum "$apk_name" > "$checksum_name"
+              echo "Verifying ${checksum_name}"
+              sha256sum --check "$checksum_name"
+            )
           done
 
           echo "All APK SHA-256 checksums verified successfully."
