@@ -141,7 +141,7 @@ impl NativeKaspaSigner {
                 let found = (0..transaction.inputs().len()).any(|index| {
                     transaction.utxo(index)
                         .and_then(|entry| entry.covenant_id)
-                        .is_some_and(|covenant_id| covenant_id.as_bytes() == owner)
+                        .is_some_and(|covenant_id| covenant_id.as_bytes() == *owner)
                 });
                 if !found {
                     return Err("KCC-20 covenant-ID owner has no matching covenant input".into());
