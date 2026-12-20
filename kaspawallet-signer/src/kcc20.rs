@@ -88,11 +88,11 @@ pub fn encode_state(state: &Kcc20State) -> Result<Vec<u8>> {
     push_explicit(&mut out, &amount)?;
     push_explicit(&mut out, &state.owner)?;
     push_explicit(&mut out, &[state.owner_scheme])?;
-    // KCC-20 KCC0State declaration order is owner_scheme, borrow_guard,
-    // borrow_scheme, extension_commitment. Keep this byte order identical
-    // to the Argent reference contract and KCC-1 state serialization.
-    push_explicit(&mut out, &state.borrow_guard)?;
+    // Match the canonical KIP-20 state ABI used by the Android protocol
+    // codec and the 145-byte reference-program state:
+    // amount, owner, owner_scheme, borrow_scheme, borrow_guard, extension.
     push_explicit(&mut out, &[state.borrow_scheme])?;
+    push_explicit(&mut out, &state.borrow_guard)?;
     push_explicit(&mut out, &state.extension_commitment)?;
     Ok(out)
 }
@@ -120,8 +120,8 @@ pub fn decode_state(encoded: &[u8]) -> Result<Kcc20State> {
     let amount_bytes: [u8; 8] = take(8)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let owner: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let owner_scheme = take(1)?[0];
-    let borrow_guard: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let borrow_scheme = take(1)?[0];
+    let borrow_guard: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let extension_commitment: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     if offset != encoded.len() {
         return Err(Kcc20Error::InvalidProgram);
@@ -475,12 +475,13 @@ mod tests {
         assert_eq!(&encoded[..9], &[8, 0xe8, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(encoded[9], 32);
         assert_eq!(&encoded[10..42], &[0x11; 32]);
-        // Match the Argent reference KCC0State declaration order:
-        // owner_scheme, borrow_guard, borrow_scheme, extension_commitment.
+        // Match the canonical 112-byte KIP-20 ABI and Android codec:
+        // owner_scheme, borrow_scheme, borrow_guard, extension_commitment.
         assert_eq!(&encoded[42..44], &[1, 1]);
-        assert_eq!(encoded[44], 32);
-        assert_eq!(&encoded[45..77], &[0; 32]);
-        assert_eq!(&encoded[77..79], &[1, 1]);
+        assert_eq!(encoded[44], 1);
+        assert_eq!(encoded[45], 1);
+        assert_eq!(encoded[46], 32);
+        assert_eq!(&encoded[47..79], &[0; 32]);
         assert_eq!(encoded[79], 32);
         assert_eq!(&encoded[80..112], &[0; 32]);
     }
