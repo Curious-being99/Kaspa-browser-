@@ -45,8 +45,114 @@ impl SignerT for NativeKaspaSigner {
 
 
 impl NativeKaspaSigner {
-    /// Sign the real transaction SIGHASH_ALL for a reference KCC-20 input and
-    /// build its covenant unlocking script without exposing the session key.
+    /// Build the owner authorization required by KCC-20's five owner schemes.
+    ///
+    /// 0x00: x-only Schnorr public key is the owner.
+    /// 0x01: BLAKE3(x-only public key) is the owner; witness is pubkey || Schnorr sig.
+    /// 0x02: BLAKE3(compressed SEC1 public key) is the owner; witness is pubkey || ECDSA sig.
+    /// 0x03: witness is the input index whose UTXO script is P2SH(owner).
+    /// 0x04: empty witness; the transaction must contain an input bound to owner covenant ID.
+    fn kcc20_owner_witness(
+        &self,
+        transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
+        input_index: usize,
+        owner_scheme: u8,
+        owner: &[u8; 32],
+    ) -> Result<Vec<u8>, String> {
+        use kaspa_consensus_core::hashing::{
+            sighash::{calc_ecdsa_signature_hash, SigHashReusedValuesUnsync},
+            sighash_type::SIG_HASH_ALL,
+        };
+        use kaspa_consensus_core::sign::sign_input;
+        use secp256k1::{Keypair, Message, SecretKey};
+
+        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+            return Err("KCC-20 input is missing its node-verified UTXO entry".into());
+        }
+
+        match owner_scheme {
+            0x00 | 0x01 => {
+                let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
+                    .map_err(|error| format!("Invalid native signer key: {error}"))?;
+                let xonly = keypair.public_key().x_only_public_key().0.serialize();
+                if owner_scheme == 0x00 && xonly != *owner {
+                    return Err("KCC-20 P2PK-Schnorr owner does not match this native signer session".into());
+                }
+                if owner_scheme == 0x01 && blake3::hash(&xonly).as_bytes() != owner {
+                    return Err("KCC-20 P2PKH-Schnorr owner hash does not match this native signer session".into());
+                }
+                // Rusty-Kaspa sign_input returns a script push byte followed by the
+                // 65-byte signature payload. KCC-20 embeds only that payload in its
+                // witness byte-array, so strip and validate the framing byte.
+                let pushed = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
+                if pushed.len() != 66 || pushed[0] != 65 || pushed[65] != 0x01 {
+                    return Err("Rusty-Kaspa returned a malformed SIGHASH_ALL Schnorr signature".into());
+                }
+                let signature = &pushed[1..];
+                if owner_scheme == 0x00 {
+                    Ok(signature.to_vec())
+                } else {
+                    let mut witness = Vec::with_capacity(97);
+                    witness.extend_from_slice(&xonly);
+                    witness.extend_from_slice(signature);
+                    Ok(witness)
+                }
+            }
+            0x02 => {
+                let secret = SecretKey::from_slice(&*self.key)
+                    .map_err(|error| format!("Invalid native signer key: {error}"))?;
+                let public_key = secret.public_key(secp256k1::SECP256K1).serialize();
+                if blake3::hash(&public_key).as_bytes() != owner {
+                    return Err("KCC-20 P2PKH-ECDSA owner hash does not match this native signer session".into());
+                }
+                let reused = SigHashReusedValuesUnsync::new();
+                let digest = calc_ecdsa_signature_hash(transaction, input_index, SIG_HASH_ALL, &reused);
+                let message = Message::from_digest_slice(digest.as_bytes())
+                    .map_err(|error| format!("Invalid KCC-20 ECDSA sighash: {error}"))?;
+                let signature = secp256k1::SECP256K1.sign_ecdsa(&message, &secret).serialize_compact();
+                let mut witness = Vec::with_capacity(98);
+                witness.extend_from_slice(&public_key);
+                witness.extend_from_slice(&signature);
+                witness.push(0x01);
+                Ok(witness)
+            }
+            0x03 => {
+                // KCC-2 P2SH authorization is a transaction introspection rule,
+                // not a private-key signature. Find and encode the exact authority
+                // input whose UTXO is P2SH(owner); the covenant verifies it again.
+                let mut expected_script = Vec::with_capacity(35);
+                expected_script.extend_from_slice(&[0xaa, 0x20]);
+                expected_script.extend_from_slice(owner);
+                expected_script.push(0x87);
+                let authority = (0..transaction.inputs().len())
+                    .find(|index| transaction.utxo(*index).is_some_and(|entry| {
+                        entry.script_public_key.version() == 0
+                            && entry.script_public_key.script() == expected_script.as_slice()
+                    }))
+                    .ok_or_else(|| "KCC-20 P2SH owner has no matching authority input in this transaction".to_string())?;
+                if authority > u8::MAX as usize {
+                    return Err("KCC-20 P2SH authority input index exceeds one-byte ABI".into());
+                }
+                Ok(vec![authority as u8])
+            }
+            0x04 => {
+                // Covenant-ID ownership is authorized by the presence of an input
+                // from that covenant family; no user signature belongs in witness.
+                let found = (0..transaction.inputs().len()).any(|index| {
+                    transaction.utxo(index)
+                        .and_then(|entry| entry.covenant_id)
+                        .is_some_and(|covenant_id| covenant_id.as_bytes() == owner)
+                });
+                if !found {
+                    return Err("KCC-20 covenant-ID owner has no matching covenant input".into());
+                }
+                Ok(Vec::new())
+            }
+            other => Err(format!("Unsupported KCC-20 owner scheme: 0x{other:02x}")),
+        }
+    }
+
+    /// Sign a KCC-20 leader input and construct its canonical transfer unlocking script.
     pub fn sign_kcc20_reference_input(
         &self,
         transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
@@ -54,31 +160,25 @@ impl NativeKaspaSigner {
         owner_scheme: u8,
         owner: &[u8; 32],
         next_states: &[crate::kcc20::Kcc20State],
-        witness: &[u8],
+        _witness_prefix: &[u8],
         program: &[u8],
     ) -> Result<Vec<u8>, String> {
-        use kaspa_consensus_core::sign::sign_input;
-        use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
-        use secp256k1::Keypair;
-
-        if owner_scheme != 0 {
-            return Err("KCC-20 native reference signing currently supports only x-only Schnorr owner scheme 0".into());
+        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
+            return Err("KCC-20 leader redeem program is not an authenticated reference program".into());
         }
-        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
-            return Err("KCC-20 leader input is missing its node-verified UTXO entry".into());
-        }
-        let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
-            .map_err(|error| format!("Invalid native signer key: {error}"))?;
-        if keypair.public_key().x_only_public_key().0.serialize() != *owner {
-            return Err("KCC-20 cell owner does not match this native signer session".into());
-        }
-        let signature = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
-        crate::kcc20::build_reference_unlocking_script(&signature, next_states, witness, program)
-            .map_err(|error| format!("Unable to assemble KCC-20 unlocking script: {error:?}"))
+        let owner_witness = self.kcc20_owner_witness(transaction, input_index, owner_scheme, owner)?;
+        let mut transfer_witness = Vec::with_capacity(owner_witness.len() + 1);
+        transfer_witness.push(0x00); // PATH_NORMAL
+        transfer_witness.extend_from_slice(&owner_witness);
+        let arguments = crate::kcc20::encode_transfer_arguments(next_states, &transfer_witness)
+            .map_err(|error| format!("Unable to encode KCC-20 transfer arguments: {error:?}"))?;
+        let mut script = arguments;
+        crate::kcc20::push_minimal(&mut script, program)
+            .map_err(|error| format!("Unable to append KCC-20 leader program: {error:?}"))?;
+        Ok(script)
     }
 
-    /// Sign a delegator covenant input against its actual transaction SIGHASH_ALL.
-    /// The owner key is checked against the authenticated cell state before use.
+    /// Authorize a KCC-20 delegator input under any supported owner scheme.
     pub fn sign_kcc20_reference_delegator_input(
         &self,
         transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
@@ -87,23 +187,17 @@ impl NativeKaspaSigner {
         owner: &[u8; 32],
         program: &[u8],
     ) -> Result<Vec<u8>, String> {
-        use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
-        use kaspa_consensus_core::sign::sign_input;
-        use secp256k1::Keypair;
-
-        if owner_scheme != 0 {
-            return Err("KCC-20 delegator signing supports only x-only Schnorr owner scheme 0".into());
+        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
+            return Err("KCC-20 delegator redeem program is not an authenticated reference program".into());
         }
-        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
-            return Err("KCC-20 delegator input is missing its node-verified UTXO entry".into());
-        }
-        let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
-            .map_err(|error| format!("Invalid native signer key: {error}"))?;
-        if keypair.public_key().x_only_public_key().0.serialize() != *owner {
-            return Err("KCC-20 delegator cell owner does not match this native signer session".into());
-        }
-        let signature = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
-        crate::kcc20::build_reference_delegator_unlocking_script(&signature, program)
-            .map_err(|error| format!("Unable to assemble KCC-20 delegator unlocking script: {error:?}"))
+        let witness = self.kcc20_owner_witness(transaction, input_index, owner_scheme, owner)?;
+        let mut script = Vec::with_capacity(witness.len() + program.len() + 16);
+        crate::kcc20::push_minimal(&mut script, &witness)
+            .map_err(|error| format!("Unable to encode KCC-20 delegator witness: {error:?}"))?;
+        script.push(0x04);
+        script.extend_from_slice(&crate::kcc20::DELEGATOR_TAG);
+        crate::kcc20::push_minimal(&mut script, program)
+            .map_err(|error| format!("Unable to append KCC-20 delegator program: {error:?}"))?;
+        Ok(script)
     }
 }
