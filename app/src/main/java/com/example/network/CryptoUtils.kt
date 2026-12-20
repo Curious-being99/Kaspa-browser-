@@ -225,7 +225,7 @@ object CryptoUtils {
     private external fun nativePrepareKcc20(
         handle: Long,
         networkId: String,
-        tokenCellAddresses: List<String>,
+        tokenCellAddresses: String,
         familyId: ByteArray,
         minimumFundingSompi: Long,
         feeRateSompiPerGram: Long,
