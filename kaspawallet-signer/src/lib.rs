@@ -1069,6 +1069,79 @@ pub fn close_session(handle: i64) -> bool {
     }
 
 
+    /// Native JNI entry point for PATH_BORROW KCC-20 leader signing.
+    /// `encoded_next_states` is a concatenation of canonical 112-byte
+    /// state records. The sighash must be computed by the native transaction
+    /// builder after all inputs and outputs are fixed.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSignKcc20Borrow(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        sighash: JByteArray,
+        borrow_scheme: jni::sys::jint,
+        borrow_guard: JByteArray,
+        next_borrow_guard: JByteArray,
+        encoded_next_states: JByteArray,
+        program: JByteArray,
+    ) -> jbyteArray {
+        let read = |env: &JNIEnv, array: &JByteArray, field: &'static str|
+            -> std::result::Result<Vec<u8>, &'static str> {
+            if array.is_null() { return Err(field); }
+            env.convert_byte_array(array).map_err(|_| field)
+        };
+        let sighash = match read(&env, &sighash, "Unable to read KCC-20 borrow sighash") {
+            Ok(bytes) if bytes.len() == 32 => bytes,
+            _ => { let _ = env.throw_new("java/lang/IllegalArgumentException", "KCC-20 borrow sighash must be 32 bytes"); return std::ptr::null_mut(); }
+        };
+        let guard = match read(&env, &borrow_guard, "Unable to read KCC-20 borrow guard") {
+            Ok(bytes) if bytes.len() == 32 => bytes,
+            _ => { let _ = env.throw_new("java/lang/IllegalArgumentException", "KCC-20 borrow guard must be 32 bytes"); return std::ptr::null_mut(); }
+        };
+        let next_guard = if next_borrow_guard.is_null() {
+            None
+        } else {
+            match read(&env, &next_borrow_guard, "Unable to read next KCC-20 borrow guard") {
+                Ok(bytes) if bytes.len() == 32 => Some(bytes),
+                _ => { let _ = env.throw_new("java/lang/IllegalArgumentException", "Next KCC-20 borrow guard must be 32 bytes"); return std::ptr::null_mut(); }
+            }
+        };
+        let states = match read(&env, &encoded_next_states, "Unable to read KCC-20 next states") {
+            Ok(bytes) if !bytes.is_empty() && bytes.len() % 112 == 0 => bytes,
+            _ => { let _ = env.throw_new("java/lang/IllegalArgumentException", "KCC-20 next states must contain one or more 112-byte records"); return std::ptr::null_mut(); }
+        };
+        let program = match read(&env, &program, "Unable to read KCC-20 borrow program") {
+            Ok(bytes) => bytes,
+            Err(error) => { let _ = env.throw_new("java/lang/IllegalArgumentException", error); return std::ptr::null_mut(); }
+        };
+        let states = match states.chunks_exact(112).map(crate::kcc20::decode_state).collect::<Result<Vec<_>, _>>() {
+            Ok(states) => states,
+            Err(_) => { let _ = env.throw_new("java/lang/IllegalArgumentException", "Invalid KCC-20 next-state record"); return std::ptr::null_mut(); }
+        };
+        let signer = match signer_from_session(handle as i64) {
+            Ok(signer) => signer,
+            Err(error) => { let _ = env.throw_new("java/lang/IllegalStateException", error); return std::ptr::null_mut(); }
+        };
+        let sighash: [u8; 32] = sighash.as_slice().try_into().expect("length checked");
+        let guard: [u8; 32] = guard.as_slice().try_into().expect("length checked");
+        let next_guard_array = next_guard.as_ref().map(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).expect("length checked"));
+        let result = signer.sign_kcc20_borrow_sighash(
+            &sighash,
+            borrow_scheme as u8,
+            &guard,
+            next_guard_array.as_ref(),
+            &states,
+            &program,
+        );
+        match result {
+            Ok(script) => env.byte_array_from_slice(&script).map(|array| array.into_raw()).unwrap_or(std::ptr::null_mut()),
+            Err(error) => {
+                let _ = env.throw_new("java/lang/IllegalStateException", error);
+                std::ptr::null_mut()
+            }
+        }
+    }
+
     /// Decode the canonical 112-byte KCC-20 state record in native Rust.
     /// Kotlin receives validated fields only; it never interprets covenant bytes.
     #[unsafe(no_mangle)]
