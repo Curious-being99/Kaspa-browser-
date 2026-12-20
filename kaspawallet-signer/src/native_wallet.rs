@@ -1338,7 +1338,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
 ) -> Result<(u64, String, u64, u64), String> {
 
     let discovery = discover_kcc20_spend_inputs(
-        signer, network_id_text, token_cell_address_text, family_id, minimum_funding_sompi,
+        signer, network_id_text, token_cell_addresses_text, family_id, minimum_funding_sompi,
     )?;
     prepare_node_selected_kcc20_reference_transfer_from_discovery(
         signer, token_cell_addresses_text, family_id, minimum_funding_sompi, discovery,
