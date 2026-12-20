@@ -595,6 +595,17 @@ pub struct NativeKcc20Discovery {
     pub network_id: NetworkId,
 }
 
+impl NativeKcc20Discovery {
+    /// Close a discovery-only RPC session. Prepared transactions instead move
+    /// the client into the prepared-session registry and must not call this.
+    pub fn disconnect(self) -> Result<(), String> {
+        runtime()?.block_on(async move {
+            self.client.disconnect().await
+                .map_err(|error| format!("Unable to close KCC-20 discovery RPC client: {error}"))
+        })
+    }
+}
+
 /// Query the selected network's own UTXO index and intersect the response with
 /// the synchronized wallet UtxoContext's mature set. This prevents Kotlin or an
 /// external indexer from supplying fabricated outpoints or immature coinbase
@@ -605,7 +616,7 @@ pub fn discover_kcc20_spend_inputs(
     token_cell_address_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
- ) -> Result<NativeKcc20Discovery, String> {
+) -> Result<NativeKcc20Discovery, String> {
     if minimum_funding_sompi == 0 {
         return Err("KCC-20 funding reserve must be greater than zero".into());
     }
