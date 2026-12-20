@@ -94,7 +94,7 @@ object CryptoUtils {
     @JvmStatic
     private external fun nativeFetchAndVerifyKcc20ReferenceCell(
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         transactionId: String,
         outputIndex: Long,
         program: ByteArray,
@@ -108,7 +108,7 @@ object CryptoUtils {
      */
     internal fun fetchAndVerifyKcc20ReferenceCellNative(
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         transactionId: String,
         outputIndex: Long,
         program: ByteArray,
@@ -140,7 +140,7 @@ object CryptoUtils {
     private external fun nativeDiscoverKcc20SpendInputs(
         handle: Long,
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         familyId: ByteArray,
         minimumFundingSompi: Long
     ): String
@@ -152,7 +152,7 @@ object CryptoUtils {
     internal fun discoverKcc20SpendInputsNative(
         handle: Long,
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         familyId: ByteArray,
         minimumFundingSompi: Long
     ): List<String> {
@@ -160,7 +160,7 @@ object CryptoUtils {
         require(familyId.size == 32) { "KIP-20 family ID must be 32 bytes" }
         require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
         val result = nativeDiscoverKcc20SpendInputs(
-            handle, networkId, tokenCellAddress, familyId, minimumFundingSompi
+            handle, networkId, tokenCellAddresses.joinToString(","), familyId, minimumFundingSompi
         )
         check(!result.startsWith("ERR:")) { result.removePrefix("ERR:") }
         return result.split('\n').filter { it.isNotBlank() }
@@ -225,7 +225,7 @@ object CryptoUtils {
     private external fun nativePrepareKcc20(
         handle: Long,
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         familyId: ByteArray,
         minimumFundingSompi: Long,
         feeRateSompiPerGram: Long,
@@ -244,7 +244,7 @@ object CryptoUtils {
     internal fun prepareKcc20Native(
         handle: Long,
         networkId: String,
-        tokenCellAddress: String,
+        tokenCellAddresses: List<String>,
         familyId: ByteArray,
         minimumFundingSompi: Long,
         feeRateSompiPerGram: Long,
@@ -257,15 +257,16 @@ object CryptoUtils {
         require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
         require(feeRateSompiPerGram > 0L) { "KCC-20 fee rate must be positive" }
         require(candidateRows.isNotEmpty()) { "At least one KCC-20 token input is required" }
-        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 2 }) {
-            "Each KCC-20 candidate row must contain three pipe-separated fields"
+        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|require(tokenCellAddresses.isNotEmpty() && tokenCellAddresses.all { it.isNotBlank() }) { "At least one KCC-20 cell address is required" }
+        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 3 }) {
+            "Each KCC-20 candidate row must contain four pipe-separated fields"
         }
         require(successorOutputRows.isNotEmpty()) { "At least one continuation output is required" }
         require(successorOutputRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 1 }) {
             "Each continuation row must contain two pipe-separated fields"
         }
         val response = nativePrepareKcc20(
-            handle, networkId, tokenCellAddress, familyId,
+            handle, networkId, tokenCellAddresses.joinToString(","), familyId,
             minimumFundingSompi, feeRateSompiPerGram,
             candidateRows.joinToString("\n"), successorOutputRows.joinToString("\n")
         )
