@@ -774,26 +774,15 @@ pub fn build_node_selected_kcc20_reference_transfer(
     let discovered_tokens: Vec<_> = discovered.iter()
         .filter(|candidate| candidate.is_token_cell)
         .collect();
-    if discovered_tokens.len() != authenticated.len() {
-        return Err(format!(
-            "Node selected {} token cells but {} authenticated state/outpoint pairs were supplied",
-            discovered_tokens.len(), authenticated.len()
-        ));
-    }
 
-    let mut ordered_inputs = Vec::with_capacity(discovered.len());
+    let mut ordered_inputs = Vec::with_capacity(authenticated.len() + discovered.len());
     let mut ordered_states = Vec::with_capacity(authenticated.len());
-    for candidate in discovered_tokens {
-        let cell = authenticated.iter()
-            .find(|cell| cell.outpoint == candidate.input.outpoint)
-            .ok_or_else(|| "A node-selected token outpoint has no matching authenticated KCC-20 state".to_string())?;
+    for cell in &authenticated {
+        let candidate = discovered_tokens.iter()
+            .find(|candidate| candidate.input.outpoint == cell.outpoint)
+            .ok_or_else(|| "An authenticated KCC-20 state refers to an outpoint not selected as a live node UTXO".to_string())?;
         ordered_inputs.push(candidate.input.clone());
         ordered_states.push(cell.state.clone());
-    }
-    if authenticated.iter().any(|cell| {
-        !ordered_inputs.iter().any(|input| input.outpoint == cell.outpoint)
-    }) {
-        return Err("An authenticated KCC-20 state refers to an outpoint not selected by the node".into());
     }
 
     let funding = discovered.iter().filter(|candidate| !candidate.is_token_cell);
