@@ -257,7 +257,7 @@ object CryptoUtils {
         require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
         require(feeRateSompiPerGram > 0L) { "KCC-20 fee rate must be positive" }
         require(candidateRows.isNotEmpty()) { "At least one KCC-20 token input is required" }
-        require(tokenCellAddresses.isNotBlank()) { "At least one KCC-20 cell address is required" }
+        require(tokenCellAddresses.isNotEmpty() && tokenCellAddresses.all { it.isNotBlank() }) { "At least one KCC-20 cell address is required" }
         require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 3 }) {
             "Each KCC-20 candidate row must contain four pipe-separated fields"
         }
