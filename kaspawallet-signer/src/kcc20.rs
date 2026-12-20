@@ -1192,6 +1192,111 @@ pub fn assemble_authenticated_transfer_with_fee(
     }
     Err(Kcc20Error::InvalidStorageMass)
 }
+/// Sign every input of a normal KCC-20 reference transfer, converge the
+/// final fee against the actual unlocking scripts, then execute every input in
+/// the Rusty-Kaspa consensus script engine. Input order is token leader,
+/// token delegator cells, then ordinary KAS funding inputs.
+pub fn sign_reprice_and_validate_reference_transfer(
+    mut transaction: Transaction,
+    entries: Vec<UtxoEntry>,
+    signer: &crate::native_signer::NativeKaspaSigner,
+    token_input_states: &[Kcc20State],
+    next_states: &[Kcc20State],
+    authenticated_programs: &[Vec<u8>],
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(Transaction, u64, u64)> {
+    let token_count = token_input_states.len();
+    if token_count == 0
+        || token_count > DEFAULT_MAX_TOKEN_INPUTS
+        || authenticated_programs.len() != token_count
+        || entries.len() != transaction.inputs.len()
+        || transaction.inputs.len() <= token_count
+        || transaction.outputs.is_empty()
+        || fee_rate_sompi_per_gram == 0
+    {
+        return Err(Kcc20Error::InvalidInputCount);
+    }
+    if token_input_states.iter().any(|state| validate_state(state).is_err())
+        || authenticated_programs.iter().any(|program| verify_reference_program_bytes(program).is_err())
+    {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let input_total = entries.iter().try_fold(0u64, |sum, entry| {
+        sum.checked_add(entry.amount).ok_or(Kcc20Error::InvalidStorageMass)
+    })?;
+    let fixed_output_total = transaction.outputs[..transaction.outputs.len() - 1]
+        .iter().try_fold(0u64, |sum, output| {
+            sum.checked_add(output.value).ok_or(Kcc20Error::InvalidStorageMass)
+        })?;
+
+    for _ in 0..8 {
+        // SIGHASH_ALL commits to outputs. Regenerate every witness after a
+        // change-output update; never retain stale signatures between rounds.
+        for input in &mut transaction.inputs {
+            input.signature_script.clear();
+        }
+        for index in 0..token_count {
+            let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction, entries.clone()
+            );
+            let script = if index == 0 {
+                signer.sign_kcc20_reference_input(
+                    &populated, index,
+                    token_input_states[index].owner_scheme,
+                    &token_input_states[index].owner,
+                    next_states, &[0x00], &authenticated_programs[index],
+                ).map_err(|_| Kcc20Error::InvalidWitness)?
+            } else {
+                signer.sign_kcc20_reference_delegator_input(
+                    &populated, index,
+                    token_input_states[index].owner_scheme,
+                    &token_input_states[index].owner,
+                    &authenticated_programs[index],
+                ).map_err(|_| Kcc20Error::InvalidWitness)?
+            };
+            transaction.inputs[index].signature_script = script;
+        }
+        for index in token_count..transaction.inputs.len() {
+            let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction, entries.clone()
+            );
+            let script = signer.sign_kcc20_funding_input(&populated, index)
+                .map_err(|_| Kcc20Error::InvalidWitness)?;
+            transaction.inputs[index].signature_script = script;
+        }
+
+        let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+            &transaction, entries.clone()
+        );
+        let (mass, _compute_mass, storage_mass, relay_fee) =
+            calculate_kcc20_consensus_mass_and_fee(&transaction, &populated, params)?;
+        let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
+            .ok_or(Kcc20Error::InvalidStorageMass)?.max(relay_fee);
+        let current_fee = input_total.checked_sub(fixed_output_total)
+            .and_then(|value| value.checked_sub(transaction.outputs.last()?.value))
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+
+        if current_fee == required_fee {
+            transaction.set_storage_mass(storage_mass);
+            transaction.finalize();
+            let final_populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction, entries
+            );
+            execute_kcc20_transaction_scripts(&final_populated)?;
+            return Ok((transaction, required_fee, mass));
+        }
+
+        let change = input_total.checked_sub(fixed_output_total)
+            .and_then(|value| value.checked_sub(required_fee))
+            .filter(|value| *value > 0)
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+        transaction.outputs.last_mut()
+            .ok_or(Kcc20Error::InvalidStorageMass)?.value = change;
+    }
+    Err(Kcc20Error::InvalidStorageMass)
+}
+
 /// Finalize a borrowed KCC-20 transfer entirely in native Rust.
 ///
 /// The transaction must already contain the final inputs, continuation outputs,
@@ -1484,7 +1589,9 @@ pub fn assemble_reference_transfer_with_fee(
         let (mass, _compute_mass, storage_mass, relay_fee) =
             calculate_kcc20_consensus_mass_and_fee(&tx, &populated, params)?;
         tx.set_storage_mass(storage_mass);
-        tx.finalize();
+        // Keep the transaction non-finalized until every input has its final
+        // native-generated unlocking script. The signed finalizer recalculates
+        // mass and fees with the actual witnesses before calling finalize().
         let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
             .ok_or(Kcc20Error::InvalidStorageMass)?
             .max(relay_fee);
