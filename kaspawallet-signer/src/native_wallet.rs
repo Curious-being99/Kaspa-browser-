@@ -803,6 +803,7 @@ pub fn discover_kcc20_spend_inputs(
                     funding_total = funding_total.checked_add(candidate.input.entry.amount)
                         .ok_or_else(|| "KCC-20 funding amount overflow".to_string())?;
                     selected_funding.push(candidate);
+                    if selected_funding.len() >= 8 { break; }
                 }
                 if funding_total < minimum_funding_sompi {
                     return Err(format!(
