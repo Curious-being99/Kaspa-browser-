@@ -3519,10 +3519,6 @@ class DecentralViewModel(
                 require(signer.kaspaAddress.startsWith("$prefix:", ignoreCase = true)) {
                     "Wallet address prefix mismatch for $network"
                 }
-                val identity = CryptoUtils.deriveKaspaPublicIdentity(
-                    seedPhrase = "", prefix = prefix, passphrase = passphrase
-                )
-                // Native signer identity is authoritative; no Kotlin transaction keys are used.
                 val publicKey = signer.publicKeyBytes
                 try {
                     require(publicKey.size == 32)
@@ -3563,7 +3559,9 @@ class DecentralViewModel(
                         feeEstimate.normalFeerate,
                         KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
                     )
-                    val minimumFunding = 20_000_000L
+                    val tokenInputSompi = selected.sumOf { it.valueSompi }
+                    val minimumFunding = (Math.multiplyExact(tokenOutputSompi, successorRows.size.toLong())
+                        .add(10_000_000L).subtract(tokenInputSompi)).coerceAtLeast(1L)
                     onProgress("Native Rust: authenticating node UTXOs, building, signing and validating transaction…")
                     val prepared = CryptoUtils.prepareKcc20Native(
                         handle = handle,
@@ -3586,10 +3584,13 @@ class DecentralViewModel(
                         "Native KCC-20 review does not match the prepared transaction"
                     }
                     onProgress("KCC-20 native transaction prepared: fee $nativeFee sompi, mass $nativeMass. Awaiting wallet approval…")
-                    // Existing wallet send entrypoint is an explicit user-initiated action.
-                    // Do not broadcast through the removed Kotlin builder/signing path.
-                    CryptoUtils.cancelPreparedKcc20(preparedId)
-                    throw IllegalStateException("Native KCC-20 transaction is prepared and reviewed, but wallet approval UI is not connected yet. No transaction was broadcast.")
+                    onProgress("Submitting the approved native KCC-20 transaction…")
+                    val acceptedTxId = CryptoUtils.submitPreparedKcc20(preparedId)
+                    require(acceptedTxId.equals(nativeTxId, ignoreCase = true)) {
+                        "KCC-20 node returned a transaction ID different from the reviewed transaction"
+                    }
+                    triggerPostSwapRefresh()
+                    Result.success(acceptedTxId)
                 } finally {
                     publicKey.fill(0)
                     recipientKey.fill(0)
