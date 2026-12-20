@@ -222,6 +222,54 @@ object CryptoUtils {
     private external fun nativeCancelPreparedFullBalance(preparedId: Long): Boolean
 
     @JvmStatic
+    private external fun nativePrepareKcc20(
+        handle: Long,
+        networkId: String,
+        tokenCellAddress: String,
+        familyId: ByteArray,
+        minimumFundingSompi: Long,
+        feeRateSompiPerGram: Long,
+        candidates: String
+    ): String
+
+    /**
+     * Prepare a KCC-20 transfer entirely in Rust. Each candidate row is
+     * txid|outputIndex|redeemProgramHex|successorState112ByteHex|tokenOutputSompi.
+     * Rust rediscovers node UTXOs and authenticates each exact outpoint through
+     * its retained discovery RPC session; Kotlin never supplies UTXO metadata.
+     * Returns preparedId|txid|feeSompi|mass for the existing review/submit flow.
+     */
+    internal fun prepareKcc20Native(
+        handle: Long,
+        networkId: String,
+        tokenCellAddress: String,
+        familyId: ByteArray,
+        minimumFundingSompi: Long,
+        feeRateSompiPerGram: Long,
+        candidateRows: List<String>
+    ): String {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 native prepare")
+        require(handle > 0L) { "Invalid native signer session" }
+        require(familyId.size == 32) { "KIP-20 family ID must be exactly 32 bytes" }
+        require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
+        require(feeRateSompiPerGram > 0L) { "KCC-20 fee rate must be positive" }
+        require(candidateRows.isNotEmpty()) { "At least one KCC-20 token input is required" }
+        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 4 }) {
+            "Each KCC-20 candidate row must contain five pipe-separated fields"
+        }
+        val response = nativePrepareKcc20(
+            handle, networkId, tokenCellAddress, familyId,
+            minimumFundingSompi, feeRateSompiPerGram, candidateRows.joinToString("\n")
+        )
+        check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
+        val fields = response.split('|')
+        check(fields.size == 4 && fields[0].toLongOrNull()?.let { it > 0L } == true) {
+            "Malformed native KCC-20 prepared-session response"
+        }
+        return response
+    }
+
+    @JvmStatic
     private external fun nativeReviewPreparedKcc20(preparedId: Long): String
 
     @JvmStatic
