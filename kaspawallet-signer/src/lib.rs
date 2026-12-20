@@ -1202,8 +1202,8 @@ pub fn close_session(handle: i64) -> bool {
         };
         let result = crate::native_wallet::discover_kcc20_spend_inputs(
             &signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
-        ).map(|inputs| {
-            inputs.iter().map(|candidate| format!(
+        ).map(|discovery| {
+            let encoded = discovery.inputs.iter().map(|candidate| format!(
                 "{}|{}|{}|{}|{}|{}|{}",
                 if candidate.is_token_cell { 1 } else { 0 },
                 candidate.input.outpoint.transaction_id,
@@ -1212,7 +1212,9 @@ pub fn close_session(handle: i64) -> bool {
                 candidate.input.entry.block_daa_score,
                 if candidate.input.entry.is_coinbase { 1 } else { 0 },
                 candidate.input.entry.covenant_id.map(|id| id.to_string()).unwrap_or_default()
-            )).collect::<Vec<_>>().join("\n")
+            )).collect::<Vec<_>>().join("\n");
+            let _ = discovery.disconnect();
+            encoded
         });
         jni_result_string(&mut env, result)
     }
