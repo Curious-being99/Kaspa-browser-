@@ -1181,7 +1181,7 @@ pub fn close_session(handle: i64) -> bool {
             Err(error) => return jni_result_string(&mut env, Err(error)),
         };
         let result = crate::native_wallet::discover_kcc20_spend_inputs(
-            signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
+            &signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
         ).map(|inputs| {
             inputs.iter().map(|candidate| format!(
                 "{}|{}|{}|{}|{}|{}|{}",
