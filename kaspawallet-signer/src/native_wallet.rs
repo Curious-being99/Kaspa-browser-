@@ -790,7 +790,10 @@ pub fn discover_kcc20_spend_inputs(
                 if token_inputs.is_empty() {
                     return Err("No mature node-indexed KCC-20 cells for this covenant family were found".into());
                 }
-                token_inputs.truncate(crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS);
+                // Keep every mature node-discovered token outpoint available here.
+                // The existing Kotlin selector chooses the minimal value-covering cells;
+                // truncating by txid before matching those selected outpoints can discard
+                // the actual largest/needed cells.
 
                 funding_inputs.sort_by(|a, b| b.input.entry.amount.cmp(&a.input.entry.amount));
                 let mut funding_total = 0u64;
