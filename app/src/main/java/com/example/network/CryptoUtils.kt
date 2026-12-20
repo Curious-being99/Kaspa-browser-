@@ -32,6 +32,39 @@ object CryptoUtils {
         return fee
     }
 
+    data class DecodedKcc20State(
+        val amount: Long,
+        val ownerHex: String,
+        val ownerScheme: Int,
+        val borrowScheme: Int,
+        val borrowGuardHex: String,
+        val extensionCommitmentHex: String
+    )
+
+    @JvmStatic
+    private external fun nativeDecodeKcc20State(encodedState: ByteArray): String
+
+    /**
+     * Decode the canonical KCC-20 state through the native Rust implementation.
+     * Malformed lengths and unsupported owner/borrow schemes are rejected.
+     */
+    internal fun decodeKcc20StateNative(encodedState: ByteArray): DecodedKcc20State {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 state decoding")
+        require(encodedState.size == 112) { "KCC-20 state must be exactly 112 bytes" }
+        val response = nativeDecodeKcc20State(encodedState)
+        check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
+        val fields = response.removePrefix("OK:").split('|')
+        check(fields.size == 6) { "Malformed native KCC-20 state response" }
+        return DecodedKcc20State(
+            amount = fields[0].toLong(),
+            ownerHex = fields[1],
+            ownerScheme = fields[2].toInt(),
+            borrowScheme = fields[3].toInt(),
+            borrowGuardHex = fields[4],
+            extensionCommitmentHex = fields[5]
+        )
+    }
+
     @JvmStatic
     private external fun nativeVerifyKcc20ReferenceCell(
         program: ByteArray,
