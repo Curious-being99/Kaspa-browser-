@@ -227,6 +227,9 @@ object CryptoUtils {
     @JvmStatic
     private external fun nativeCancelPreparedKcc20(preparedId: Long): String
 
+    @JvmStatic
+    private external fun nativeSubmitPreparedKcc20(preparedId: Long): String
+
     /** Read-only native review; the signed transaction remains inside Rust. */
     internal fun reviewPreparedKcc20(preparedId: Long): String {
         NativeWalletSignerLibrary.requireLoaded("KCC-20 prepared transaction review")
@@ -234,6 +237,15 @@ object CryptoUtils {
         val response = nativeReviewPreparedKcc20(preparedId)
         check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
         return response
+    }
+
+    /** Submit the exact reviewed transaction held by the native prepared-session registry. */
+    internal fun submitPreparedKcc20(preparedId: Long): String {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 native transaction submission")
+        require(preparedId > 0L) { "Invalid KCC-20 prepared-session ID" }
+        val response = nativeSubmitPreparedKcc20(preparedId)
+        check(response.startsWith("OK:")) { response.removePrefix("ERR:") }
+        return response.removePrefix("OK:")
     }
 
     /** Explicitly cancel and destroy a prepared KCC-20 session without broadcast. */
