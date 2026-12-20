@@ -1197,6 +1197,67 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
+
+    /// Fetch a live reference-cell outpoint from the selected public wRPC node,
+    /// authenticate its program against the node-returned UTXO entry, and return
+    /// the native-decoded KCC-20 state. No caller-supplied scriptPubKey or
+    /// covenant ID is accepted as evidence.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeFetchAndVerifyKcc20ReferenceCell(
+        mut env: JNIEnv,
+        _class: JClass,
+        network_id: JString,
+        token_cell_address: JString,
+        transaction_id: JString,
+        output_index: jlong,
+        program: JByteArray,
+        family_id: JByteArray,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network ID")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell address")),
+        };
+        let transaction_id: String = match env.get_string(&transaction_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid reference-cell transaction ID")),
+        };
+        if output_index < 0 || output_index > u32::MAX as jlong {
+            return jni_result_string(&mut env, Err("Invalid reference-cell output index"));
+        }
+        let program = match env.convert_byte_array(&program) {
+            Ok(value) if !value.is_empty() => value,
+            _ => return jni_result_string(&mut env, Err("Reference-cell program is empty or unreadable")),
+        };
+        let family = match env.convert_byte_array(&family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family ID")
+        );
+        let result = crate::native_wallet::verify_kcc20_reference_cell_from_node(
+            &network_id,
+            &token_cell_address,
+            &transaction_id,
+            output_index as u32,
+            program,
+            family_hash,
+        ).map(|state| format!(
+            "{}|{}|{}|{}|{}|{}",
+            state.amount,
+            bytes_to_hex_lower(&state.owner),
+            state.owner_scheme,
+            state.borrow_scheme,
+            bytes_to_hex_lower(&state.borrow_guard),
+            bytes_to_hex_lower(&state.extension_commitment),
+        ));
+        jni_result_string(&mut env, result)
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
