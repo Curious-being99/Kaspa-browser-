@@ -470,6 +470,26 @@ mod tests {
     }
 
     #[test]
+    fn delegator_unlocking_script_contains_real_sighash_signature_and_dispatch() {
+        let signature = [vec![0x44; 64], vec![0x01]].concat();
+        let program = vec![0x51; REFERENCE_PROGRAM_LENGTH];
+        // Use a valid pinned program assembled from the embedded reference artifact.
+        let mut valid_program = vec![0x6b];
+        valid_program.extend_from_slice(&encode_reference_state_145(&state(10, 2)).unwrap());
+        valid_program.extend_from_slice(&pinned_reference_suffix().unwrap());
+        assert_eq!(valid_program.len(), REFERENCE_PROGRAM_LENGTH);
+        let script = build_reference_delegator_unlocking_script(&signature, &valid_program).unwrap();
+        assert!(script.windows(4).any(|w| w == DELEGATOR_TAG));
+        assert!(script.windows(65).any(|w| w == signature.as_slice()));
+        assert!(script.ends_with(&{
+            let mut pushed = Vec::with_capacity(valid_program.len() + 4);
+            push_minimal(&mut pushed, &valid_program).unwrap();
+            pushed
+        }));
+        let _ = program;
+    }
+
+    #[test]
     fn normal_reference_unlocking_script_rejects_borrow_path_prefix() {
         let signature = [vec![0x44; 64], vec![0x01]].concat();
         let program = vec![0x51; REFERENCE_PROGRAM_LENGTH];
@@ -1117,6 +1137,29 @@ pub fn build_reference_unlocking_script(
     let arguments = encode_transfer_arguments(next_states, &witness)?;
     let mut script = Vec::with_capacity(arguments.len() + 5 + program.len());
     script.extend_from_slice(&arguments);
+    push_minimal(&mut script, program)?;
+    Ok(script)
+}
+
+/// Build the reference KCC-20 delegator unlocking script:
+/// PushMinimal(SIGHASH_ALL signature) || PushExplicit(delegator tag) ||
+/// PushMinimal(the exact authenticated redeem program).
+pub fn build_reference_delegator_unlocking_script(
+    signature_with_hash_type: &[u8],
+    program: &[u8],
+) -> Result<Vec<u8>> {
+    if signature_with_hash_type.len() != 65
+        || signature_with_hash_type[64] != 0x01
+        || program.len() != REFERENCE_PROGRAM_LENGTH
+        || verify_reference_program_bytes(program).is_err()
+    {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+
+    let mut script = Vec::with_capacity(1 + 65 + 5 + program.len());
+    push_minimal(&mut script, signature_with_hash_type)?;
+    script.push(0x04);
+    script.extend_from_slice(&DELEGATOR_TAG);
     push_minimal(&mut script, program)?;
     Ok(script)
 }
