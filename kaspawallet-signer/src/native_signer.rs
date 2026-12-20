@@ -159,6 +159,27 @@ impl NativeKaspaSigner {
         }
     }
 
+    /// Sign a normal wallet funding input using Rusty-Kaspa's SIGHASH_ALL
+    /// implementation. The returned bytes are the complete unlocking script
+    /// expected by a standard P2PKH input, not a caller-provided digest.
+    pub fn sign_kcc20_funding_input(
+        &self,
+        transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
+        input_index: usize,
+    ) -> Result<Vec<u8>, String> {
+        use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
+        use kaspa_consensus_core::sign::sign_input;
+
+        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+            return Err("KCC-20 funding input is missing its node-verified UTXO entry".into());
+        }
+        let script = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
+        if script.is_empty() {
+            return Err("Rusty-Kaspa returned an empty funding unlocking script".into());
+        }
+        Ok(script)
+    }
+
     /// Sign a KCC-20 leader input and construct its canonical transfer unlocking script.
     pub fn sign_kcc20_reference_input(
         &self,
