@@ -1104,6 +1104,39 @@ pub fn build_node_selected_kcc20_reference_transfer(
     ))
 }
 
+/// Network-bound entrypoint for KCC-20 preparation. Consensus parameters
+/// are selected in native Rust from the parsed wRPC NetworkId; callers cannot
+/// supply or override consensus-sensitive parameters from Kotlin.
+pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
+    signer: &NativeKaspaSigner,
+    network_id_text: &str,
+    token_cell_address_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+) -> Result<(u64, String, u64, u64), String> {
+    let network_id = NetworkId::from_str(network_id_text)
+        .map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
+    let params = kaspa_consensus_core::config::params::Params::from(network_id);
+    prepare_node_selected_kcc20_reference_transfer(
+        signer,
+        network_id_text,
+        token_cell_address_text,
+        family_id,
+        minimum_funding_sompi,
+        authenticated_cells,
+        next_states,
+        token_output_kas_values,
+        change_script,
+        fee_rate_sompi_per_gram,
+        &params,
+    )
+}
+
 /// Complete native prepare operation for the reference-template KCC-20 path.
 /// It consumes the builder's exact node-selected inputs and retained RPC
 /// connection, signs every token/funding input, converges fees, runs consensus
