@@ -1717,22 +1717,9 @@ class DecentralViewModel(
                     val senderAddr = if (acc != null) {
                         if (isMainnet) getMainnetAddressForAccount(acc) else getTestnetAddressForAccount(acc)
                     } else ""
-                    val newHistory = Kcc20TransactionHistoryItem(
-                        txId = txId,
-                        tokenContractId = token.contractId.trim().lowercase().removePrefix("0x"),
-                        ticker = cleanTicker,
-                        operation = "SEND",
-                        amount = parsedAmount.toDouble(),
-                        amountRaw = rawStr,
-                        fromAddress = senderAddr,
-                        toAddress = cleanRecipient,
-                        timestamp = System.currentTimeMillis(),
-                        status = "ACCEPTED",
-                        feeKas = 0.0001,
-                        protocolType = com.example.network.kaspa.KaspaProtocolType.KCC20_COVENANT
-                    )
-                    _kcc20Transactions.value = (listOf(newHistory) + _kcc20Transactions.value.filter { it.txId != txId })
-                        .sortedByDescending { it.timestamp }
+                    // Do not insert a locally inferred activity record here. The KCC-20
+                    // activity feed is indexer-only; refreshKcc20TransactionsSuspend()
+                    // will display this transaction once the configured indexer indexes it.
                     val cleanCid = token.contractId.trim().lowercase().removePrefix("0x")
                     if (cleanCid.matches(Regex("[0-9a-f]{64}")) &&
                         !_kcc20ContractIds.value.any { it.equals(cleanCid, ignoreCase = true) }
@@ -3327,27 +3314,16 @@ class DecentralViewModel(
                         com.example.network.kaspa.Kcc20IndexerClient.refreshCatalogImageCache(kascovNetwork)
                     }
                 }
-                val existingForAddress = _kcc20Transactions.value.filter { item ->
-                    item.fromAddress.equals(walletAddress, ignoreCase = true) ||
-                        item.toAddress.equals(walletAddress, ignoreCase = true)
-                }
                 historyResult.onSuccess { indexedItems ->
-                    val merged = LinkedHashMap<String, Kcc20TransactionHistoryItem>()
-                    for (item in indexedItems) {
-                        val key = "${item.txId.lowercase()}:${item.tokenContractId.lowercase()}"
-                        merged[key] = item
-                    }
-                    // Preserve any freshly-broadcast local tx for this address if the indexer hasn't indexed it yet
-                    for (localItem in existingForAddress) {
-                        val key = "${localItem.txId.lowercase()}:${localItem.tokenContractId.lowercase()}"
-                        if (!merged.containsKey(key)) {
-                            merged[key] = localItem
-                        }
-                    }
-                    _kcc20Transactions.value = merged.values.sortedByDescending { it.timestamp }
+                    // The configured Kascov indexer is the sole source of KCC-20
+                    // token history and activities. No local/RPC/scanner records
+                    // are merged into this list.
+                    _kcc20Transactions.value = indexedItems
+                        .distinctBy { "${it.txId.lowercase()}:${it.tokenContractId.lowercase()}" }
+                        .sortedByDescending { it.timestamp }
                 }.onFailure {
-                    // Retain only items belonging to the active address
-                    _kcc20Transactions.value = existingForAddress.sortedByDescending { it.timestamp }
+                    // Keep the last successful indexer snapshot; never substitute
+                    // locally inferred transaction/activity records.
                 }
             } catch (_: Exception) {
             }
