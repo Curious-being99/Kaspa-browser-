@@ -94,6 +94,48 @@ pub fn encode_state(state: &Kcc20State) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Decode the canonical 112-byte KCC-20 state using strict PushExplicit lengths.
+/// Rejects truncated, overlong, or non-canonical encodings before any state is
+/// used for UTXO selection, transaction construction, or signing.
+pub fn decode_state(encoded: &[u8]) -> Result<Kcc20State> {
+    if encoded.len() != 112 {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+    let mut offset = 0usize;
+    let mut take = |expected: usize| -> Result<&[u8]> {
+        let length = *encoded.get(offset).ok_or(Kcc20Error::InvalidProgram)? as usize;
+        offset += 1;
+        if length != expected {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+        let end = offset.checked_add(length).ok_or(Kcc20Error::InvalidProgram)?;
+        let value = encoded.get(offset..end).ok_or(Kcc20Error::InvalidProgram)?;
+        offset = end;
+        Ok(value)
+    };
+
+    let amount_bytes: [u8; 8] = take(8)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
+    let owner: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
+    let owner_scheme = take(1)?[0];
+    let borrow_scheme = take(1)?[0];
+    let borrow_guard: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
+    let extension_commitment: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
+    if offset != encoded.len() {
+        return Err(Kcc20Error::InvalidProgram);
+    }
+
+    let state = Kcc20State {
+        amount: u64::from_le_bytes(amount_bytes),
+        owner,
+        owner_scheme,
+        borrow_scheme,
+        borrow_guard,
+        extension_commitment,
+    };
+    validate_state(&state)?;
+    Ok(state)
+}
+
 /// Runtime program layout supplied by an authenticated KCC-1 deployment artifact.
 /// No program length, state offset, template hash, or dispatch tag is selected by
 /// this crate: callers must obtain this descriptor from verified deployment
@@ -435,6 +477,29 @@ mod tests {
         assert_eq!(&encoded[42..46], &[1, 1, 1, 1]);
         assert_eq!(&encoded[46..48], &[32, 0]);
         assert_eq!(&encoded[79..81], &[32, 0]);
+    }
+
+    #[test]
+    fn state_decode_round_trips_canonical_112_byte_state() {
+        let original = Kcc20State {
+            amount: 9_876_543,
+            owner: [0x42; 32],
+            owner_scheme: 1,
+            borrow_scheme: 2,
+            borrow_guard: [0x24; 32],
+            extension_commitment: [0x99; 32],
+        };
+        let encoded = encode_state(&original).unwrap();
+        assert_eq!(decode_state(&encoded).unwrap(), original);
+    }
+
+    #[test]
+    fn state_decode_rejects_wrong_lengths_and_unsupported_schemes() {
+        let valid = encode_state(&state(100, 1)).unwrap();
+        assert_eq!(decode_state(&valid[..111]), Err(Kcc20Error::InvalidProgram));
+        let mut invalid_scheme = valid;
+        invalid_scheme[43] = 0x05;
+        assert_eq!(decode_state(&invalid_scheme), Err(Kcc20Error::UnsupportedOwnerScheme(0x05)));
     }
 
     #[test]
