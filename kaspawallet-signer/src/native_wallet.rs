@@ -616,6 +616,55 @@ pub struct NativeKcc20Discovery {
 }
 
 impl NativeKcc20Discovery {
+    /// Fetch and authenticate one reference-cell candidate through the exact
+    /// RPC connection retained by discovery. The caller supplies only an
+    /// outpoint and candidate program; all UTXO metadata comes from this node.
+    pub fn authenticate_reference_cell(
+        &self,
+        token_cell_address_text: &str,
+        transaction_id_text: &str,
+        output_index: u32,
+        program: Vec<u8>,
+        family_id: kaspa_hashes::Hash,
+    ) -> Result<crate::kcc20::AuthenticatedKcc20Cell, String> {
+        if program.is_empty() || transaction_id_text.trim().is_empty() {
+            return Err("KCC-20 reference program and outpoint are required".into());
+        }
+        let token_address = Address::try_from(token_cell_address_text)
+            .map_err(|error| format!("Invalid KCC-20 reference-cell address: {error}"))?;
+        let transaction_id = transaction_id_text.trim().to_owned();
+        runtime()?.block_on(async {
+            let info = self.client.get_server_info().await
+                .map_err(|error| format!("Unable to verify retained KCC-20 node: {error}"))?;
+            if !info.is_synced || info.network_id != self.network_id {
+                return Err("Retained KCC-20 node is unsynchronized or on the wrong network".into());
+            }
+            let entries = self.client.rpc_api()
+                .get_utxos_by_addresses(vec![token_address.clone()]).await
+                .map_err(|error| format!("Retained-node reference-cell lookup failed: {error}"))?;
+            let candidate = entries.into_iter().find(|utxo| {
+                utxo.outpoint.transaction_id.to_string().eq_ignore_ascii_case(&transaction_id)
+                    && utxo.outpoint.index == output_index
+                    && utxo.address.as_ref() == Some(&token_address)
+            }).ok_or_else(|| "Reference-cell outpoint is not currently unspent at the supplied address on the discovery node".to_string())?;
+
+            let node_entry = UtxoEntry::new(
+                candidate.utxo_entry.amount,
+                candidate.utxo_entry.script_public_key.clone(),
+                candidate.utxo_entry.block_daa_score,
+                candidate.utxo_entry.is_coinbase,
+                candidate.utxo_entry.covenant_id.map(Into::into),
+            );
+            let state = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_id)
+                .map_err(|error| format!("Retained-node KCC-20 reference-cell authentication failed: {error:?}"))?;
+            Ok(crate::kcc20::AuthenticatedKcc20Cell {
+                outpoint: candidate.outpoint.into(),
+                state,
+                program,
+            })
+        })
+    }
+
     /// Close a discovery-only RPC session. Prepared transactions instead move
     /// the client into the prepared-session registry and must not call this.
     pub fn disconnect(self) -> Result<(), String> {
