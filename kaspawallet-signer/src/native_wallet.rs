@@ -1104,3 +1104,87 @@ pub fn build_node_selected_kcc20_reference_transfer(
     ))
 }
 
+/// Complete native prepare operation for the reference-template KCC-20 path.
+/// It consumes the builder's exact node-selected inputs and retained RPC
+/// connection, signs every token/funding input, converges fees, runs consensus
+/// scripts, and only then registers the reviewed transaction. It never broadcasts.
+pub fn prepare_node_selected_kcc20_reference_transfer(
+    signer: &NativeKaspaSigner,
+    network_id_text: &str,
+    token_cell_address_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(u64, String, u64, u64), String> {
+    let (
+        unsigned_tx,
+        entries,
+        selected_inputs,
+        client,
+        network_id,
+        _builder_fee,
+        _builder_mass,
+    ) = build_node_selected_kcc20_reference_transfer(
+        signer,
+        network_id_text,
+        token_cell_address_text,
+        family_id,
+        minimum_funding_sompi,
+        authenticated_cells,
+        next_states,
+        token_output_kas_values,
+        change_script,
+        fee_rate_sompi_per_gram,
+        params,
+    )?;
+
+    let mut ordered_cells = authenticated_cells.to_vec();
+    ordered_cells.sort_by(|a, b| {
+        (a.outpoint.transaction_id, a.outpoint.index)
+            .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
+    });
+    let token_states: Vec<_> = ordered_cells.iter().map(|cell| cell.state.clone()).collect();
+    let programs: Vec<_> = ordered_cells.iter().map(|cell| cell.program.clone()).collect();
+
+    let (signed_tx, final_fee, final_mass) =
+        match crate::kcc20::sign_reprice_and_validate_reference_transfer(
+            unsigned_tx,
+            entries.clone(),
+            signer,
+            &token_states,
+            next_states,
+            &programs,
+            fee_rate_sompi_per_gram,
+            params,
+        ) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = runtime()?.block_on(client.disconnect());
+                return Err(format!("KCC-20 native signing/finalization failed: {error:?}"));
+            }
+        };
+
+    match register_prepared_kcc20(
+        signed_tx,
+        entries,
+        selected_inputs,
+        client.clone(),
+        network_id,
+        family_id,
+        final_fee,
+        final_mass,
+    ) {
+        Ok((prepared_id, txid)) => Ok((prepared_id, txid, final_fee, final_mass)),
+        Err(error) => {
+            let _ = runtime()?.block_on(client.disconnect());
+            Err(error)
+        }
+    }
+}
+
+
