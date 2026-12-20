@@ -4,7 +4,7 @@ Subject: [PATCH] Decode canonical 112-byte KCC20 state separately from legacy
 
 --- a/covenant_indexer/kcc20.py
 +++ b/covenant_indexer/kcc20.py
-@@
+@@ -25,7 +25,7 @@
 -def decode_state(program: bytes) -> TokenState | None:
 +def decode_embedded_program_state(program: bytes) -> TokenState | None:
 +    """Decode the legacy inline program template used by historical rows.
@@ -71,9 +71,9 @@ Subject: [PATCH] Decode canonical 112-byte KCC20 state separately from legacy
 +        amount, owner, owner_scheme, borrow_guard, borrow_scheme,
 +        extension_commitment
 +    )
-@@
+@@ -101,1 +101,1 @@
 -            state = decode_state(program)
 +            state = decode_embedded_program_state(program)
-@@
+@@ -147,1 +147,1 @@
 -                                    found = decode_state(program)
 +                                    found = decode_embedded_program_state(program)
