@@ -1185,6 +1185,99 @@ pub fn assemble_authenticated_transfer_with_fee(
     }
     Err(Kcc20Error::InvalidStorageMass)
 }
+/// Finalize a borrowed KCC-20 transfer entirely in native Rust.
+///
+/// The transaction must already contain the final inputs, continuation outputs,
+/// funding change output (last output), and verified UTXO entries. The borrow
+/// leader input is signed from the actual transaction after outputs are fixed.
+/// If the measured final witness changes the required fee, the change output is
+/// adjusted and the leader is re-signed against the revised transaction.
+/// All other inputs must already contain their final valid unlocking scripts.
+pub fn sign_reprice_and_validate_borrow_transfer(
+    mut transaction: Transaction,
+    entries: Vec<UtxoEntry>,
+    signer: &crate::native_signer::NativeKaspaSigner,
+    leader_input_index: usize,
+    borrow_scheme: u8,
+    borrow_guard: &[u8; 32],
+    next_borrow_guard: Option<&[u8; 32]>,
+    next_states: &[Kcc20State],
+    authenticated_program: &[u8],
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(Transaction, u64, u64)> {
+    if fee_rate_sompi_per_gram == 0
+        || entries.len() != transaction.inputs.len()
+        || leader_input_index >= transaction.inputs.len()
+        || transaction.outputs.is_empty()
+        || transaction.outputs.last().map(|output| output.value).unwrap_or(0) == 0
+        || transaction.inputs.iter().any(|input| input.signature_script.is_empty())
+    {
+        return Err(Kcc20Error::InvalidInputCount);
+    }
+    let input_total = entries.iter().try_fold(0u64, |sum, entry| {
+        sum.checked_add(entry.amount).ok_or(Kcc20Error::InvalidStorageMass)
+    })?;
+    let fixed_output_total = transaction.outputs[..transaction.outputs.len() - 1]
+        .iter().try_fold(0u64, |sum, output| {
+            sum.checked_add(output.value).ok_or(Kcc20Error::InvalidStorageMass)
+        })?;
+
+    // Re-sign after every fee adjustment because SIGHASH_ALL commits to outputs.
+    for _ in 0..8 {
+        let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+            &transaction,
+            entries.clone(),
+        );
+        let unlocking_script = signer
+            .sign_kcc20_borrow_input(
+                &populated,
+                leader_input_index,
+                borrow_scheme,
+                borrow_guard,
+                next_borrow_guard,
+                next_states,
+                authenticated_program,
+            )
+            .map_err(|_| Kcc20Error::InvalidWitness)?;
+        transaction.inputs[leader_input_index].signature_script = unlocking_script;
+
+        let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+            &transaction,
+            entries.clone(),
+        );
+        let (mass, _compute_mass, storage_mass, relay_fee) =
+            calculate_kcc20_consensus_mass_and_fee(&transaction, &populated, params)?;
+        let required_fee = mass
+            .checked_mul(fee_rate_sompi_per_gram)
+            .ok_or(Kcc20Error::InvalidStorageMass)?
+            .max(relay_fee);
+        let current_fee = input_total
+            .checked_sub(fixed_output_total)
+            .and_then(|value| value.checked_sub(transaction.outputs.last().unwrap().value))
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+
+        if current_fee == required_fee {
+            transaction.set_storage_mass(storage_mass);
+            transaction.finalize();
+            let final_populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction,
+                entries,
+            );
+            execute_kcc20_transaction_scripts(&final_populated)?;
+            return Ok((transaction, required_fee, mass));
+        }
+
+        let change = input_total
+            .checked_sub(fixed_output_total)
+            .and_then(|value| value.checked_sub(required_fee))
+            .filter(|value| *value > 0)
+            .ok_or(Kcc20Error::InvalidStorageMass)?;
+        transaction.outputs.last_mut().ok_or(Kcc20Error::InvalidStorageMass)?.value = change;
+    }
+    Err(Kcc20Error::InvalidStorageMass)
+}
+
 /// Assemble the KCC-20 reference leader unlocking script for the default
 /// p2pk-schnorr/v1 normal-transfer path. KCC-20 ABI requires the signature to
 /// be inside the single witness byte-array (0x00 || signature), not as a
