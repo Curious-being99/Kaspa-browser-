@@ -1118,10 +1118,13 @@ pub fn execute_kcc20_transaction_scripts(
     Ok(())
 }
 
-/// Assemble a KCC-20 transaction using only a trust-verified deployment artifact.
+/// Assemble a non-finalized KCC-20 transaction using only a trust-verified deployment artifact.
 /// Token input count, successor program layout and covenant ID come from the
 /// authenticated artifact; this path never loads the embedded reference template.
 /// Inputs must be ordered with covenant-family inputs first, then KAS funding inputs.
+/// Each input's signature_script must be a correctly sized placeholder for its
+/// final native-generated unlocking script. The returned transaction remains
+/// non-finalized so signatures can be calculated over its fixed inputs/outputs.
 pub fn assemble_authenticated_transfer_with_fee(
     artifact: &AuthenticatedKcc20Artifact,
     inputs: Vec<Kcc20BuildInput>,
@@ -1170,8 +1173,11 @@ pub fn assemble_authenticated_transfer_with_fee(
         let mut tx = Transaction::new_non_finalized(1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new());
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, entries.clone());
         let (mass, _compute_mass, storage_mass, relay_fee) = calculate_kcc20_consensus_mass_and_fee(&tx, &populated, params)?;
+        // Keep the transaction non-finalized: callers must insert every
+        // native-generated unlocking script before finalization. The builder
+        // inputs carry correctly sized placeholder scripts so this mass/fee
+        // estimate includes the eventual witness sizes.
         tx.set_storage_mass(storage_mass);
-        tx.finalize();
         let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
             .ok_or(Kcc20Error::InvalidStorageMass)?.max(relay_fee);
         if required_fee == fee { return Ok((tx, entries, fee, mass)); }
