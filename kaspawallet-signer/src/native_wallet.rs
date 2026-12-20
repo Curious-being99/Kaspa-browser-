@@ -824,6 +824,121 @@ pub fn revalidate_kcc20_spend_inputs(
     })
 }
 
+/// Native KCC-20 review session. The signed transaction and its exact UTXO
+/// context never leave Rust; the connected wRPC client is retained until the
+/// session is submitted or explicitly cancelled.
+pub struct PreparedKcc20Native {
+    transaction: kaspa_consensus_core::tx::Transaction,
+    entries: Vec<UtxoEntry>,
+    selected_inputs: Vec<NativeKcc20SpendInput>,
+    client: Arc<KaspaRpcClient>,
+    network_id: NetworkId,
+    family_id: kaspa_hashes::Hash,
+    fee_sompi: u64,
+    mass: u64,
+    created_at: std::time::Instant,
+}
+
+static PREPARED_KCC20: OnceLock<Mutex<HashMap<u64, PreparedKcc20Native>>> = OnceLock::new();
+static NEXT_PREPARED_KCC20_ID: AtomicU64 = AtomicU64::new(1);
+
+fn prepared_kcc20_sessions() -> &'static Mutex<HashMap<u64, PreparedKcc20Native>> {
+    PREPARED_KCC20.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Register a fully signed and consensus-validated transaction for explicit
+/// user review. The caller must pass the same connected client used to select
+/// its inputs; this function does not broadcast.
+pub fn register_prepared_kcc20(
+    transaction: kaspa_consensus_core::tx::Transaction,
+    entries: Vec<UtxoEntry>,
+    selected_inputs: Vec<NativeKcc20SpendInput>,
+    client: Arc<KaspaRpcClient>,
+    network_id: NetworkId,
+    family_id: kaspa_hashes::Hash,
+    fee_sompi: u64,
+    mass: u64,
+) -> Result<(u64, String), String> {
+    if transaction.inputs.len() != entries.len()
+        || selected_inputs.is_empty()
+        || selected_inputs.len() != entries.len()
+        || fee_sompi == 0
+        || mass == 0
+    {
+        return Err("Refusing to register an incomplete KCC-20 prepared transaction".into());
+    }
+    for (input, entry) in transaction.inputs.iter().zip(entries.iter()) {
+        let _ = input;
+        let _ = entry;
+    }
+    let id = NEXT_PREPARED_KCC20_ID.fetch_add(1, Ordering::Relaxed);
+    if id == 0 {
+        return Err("KCC-20 prepared-session identifier space exhausted".into());
+    }
+    let txid = transaction.id().to_string();
+    let session = PreparedKcc20Native {
+        transaction,
+        entries,
+        selected_inputs,
+        client,
+        network_id,
+        family_id,
+        fee_sompi,
+        mass,
+        created_at: std::time::Instant::now(),
+    };
+    let mut sessions = prepared_kcc20_sessions().lock()
+        .map_err(|_| "KCC-20 prepared-session registry is unavailable".to_string())?;
+    sessions.insert(id, session);
+    Ok((id, txid))
+}
+
+/// Return read-only review metadata. Signed transaction bytes and signatures
+/// are deliberately not exposed to Kotlin.
+pub fn review_prepared_kcc20(id: u64) -> Result<String, String> {
+    let sessions = prepared_kcc20_sessions().lock()
+        .map_err(|_| "KCC-20 prepared-session registry is unavailable".to_string())?;
+    let session = sessions.get(&id)
+        .ok_or_else(|| "KCC-20 prepared transaction was not found or has expired".to_string())?;
+    if session.created_at.elapsed() > Duration::from_secs(300) {
+        return Err("KCC-20 prepared transaction expired; prepare it again".into());
+    }
+    let token_count = session.selected_inputs.iter().filter(|input| input.is_token_cell).count();
+    let funding_count = session.selected_inputs.len() - token_count;
+    let input_sompi = session.entries.iter().try_fold(0u64, |sum, entry| {
+        sum.checked_add(entry.amount).ok_or_else(|| "KCC-20 review amount overflow".to_string())
+    })?;
+    let output_sompi = session.transaction.outputs.iter().try_fold(0u64, |sum, output| {
+        sum.checked_add(output.value).ok_or_else(|| "KCC-20 review amount overflow".to_string())
+    })?;
+    let txid = session.transaction.id();
+    Ok(format!(
+        "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+        txid,
+        session.network_id,
+        session.family_id,
+        session.fee_sompi,
+        session.mass,
+        token_count,
+        funding_count,
+        input_sompi,
+        output_sompi,
+        session.created_at.elapsed().as_secs()
+    ))
+}
+
+/// Cancel and destroy a prepared KCC-20 session. Cancellation never broadcasts.
+pub fn cancel_prepared_kcc20(id: u64) -> Result<(), String> {
+    let session = prepared_kcc20_sessions().lock()
+        .map_err(|_| "KCC-20 prepared-session registry is unavailable".to_string())?
+        .remove(&id)
+        .ok_or_else(|| "KCC-20 prepared transaction was not found or already consumed".to_string())?;
+    runtime()?.block_on(async move {
+        let _ = session.client.disconnect().await;
+        Ok(())
+    })
+}
+
 /// Construct a reference-template KCC-20 transfer from node-selected UTXOs.
 /// Each token state is paired by exact outpoint with a cell that has already
 /// passed authenticate_reference_cells(); caller ordering is never trusted.
