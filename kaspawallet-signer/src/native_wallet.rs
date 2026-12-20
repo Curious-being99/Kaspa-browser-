@@ -1033,18 +1033,28 @@ pub fn build_node_selected_kcc20_reference_transfer(
         return Err("Authenticated KCC-20 cell/state count is invalid".into());
     }
 
-    let mut authenticated = authenticated_cells.to_vec();
-    authenticated.sort_by(|a, b| {
+    // Keep each successor state attached to the exact authenticated input.
+    // Sorting cells independently from next_states silently assigned outputs to
+    // the wrong owners whenever the caller supplied cells in a different order.
+    let mut authenticated_with_next: Vec<_> = authenticated_cells.iter()
+        .cloned()
+        .zip(next_states.iter().cloned())
+        .collect();
+    authenticated_with_next.sort_by(|(a, _), (b, _)| {
         (a.outpoint.transaction_id, a.outpoint.index)
             .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
     });
-    for (index, cell) in authenticated.iter().enumerate() {
+    for (index, (cell, _)) in authenticated_with_next.iter().enumerate() {
         if cell.state.amount == 0
-            || authenticated[..index].iter().any(|prior| prior.outpoint == cell.outpoint)
+            || authenticated_with_next[..index].iter().any(|(prior, _)| prior.outpoint == cell.outpoint)
         {
             return Err("Authenticated KCC-20 cells contain a zero amount or duplicate outpoint".into());
         }
     }
+    let authenticated: Vec<_> = authenticated_with_next.iter()
+        .map(|(cell, _)| cell.clone()).collect();
+    let ordered_next_states: Vec<_> = authenticated_with_next.iter()
+        .map(|(_, next)| next.clone()).collect();
 
     let discovery = discover_kcc20_spend_inputs(
         signer,
@@ -1086,7 +1096,7 @@ pub fn build_node_selected_kcc20_reference_transfer(
     let (transaction, entries, fee, mass) = crate::kcc20::assemble_reference_transfer_with_fee(
         ordered_inputs,
         &ordered_states,
-        next_states,
+        &ordered_next_states,
         token_output_kas_values,
         family_id,
         change_script,
@@ -1195,13 +1205,19 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
         params,
     )?;
 
-    let mut ordered_cells = authenticated_cells.to_vec();
-    ordered_cells.sort_by(|a, b| {
+    // Repeat the exact same outpoint ordering used by the builder, keeping
+    // every authenticated cell, successor state and program in one tuple.
+    let mut ordered_cells: Vec<_> = authenticated_cells.iter()
+        .cloned()
+        .zip(next_states.iter().cloned())
+        .collect();
+    ordered_cells.sort_by(|(a, _), (b, _)| {
         (a.outpoint.transaction_id, a.outpoint.index)
             .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
     });
-    let token_states: Vec<_> = ordered_cells.iter().map(|cell| cell.state.clone()).collect();
-    let programs: Vec<_> = ordered_cells.iter().map(|cell| cell.program.clone()).collect();
+    let token_states: Vec<_> = ordered_cells.iter().map(|(cell, _)| cell.state.clone()).collect();
+    let programs: Vec<_> = ordered_cells.iter().map(|(cell, _)| cell.program.clone()).collect();
+    let ordered_next_states: Vec<_> = ordered_cells.iter().map(|(_, next)| next.clone()).collect();
 
     let (signed_tx, final_fee, final_mass) =
         match crate::kcc20::sign_reprice_and_validate_reference_transfer(
@@ -1209,7 +1225,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
             entries.clone(),
             signer,
             &token_states,
-            next_states,
+            &ordered_next_states,
             &programs,
             fee_rate_sompi_per_gram,
             params,
