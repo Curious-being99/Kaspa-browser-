@@ -1142,7 +1142,7 @@ pub fn cancel_prepared_kcc20(id: u64) -> Result<(), String> {
 pub fn build_node_selected_kcc20_reference_transfer(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
-    token_cell_address_text: &str,
+    token_cell_addresses_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
     authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
