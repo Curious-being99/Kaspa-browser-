@@ -64,6 +64,9 @@ impl NativeKaspaSigner {
         if owner_scheme != 0 {
             return Err("KCC-20 native reference signing currently supports only x-only Schnorr owner scheme 0".into());
         }
+        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+            return Err("KCC-20 leader input is missing its node-verified UTXO entry".into());
+        }
         let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
             .map_err(|error| format!("Invalid native signer key: {error}"))?;
         if keypair.public_key().x_only_public_key().0.serialize() != *owner {
