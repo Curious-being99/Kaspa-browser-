@@ -73,6 +73,40 @@ class KaspaWalletService(
         }
     }
 
+    /**
+     * Native KCC-20 borrowed-receive authorization adapter.
+     *
+     * The transaction builder must calculate sighash32 only after every input
+     * and output is finalized. This method deliberately does not accept private
+     * key material and does not broadcast: it returns the leader input's
+     * PATH_BORROW unlocking script for insertion into that finalized transaction.
+     */
+    suspend fun buildKcc20BorrowUnlockingScript(
+        nativeSigningHandle: Long,
+        finalTransactionSighash32: ByteArray,
+        borrowScheme: Int,
+        authenticatedBorrowGuard32: ByteArray,
+        nextBorrowGuard32: ByteArray?,
+        encodedNextStates: ByteArray,
+        authenticatedReferenceProgram: ByteArray
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        try {
+            Result.success(
+                CryptoUtils.signKcc20BorrowNative(
+                    handle = nativeSigningHandle,
+                    sighash32 = finalTransactionSighash32,
+                    borrowScheme = borrowScheme,
+                    borrowGuard32 = authenticatedBorrowGuard32,
+                    nextBorrowGuard32 = nextBorrowGuard32,
+                    encodedNextStates = encodedNextStates,
+                    authenticatedProgram = authenticatedReferenceProgram
+                )
+            )
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+    }
+
     fun formatAddressForNetwork(address: String, networkName: String): String {
         val clean = address.trim()
         if (clean.isBlank()) return clean
