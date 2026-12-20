@@ -896,9 +896,22 @@ pub fn register_prepared_kcc20(
     {
         return Err("Refusing to register an incomplete KCC-20 prepared transaction".into());
     }
-    for (input, entry) in transaction.inputs.iter().zip(entries.iter()) {
-        let _ = input;
-        let _ = entry;
+    for ((tx_input, entry), selected) in transaction.inputs.iter()
+        .zip(entries.iter())
+        .zip(selected_inputs.iter())
+    {
+        let selected_outpoint = &selected.input.outpoint;
+        if tx_input.previous_outpoint.transaction_id != selected_outpoint.transaction_id
+            || tx_input.previous_outpoint.index != selected_outpoint.index
+            || entry.amount != selected.input.entry.amount
+            || entry.script_public_key != selected.input.entry.script_public_key
+            || entry.block_daa_score != selected.input.entry.block_daa_score
+            || entry.is_coinbase != selected.input.entry.is_coinbase
+            || entry.covenant_id != selected.input.entry.covenant_id
+            || (selected.is_token_cell != (entry.covenant_id == Some(family_id)))
+        {
+            return Err("Prepared KCC-20 transaction inputs do not exactly match the node-selected UTXO records".into());
+        }
     }
     let id = NEXT_PREPARED_KCC20_ID.fetch_add(1, Ordering::Relaxed);
     if id == 0 {
