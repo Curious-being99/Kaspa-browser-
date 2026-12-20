@@ -521,14 +521,18 @@ mod tests {
 /// transaction scanner, but neither its claimed script nor covenant ID is
 /// trusted: the outpoint is looked up again through wRPC and the returned
 /// node UtxoEntry is what the native P2SH/covenant verifier authenticates.
-pub fn verify_kcc20_reference_cell_from_node(
+/// Fetch a candidate reference outpoint from the selected synchronized node,
+/// bind its returned UTXO entry to the supplied redeem program, and return the
+/// authenticated cell with its exact outpoint. The caller never supplies UTXO
+/// metadata, scriptPubKey, or covenant ID.
+pub fn fetch_authenticated_kcc20_reference_cell_from_node(
     network_id_text: &str,
     token_cell_address_text: &str,
     transaction_id_text: &str,
     output_index: u32,
     program: Vec<u8>,
     family_id: kaspa_hashes::Hash,
-) -> Result<crate::kcc20::Kcc20State, String> {
+) -> Result<crate::kcc20::AuthenticatedKcc20Cell, String> {
     let network_id = NetworkId::from_str(network_id_text)
         .map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
     let token_address = Address::try_from(token_cell_address_text)
@@ -538,13 +542,10 @@ pub fn verify_kcc20_reference_cell_from_node(
     }
 
     runtime()?.block_on(async move {
-        let client = Arc::new(
-            KaspaRpcClient::new(
-                WrpcEncoding::Borsh, None, Some(Resolver::default()),
-                Some(network_id), None,
-            ).map_err(|error| format!("Unable to create reference-cell wRPC client: {error}"))?,
-        );
-        connect_public_kaspa(&client, network_id, "KCC-20 reference-cell verification").await?;
+        let client = Arc::new(KaspaRpcClient::new(
+            WrpcEncoding::Borsh, None, Some(Resolver::default()), Some(network_id), None,
+        ).map_err(|error| format!("Unable to create reference-cell wRPC client: {error}"))?);
+        connect_public_kaspa(&client, network_id, "KCC-20 reference-cell authentication").await?;
 
         let result = async {
             let info = client.get_server_info().await
@@ -552,7 +553,6 @@ pub fn verify_kcc20_reference_cell_from_node(
             if !info.is_synced || info.network_id != network_id {
                 return Err("Reference-cell node is unsynchronized or on the wrong network".into());
             }
-
             let entries = client.rpc_api().get_utxos_by_addresses(vec![token_address.clone()]).await
                 .map_err(|error| format!("Node reference-cell UTXO lookup failed: {error}"))?;
             let candidate = entries.into_iter().find(|utxo| {
@@ -568,13 +568,32 @@ pub fn verify_kcc20_reference_cell_from_node(
                 candidate.utxo_entry.is_coinbase,
                 candidate.utxo_entry.covenant_id.map(Into::into),
             );
-            crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_id)
-                .map_err(|error| format!("Node-authenticated KCC-20 reference-cell check failed: {error:?}"))
+            let state = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_id)
+                .map_err(|error| format!("Node-authenticated KCC-20 reference-cell check failed: {error:?}"))?;
+            Ok(crate::kcc20::AuthenticatedKcc20Cell {
+                outpoint: candidate.outpoint.clone().into(),
+                state,
+                program,
+            })
         }.await;
-
         let _ = client.disconnect().await;
         result
     })
+}
+
+/// Compatibility helper for callers that only need the decoded KIP-20 state.
+pub fn verify_kcc20_reference_cell_from_node(
+    network_id_text: &str,
+    token_cell_address_text: &str,
+    transaction_id_text: &str,
+    output_index: u32,
+    program: Vec<u8>,
+    family_id: kaspa_hashes::Hash,
+) -> Result<crate::kcc20::Kcc20State, String> {
+    fetch_authenticated_kcc20_reference_cell_from_node(
+        network_id_text, token_cell_address_text, transaction_id_text,
+        output_index, program, family_id,
+    ).map(|cell| cell.state)
 }
 
 /// A spendable KCC-20 UTXO selected from the connected node. Token cells are
