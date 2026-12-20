@@ -1186,33 +1186,30 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
 ), String> {
     if authenticated_cells.is_empty()
         || authenticated_cells.len() > crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS
-        || authenticated_cells.len() != next_states.len()
+        || next_states.is_empty()
+        || next_states.len() > crate::kcc20::DEFAULT_MAX_TOKEN_OUTPUTS
+        || next_states.len() != token_output_kas_values.len()
     {
-        return Err("Authenticated KCC-20 cell/state count is invalid".into());
+        return Err("KCC-20 input cells and continuation outputs have invalid independent counts".into());
     }
 
-    // Keep each successor state attached to the exact authenticated input.
-    // Sorting cells independently from next_states silently assigned outputs to
-    // the wrong owners whenever the caller supplied cells in a different order.
-    let mut authenticated_with_next: Vec<_> = authenticated_cells.iter()
-        .cloned()
-        .zip(next_states.iter().cloned())
-        .collect();
-    authenticated_with_next.sort_by(|(a, _), (b, _)| {
+    // Token inputs and successor outputs are different ordered collections.
+    // Sort only authenticated inputs to match node-selected input ordering;
+    // preserve the caller's continuation order exactly as encoded by the
+    // existing KCC-20 leader plan. Never zip output states to input cells.
+    let mut authenticated = authenticated_cells.to_vec();
+    authenticated.sort_by(|a, b| {
         (a.outpoint.transaction_id, a.outpoint.index)
             .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
     });
-    for (index, (cell, _)) in authenticated_with_next.iter().enumerate() {
+    for (index, cell) in authenticated.iter().enumerate() {
         if cell.state.amount == 0
-            || authenticated_with_next[..index].iter().any(|(prior, _)| prior.outpoint == cell.outpoint)
+            || authenticated[..index].iter().any(|prior| prior.outpoint == cell.outpoint)
         {
             return Err("Authenticated KCC-20 cells contain a zero amount or duplicate outpoint".into());
         }
     }
-    let authenticated: Vec<_> = authenticated_with_next.iter()
-        .map(|(cell, _)| cell.clone()).collect();
-    let ordered_next_states: Vec<_> = authenticated_with_next.iter()
-        .map(|(_, next)| next.clone()).collect();
+    let ordered_next_states = next_states.to_vec();
 
     let discovered = &discovery.inputs;
 
@@ -1379,19 +1376,17 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         params,
     )?;
 
-    // Repeat the exact same outpoint ordering used by the builder, keeping
-    // every authenticated cell, successor state and program in one tuple.
-    let mut ordered_cells: Vec<_> = authenticated_cells.iter()
-        .cloned()
-        .zip(next_states.iter().cloned())
-        .collect();
-    ordered_cells.sort_by(|(a, _), (b, _)| {
+    // Keep input-state/program ordering aligned with the builder's sorted
+    // token inputs. Continuation states are transaction outputs, not per-input
+    // successors; preserve their original leader-plan order independently.
+    let mut ordered_cells = authenticated_cells.to_vec();
+    ordered_cells.sort_by(|a, b| {
         (a.outpoint.transaction_id, a.outpoint.index)
             .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
     });
-    let token_states: Vec<_> = ordered_cells.iter().map(|(cell, _)| cell.state.clone()).collect();
-    let programs: Vec<_> = ordered_cells.iter().map(|(cell, _)| cell.program.clone()).collect();
-    let ordered_next_states: Vec<_> = ordered_cells.iter().map(|(_, next)| next.clone()).collect();
+    let token_states: Vec<_> = ordered_cells.iter().map(|cell| cell.state.clone()).collect();
+    let programs: Vec<_> = ordered_cells.iter().map(|cell| cell.program.clone()).collect();
+    let ordered_next_states = next_states.to_vec();
 
     let (signed_tx, final_fee, final_mass) =
         match crate::kcc20::sign_reprice_and_validate_reference_transfer(
