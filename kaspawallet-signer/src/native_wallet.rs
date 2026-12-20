@@ -591,7 +591,7 @@ pub struct NativeKcc20SpendInput {
 /// external indexer from supplying fabricated outpoints or immature coinbase
 /// outputs to the Rust KCC-20 transaction builder.
 pub fn discover_kcc20_spend_inputs(
-    signer: NativeKaspaSigner,
+    signer: &NativeKaspaSigner,
     network_id_text: &str,
     token_cell_address_text: &str,
     family_id: kaspa_hashes::Hash,
@@ -724,3 +724,106 @@ pub fn discover_kcc20_spend_inputs(
         operation
     })
 }
+
+/// Construct a reference-template KCC-20 transfer from node-selected UTXOs.
+/// Each token state is paired by exact outpoint with a cell that has already
+/// passed authenticate_reference_cells(); caller ordering is never trusted.
+/// The funding inputs are selected by discover_kcc20_spend_inputs() from the
+/// synchronized wallet UTXO context and are appended after the token inputs.
+pub fn build_node_selected_kcc20_reference_transfer(
+    signer: &NativeKaspaSigner,
+    network_id_text: &str,
+    token_cell_address_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(kaspa_consensus_core::tx::Transaction, Vec<UtxoEntry>, u64, u64), String> {
+    if authenticated_cells.is_empty()
+        || authenticated_cells.len() > crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS
+        || authenticated_cells.len() != next_states.len()
+    {
+        return Err("Authenticated KCC-20 cell/state count is invalid".into());
+    }
+
+    let mut authenticated = authenticated_cells.to_vec();
+    authenticated.sort_by(|a, b| {
+        (a.outpoint.transaction_id, a.outpoint.index)
+            .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
+    });
+    for (index, cell) in authenticated.iter().enumerate() {
+        if cell.state.amount == 0
+            || authenticated[..index].iter().any(|prior| prior.outpoint == cell.outpoint)
+        {
+            return Err("Authenticated KCC-20 cells contain a zero amount or duplicate outpoint".into());
+        }
+    }
+
+    let discovered = discover_kcc20_spend_inputs(
+        signer,
+        network_id_text,
+        token_cell_address_text,
+        family_id,
+        minimum_funding_sompi,
+    )?;
+
+    let discovered_tokens: Vec<_> = discovered.iter()
+        .filter(|candidate| candidate.is_token_cell)
+        .collect();
+    if discovered_tokens.len() != authenticated.len() {
+        return Err(format!(
+            "Node selected {} token cells but {} authenticated state/outpoint pairs were supplied",
+            discovered_tokens.len(), authenticated.len()
+        ));
+    }
+
+    let mut ordered_inputs = Vec::with_capacity(discovered.len());
+    let mut ordered_states = Vec::with_capacity(authenticated.len());
+    for candidate in discovered_tokens {
+        let cell = authenticated.iter()
+            .find(|cell| cell.outpoint == candidate.input.outpoint)
+            .ok_or_else(|| "A node-selected token outpoint has no matching authenticated KCC-20 state".to_string())?;
+        ordered_inputs.push(candidate.input.clone());
+        ordered_states.push(cell.state.clone());
+    }
+    if authenticated.iter().any(|cell| {
+        !ordered_inputs.iter().any(|input| input.outpoint == cell.outpoint)
+    }) {
+        return Err("An authenticated KCC-20 state refers to an outpoint not selected by the node".into());
+    }
+
+    let funding = discovered.iter().filter(|candidate| !candidate.is_token_cell);
+    let mut funding_total = 0u64;
+    for candidate in funding {
+        funding_total = funding_total.checked_add(candidate.input.entry.amount)
+            .ok_or_else(|| "KCC-20 funding amount overflow".to_string())?;
+        ordered_inputs.push(candidate.input.clone());
+    }
+    if funding_total < minimum_funding_sompi {
+        return Err("Node-selected ordinary-KAS inputs do not meet the funding reserve".into());
+    }
+
+    let (transaction, entries, fee, mass) = crate::kcc20::assemble_reference_transfer_with_fee(
+        ordered_inputs,
+        &ordered_states,
+        next_states,
+        token_output_kas_values,
+        family_id,
+        change_script,
+        fee_rate_sompi_per_gram,
+        params,
+    ).map_err(|error| format!("Node-selected KCC-20 transaction construction failed: {error:?}"))?;
+
+    if entries.len() != transaction.inputs.len()
+        || entries.iter().take(authenticated.len()).any(|entry| entry.covenant_id != Some(family_id))
+        || entries.iter().skip(authenticated.len()).any(|entry| entry.covenant_id.is_some())
+    {
+        return Err("Constructed KCC-20 inputs failed token/funding covenant separation checks".into());
+    }
+    Ok((transaction, entries, fee, mass))
+}
+
