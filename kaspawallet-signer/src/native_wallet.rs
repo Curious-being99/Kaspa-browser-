@@ -1321,12 +1321,37 @@ pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
 /// It consumes the builder's exact node-selected inputs and retained RPC
 /// connection, signs every token/funding input, converges fees, runs consensus
 /// scripts, and only then registers the reviewed transaction. It never broadcasts.
+/// Compatibility wrapper for callers that do not already own a discovery session.
 pub fn prepare_node_selected_kcc20_reference_transfer(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
     token_cell_address_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(u64, String, u64, u64), String> {
+
+    let discovery = discover_kcc20_spend_inputs(
+        signer, network_id_text, token_cell_address_text, family_id, minimum_funding_sompi,
+    )?;
+    prepare_node_selected_kcc20_reference_transfer_from_discovery(
+        signer, token_cell_address_text, family_id, minimum_funding_sompi, discovery,
+        authenticated_cells, next_states, token_output_kas_values, change_script,
+        fee_rate_sompi_per_gram, params,
+    )
+}
+
+pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
+    signer: &NativeKaspaSigner,
+    token_cell_address_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    discovery: NativeKcc20Discovery,
     authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
     next_states: &[crate::kcc20::Kcc20State],
     token_output_kas_values: &[u64],
@@ -1342,15 +1367,13 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
         network_id,
         _builder_fee,
         _builder_mass,
-    ) = build_node_selected_kcc20_reference_transfer(
-        signer,
-        network_id_text,
-        token_cell_address_text,
-        family_id,
-        minimum_funding_sompi,
+    ) = build_node_selected_kcc20_reference_transfer_from_discovery(
+        discovery,
         authenticated_cells,
         next_states,
         token_output_kas_values,
+        family_id,
+        minimum_funding_sompi,
         change_script,
         fee_rate_sompi_per_gram,
         params,
