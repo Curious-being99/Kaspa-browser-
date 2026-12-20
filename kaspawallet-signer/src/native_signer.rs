@@ -73,4 +73,34 @@ impl NativeKaspaSigner {
         crate::kcc20::build_reference_unlocking_script(&signature, next_states, witness, program)
             .map_err(|error| format!("Unable to assemble KCC-20 unlocking script: {error:?}"))
     }
+
+    /// Sign a delegator covenant input against its actual transaction SIGHASH_ALL.
+    /// The owner key is checked against the authenticated cell state before use.
+    pub fn sign_kcc20_reference_delegator_input(
+        &self,
+        transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
+        input_index: usize,
+        owner_scheme: u8,
+        owner: &[u8; 32],
+        program: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
+        use kaspa_consensus_core::sign::sign_input;
+        use secp256k1::Keypair;
+
+        if owner_scheme != 0 {
+            return Err("KCC-20 delegator signing supports only x-only Schnorr owner scheme 0".into());
+        }
+        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+            return Err("KCC-20 delegator input is missing its node-verified UTXO entry".into());
+        }
+        let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
+            .map_err(|error| format!("Invalid native signer key: {error}"))?;
+        if keypair.public_key().x_only_public_key().0.serialize() != *owner {
+            return Err("KCC-20 delegator cell owner does not match this native signer session".into());
+        }
+        let signature = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
+        crate::kcc20::build_reference_delegator_unlocking_script(&signature, program)
+            .map_err(|error| format!("Unable to assemble KCC-20 delegator unlocking script: {error:?}"))
+    }
 }
