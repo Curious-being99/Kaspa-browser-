@@ -23,7 +23,8 @@ This file is for an AI that builds KCC-20 software: wallets, senders, indexers, 
 - **Leader**: the cell input that calls `transfer` and authorizes the outputs.
 - **Delegator**: another cell input of the same family that calls `transfer_delegator`.
 - **Continuation**: an output bound to the family's covenant ID and authorized by the leader.
-- **Base units**: the integer amount in a cell. Decimals are display metadata; they are not in the cell.
+- **Token amount**: the integer amount stored in a cell. The wallet formats it using the verified token decimals; decimals are display metadata and are not stored in the cell.
+- **Internal accounting**: protocol amounts remain integers for exact consensus and balance calculations. These raw values are implementation details, not the normal user-facing amount.
 
 ## 1. The model in one page
 
