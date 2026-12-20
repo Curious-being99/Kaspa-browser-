@@ -613,6 +613,7 @@ pub struct NativeKcc20Discovery {
     pub inputs: Vec<NativeKcc20SpendInput>,
     pub client: Arc<KaspaRpcClient>,
     pub network_id: NetworkId,
+    pub token_cell_addresses: Vec<Address>,
 }
 
 impl NativeKcc20Discovery {
@@ -682,7 +683,7 @@ impl NativeKcc20Discovery {
 pub fn discover_kcc20_spend_inputs(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
-    token_cell_address_text: &str,
+    token_cell_addresses_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
 ) -> Result<NativeKcc20Discovery, String> {
@@ -692,10 +693,12 @@ pub fn discover_kcc20_spend_inputs(
     let network_id = NetworkId::from_str(network_id_text)
         .map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
     let sender = signer.address().clone();
-    let token_address = Address::try_from(token_cell_address_text)
-        .map_err(|error| format!("Invalid KCC-20 cell address: {error}"))?;
-    if token_address == sender {
-        return Err("KCC-20 covenant cell address cannot be the wallet funding address".into());
+    let token_addresses: Vec<Address> = token_cell_addresses_text.split(',')
+        .map(str::trim).filter(|value| !value.is_empty())
+        .map(|value| Address::try_from(value).map_err(|error| format!("Invalid KCC-20 cell address: {error}")))
+        .collect::<Result<_, _>>()?;
+    if token_addresses.is_empty() || token_addresses.iter().any(|address| address == &sender) {
+        return Err("KCC-20 requires one or more distinct covenant-cell addresses".into());
     }
 
     runtime()?.block_on(async move {
@@ -729,7 +732,8 @@ pub fn discover_kcc20_spend_inputs(
                     }
                 }).await.map_err(|_| "Timed out waiting for synchronized KCC-20 UTXO state".to_string())?;
 
-                let addresses = vec![sender.clone(), token_address.clone()];
+                let mut addresses = vec![sender.clone()];
+                addresses.extend(token_addresses.iter().cloned());
                 context.scan_and_register_addresses(addresses.clone(), Some(daa_score)).await
                     .map_err(|error| format!("KCC-20 UTXO scan failed: {error}"))?;
 
@@ -757,7 +761,7 @@ pub fn discover_kcc20_spend_inputs(
                         Some(address) => address,
                         None => continue,
                     };
-                    let is_token_cell = address == &token_address;
+                    let is_token_cell = token_addresses.contains(address);
                     if is_token_cell && utxo.utxo_entry.covenant_id.map(Into::into) != Some(family_id) { continue; }
                     if !is_token_cell && (address != &sender || utxo.utxo_entry.covenant_id.is_some()) { continue; }
 
@@ -814,6 +818,7 @@ pub fn discover_kcc20_spend_inputs(
                 inputs,
                 client,
                 network_id,
+                token_cell_addresses: token_addresses,
             }),
             Err(error) => {
                 let _ = client.disconnect().await;
@@ -933,7 +938,7 @@ pub struct PreparedKcc20Native {
     network_id: NetworkId,
     family_id: kaspa_hashes::Hash,
     sender_address: Address,
-    token_cell_address: Address,
+    token_cell_addresses: Vec<Address>,
     fee_sompi: u64,
     mass: u64,
     created_at: std::time::Instant,
@@ -957,7 +962,7 @@ pub fn register_prepared_kcc20(
     network_id: NetworkId,
     family_id: kaspa_hashes::Hash,
     sender_address: Address,
-    token_cell_address: Address,
+    token_cell_addresses: Vec<Address>,
     fee_sompi: u64,
     mass: u64,
 ) -> Result<(u64, String), String> {
@@ -999,7 +1004,7 @@ pub fn register_prepared_kcc20(
         network_id,
         family_id,
         sender_address,
-        token_cell_address,
+        token_cell_addresses,
         fee_sompi,
         mass,
         created_at: std::time::Instant::now(),
@@ -1064,10 +1069,9 @@ pub fn submit_prepared_kcc20(id: u64) -> Result<String, String> {
                 return Err("Retained KCC-20 node is unsynchronized or on the wrong network".into());
             }
 
-            let live = session.client.rpc_api().get_utxos_by_addresses(vec![
-                session.sender_address.clone(),
-                session.token_cell_address.clone(),
-            ]).await.map_err(|error| format!("KCC-20 pre-submit UTXO recheck failed: {error}"))?;
+            let mut watched_addresses = vec![session.sender_address.clone()];
+            watched_addresses.extend(session.token_cell_addresses.iter().cloned());
+            let live = session.client.rpc_api().get_utxos_by_addresses(watched_addresses).await.map_err(|error| format!("KCC-20 pre-submit UTXO recheck failed: {error}"))?;
 
             for selected in &session.selected_inputs {
                 let outpoint = &selected.input.outpoint;
@@ -1090,7 +1094,7 @@ pub fn submit_prepared_kcc20(id: u64) -> Result<String, String> {
                 let address = current.address.as_ref()
                     .ok_or_else(|| "Node omitted the address for a selected KCC-20 input".to_string())?;
                 if selected.is_token_cell {
-                    if address != &session.token_cell_address
+                    if !session.token_cell_addresses.contains(address)
                         || entry.covenant_id.map(Into::into) != Some(session.family_id)
                     {
                         return Err("Selected KCC-20 token input no longer matches its family".into());
@@ -1157,7 +1161,7 @@ pub fn build_node_selected_kcc20_reference_transfer(
     u64,
 ), String> {
     let discovery = discover_kcc20_spend_inputs(
-        signer, network_id_text, token_cell_address_text, family_id, minimum_funding_sompi,
+        signer, network_id_text, token_cell_addresses_text, family_id, minimum_funding_sompi,
     )?;
     build_node_selected_kcc20_reference_transfer_from_discovery(
         discovery, authenticated_cells, next_states, token_output_kas_values,
@@ -1287,7 +1291,7 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
 pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
-    token_cell_address_text: &str,
+    token_cell_addresses_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
     authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
@@ -1302,7 +1306,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
     prepare_node_selected_kcc20_reference_transfer(
         signer,
         network_id_text,
-        token_cell_address_text,
+        token_cell_addresses_text,
         family_id,
         minimum_funding_sompi,
         authenticated_cells,
@@ -1322,7 +1326,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
 pub fn prepare_node_selected_kcc20_reference_transfer(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
-    token_cell_address_text: &str,
+    token_cell_addresses_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
     authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
@@ -1337,7 +1341,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
         signer, network_id_text, token_cell_address_text, family_id, minimum_funding_sompi,
     )?;
     prepare_node_selected_kcc20_reference_transfer_from_discovery(
-        signer, token_cell_address_text, family_id, minimum_funding_sompi, discovery,
+        signer, token_cell_addresses_text, family_id, minimum_funding_sompi, discovery,
         authenticated_cells, next_states, token_output_kas_values, change_script,
         fee_rate_sompi_per_gram, params,
     )
@@ -1345,7 +1349,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer(
 
 pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
     signer: &NativeKaspaSigner,
-    token_cell_address_text: &str,
+    token_cell_addresses_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
     discovery: NativeKcc20Discovery,
@@ -1414,8 +1418,9 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         network_id,
         family_id,
         signer.address().clone(),
-        Address::try_from(token_cell_address_text)
-            .map_err(|error| format!("Invalid KCC-20 token-cell address for prepared session: {error}"))?,
+        token_cell_addresses_text.split(',').map(str::trim).filter(|value| !value.is_empty())
+            .map(|value| Address::try_from(value).map_err(|error| format!("Invalid KCC-20 token-cell address for prepared session: {error}")))
+            .collect::<Result<Vec<_>, _>>()?,
         final_fee,
         final_mass,
     ) {
