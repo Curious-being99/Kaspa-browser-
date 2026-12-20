@@ -1156,6 +1156,34 @@ pub fn build_node_selected_kcc20_reference_transfer(
     u64,
     u64,
 ), String> {
+    let discovery = discover_kcc20_spend_inputs(
+        signer, network_id_text, token_cell_address_text, family_id, minimum_funding_sompi,
+    )?;
+    build_node_selected_kcc20_reference_transfer_from_discovery(
+        discovery, authenticated_cells, next_states, token_output_kas_values,
+        family_id, minimum_funding_sompi, change_script, fee_rate_sompi_per_gram, params,
+    )
+}
+
+pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
+    discovery: NativeKcc20Discovery,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(
+    kaspa_consensus_core::tx::Transaction,
+    Vec<UtxoEntry>,
+    Vec<NativeKcc20SpendInput>,
+    Arc<KaspaRpcClient>,
+    NetworkId,
+    u64,
+    u64,
+), String> {
     if authenticated_cells.is_empty()
         || authenticated_cells.len() > crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS
         || authenticated_cells.len() != next_states.len()
@@ -1186,13 +1214,6 @@ pub fn build_node_selected_kcc20_reference_transfer(
     let ordered_next_states: Vec<_> = authenticated_with_next.iter()
         .map(|(_, next)| next.clone()).collect();
 
-    let discovery = discover_kcc20_spend_inputs(
-        signer,
-        network_id_text,
-        token_cell_address_text,
-        family_id,
-        minimum_funding_sompi,
-    )?;
     let discovered = &discovery.inputs;
 
     let discovered_tokens: Vec<_> = discovered.iter()
