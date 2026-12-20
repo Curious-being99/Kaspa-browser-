@@ -45,6 +45,13 @@ impl SignerT for NativeKaspaSigner {
 
 
 impl NativeKaspaSigner {
+    /// KCC-20's keyed PublicKeyHash domain: ASCII `PublicKeyHash` followed by 19 zero bytes.
+    fn kcc20_public_key_hash(public_key: &[u8]) -> [u8; 32] {
+        let mut domain = [0u8; 32];
+        domain[..13].copy_from_slice(b"PublicKeyHash");
+        *blake3::keyed_hash(&domain, public_key).as_bytes()
+    }
+
     /// Build the owner authorization required by KCC-20's five owner schemes.
     ///
     /// 0x00: x-only Schnorr public key is the owner.
@@ -78,7 +85,7 @@ impl NativeKaspaSigner {
                 if owner_scheme == 0x00 && xonly != *owner {
                     return Err("KCC-20 P2PK-Schnorr owner does not match this native signer session".into());
                 }
-                if owner_scheme == 0x01 && blake3::hash(&xonly).as_bytes() != owner {
+                if owner_scheme == 0x01 && Self::kcc20_public_key_hash(&xonly) != *owner {
                     return Err("KCC-20 P2PKH-Schnorr owner hash does not match this native signer session".into());
                 }
                 // Rusty-Kaspa sign_input returns a script push byte followed by the
@@ -102,7 +109,7 @@ impl NativeKaspaSigner {
                 let secret = SecretKey::from_slice(&*self.key)
                     .map_err(|error| format!("Invalid native signer key: {error}"))?;
                 let public_key = secret.public_key(secp256k1::SECP256K1).serialize();
-                if blake3::hash(&public_key).as_bytes() != owner {
+                if Self::kcc20_public_key_hash(&public_key) != *owner {
                     return Err("KCC-20 P2PKH-ECDSA owner hash does not match this native signer session".into());
                 }
                 let reused = SigHashReusedValuesUnsync::new();
@@ -117,9 +124,9 @@ impl NativeKaspaSigner {
                 Ok(witness)
             }
             0x03 => {
-                // KCC-2 P2SH authorization is a transaction introspection rule,
-                // not a private-key signature. Find and encode the exact authority
-                // input whose UTXO is P2SH(owner); the covenant verifies it again.
+                // Argent's ScriptPubKeyP2SH(owner) is OP_BLAKE3 <32-byte
+                // redeem hash> OP_EQUAL. The contract reads this input's exact
+                // scriptPubKey at the supplied one-byte index.
                 let mut expected_script = Vec::with_capacity(35);
                 expected_script.extend_from_slice(&[0xaa, 0x20]);
                 expected_script.extend_from_slice(owner);
@@ -175,6 +182,94 @@ impl NativeKaspaSigner {
         let mut script = arguments;
         crate::kcc20::push_minimal(&mut script, program)
             .map_err(|error| format!("Unable to append KCC-20 leader program: {error:?}"))?;
+        Ok(script)
+    }
+
+    /// Sign the KCC-20 borrowed-receive path (PATH_BORROW = 0x01).
+    ///
+    /// The caller must pass the borrow policy decoded from the authenticated
+    /// leader state. Hash-chain callers also supply the next guard; it is
+    /// committed in the witness and checked against the current guard here.
+    pub fn sign_kcc20_borrow_input(
+        &self,
+        transaction: &impl kaspa_consensus_core::tx::VerifiableTransaction,
+        input_index: usize,
+        borrow_scheme: u8,
+        borrow_guard: &[u8; 32],
+        next_borrow_guard: Option<&[u8; 32]>,
+        next_states: &[crate::kcc20::Kcc20State],
+        program: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        use kaspa_consensus_core::sign::sign_input;
+        use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
+        use secp256k1::Keypair;
+
+        if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
+            return Err("KCC-20 borrow leader input is missing its node-verified UTXO entry".into());
+        }
+        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
+            return Err("KCC-20 borrow leader program is not authenticated".into());
+        }
+
+        let mut borrow_witness = Vec::new();
+        match borrow_scheme {
+            0x00 => return Err("KCC-20 borrow authorization is disabled by this token state".into()),
+            0x01 => {
+                // Amount-threshold borrowing requires an empty borrow witness.
+                if next_borrow_guard.is_some() {
+                    return Err("Amount-threshold borrow must not change the borrow guard".into());
+                }
+            }
+            0x02 => {
+                if next_borrow_guard.is_some() {
+                    return Err("Schnorr-signature borrow does not accept a replacement guard".into());
+                }
+                let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
+                    .map_err(|error| format!("Invalid native borrow signer key: {error}"))?;
+                let xonly = keypair.public_key().x_only_public_key().0.serialize();
+                if xonly != *borrow_guard {
+                    return Err("KCC-20 borrow Schnorr key does not match the state borrow guard".into());
+                }
+                let pushed = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
+                if pushed.len() != 66 || pushed[0] != 65 || pushed[65] != 0x01 {
+                    return Err("Rusty-Kaspa returned a malformed borrow SIGHASH_ALL signature".into());
+                }
+                borrow_witness.extend_from_slice(&pushed[1..]);
+            }
+            0x03 => {
+                let next_guard = next_borrow_guard.ok_or_else(|| {
+                    "Hash-chain borrowing requires the next borrow guard".to_string()
+                })?;
+                let keypair = Keypair::from_seckey_slice(secp256k1::SECP256K1, &*self.key)
+                    .map_err(|error| format!("Invalid native hash-chain key: {error}"))?;
+                let current_key = keypair.public_key().x_only_public_key().0.serialize();
+                let mut preimage = Vec::with_capacity(64);
+                preimage.extend_from_slice(next_guard);
+                preimage.extend_from_slice(&current_key);
+                if blake3::hash(&preimage).as_bytes() != borrow_guard {
+                    return Err("KCC-20 hash-chain key/next-guard pair does not match the current borrow guard".into());
+                }
+                let pushed = sign_input(transaction, input_index, &*self.key, SIG_HASH_ALL);
+                if pushed.len() != 66 || pushed[0] != 65 || pushed[65] != 0x01 {
+                    return Err("Rusty-Kaspa returned a malformed hash-chain SIGHASH_ALL signature".into());
+                }
+                borrow_witness.reserve(129);
+                borrow_witness.extend_from_slice(next_guard);
+                borrow_witness.extend_from_slice(&current_key);
+                borrow_witness.extend_from_slice(&pushed[1..]);
+            }
+            other => return Err(format!("Unsupported KCC-20 borrow scheme: 0x{other:02x}")),
+        }
+
+        // transfer() expects PATH_BORROW followed by the borrow-scheme witness.
+        let mut transfer_witness = Vec::with_capacity(1 + borrow_witness.len());
+        transfer_witness.push(0x01);
+        transfer_witness.extend_from_slice(&borrow_witness);
+        let arguments = crate::kcc20::encode_transfer_arguments(next_states, &transfer_witness)
+            .map_err(|error| format!("Unable to encode KCC-20 borrow transfer arguments: {error:?}"))?;
+        let mut script = arguments;
+        crate::kcc20::push_minimal(&mut script, program)
+            .map_err(|error| format!("Unable to append KCC-20 borrow leader program: {error:?}"))?;
         Ok(script)
     }
 
