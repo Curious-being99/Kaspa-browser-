@@ -114,7 +114,7 @@ impl NativeKaspaSigner {
                 }
                 let reused = SigHashReusedValuesUnsync::new();
                 let digest = calc_ecdsa_signature_hash(transaction, input_index, SIG_HASH_ALL, &reused);
-                let message = Message::from_digest_slice(digest.as_bytes())
+                let message = Message::from_digest_slice(&digest.as_bytes())
                     .map_err(|error| format!("Invalid KCC-20 ECDSA sighash: {error}"))?;
                 let signature = secp256k1::SECP256K1.sign_ecdsa(&message, &secret).serialize_compact();
                 let mut witness = Vec::with_capacity(98);
