@@ -516,11 +516,6 @@ mod tests {
 }
 
 
-/// A spendable KCC-20 UTXO selected from the connected node. Token cells are
-/// identified by their authenticated KIP-20 family id; funding inputs must be
-/// ordinary address UTXOs without a covenant id.
-#[derive(Clone, Debug)]
-
 /// Verify a candidate KCC-20 reference program against the selected node's
 /// current UTXO set. The caller may obtain program bytes from an indexer or
 /// transaction scanner, but neither its claimed script nor covenant ID is
@@ -582,6 +577,10 @@ pub fn verify_kcc20_reference_cell_from_node(
     })
 }
 
+/// A spendable KCC-20 UTXO selected from the connected node. Token cells are
+/// identified by their authenticated KIP-20 family id; funding inputs must be
+/// ordinary address UTXOs without a covenant id.
+#[derive(Clone, Debug)]
 pub struct NativeKcc20SpendInput {
     pub is_token_cell: bool,
     pub input: crate::kcc20::Kcc20BuildInput,
