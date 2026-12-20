@@ -938,13 +938,14 @@ pub fn close_session(handle: i64) -> bool {
     /// End-to-end KCC-20 prepare: discover once, authenticate every supplied
     /// candidate outpoint through that discovery's retained node client, then
     /// construct/sign/register using that same discovery session. Rows are
-    /// txid|index|programHex|nextStateHex|tokenOutputSompi.
+    /// Candidate rows: txid|index|programHex. Continuation rows:
+    /// state112ByteHex|tokenOutputSompi. Inputs and outputs are independent lists.
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20(
         mut env: JNIEnv, _class: JClass, handle: jlong,
         network_id: JString, token_cell_address: JString, family_id: JByteArray,
         minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
-        candidates: JString,
+        candidates: JString, successor_outputs: JString,
     ) -> jstring {
         let network_id: String = match env.get_string(&network_id) {
             Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network id")),
@@ -954,6 +955,9 @@ pub fn close_session(handle: i64) -> bool {
         };
         let candidates: String = match env.get_string(&candidates) {
             Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 candidate payload")),
+        };
+        let successor_outputs: String = match env.get_string(&successor_outputs) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 continuation-output payload")),
         };
         if minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
             return jni_result_string(&mut env, Err("KCC-20 funding reserve and fee rate must be positive"));
@@ -987,13 +991,11 @@ pub fn close_session(handle: i64) -> bool {
             Ok(discovery) => {
                 let authenticated_result = (|| -> Result<_, String> {
                     let mut authenticated = Vec::new();
-                    let mut next_states = Vec::new();
-                    let mut output_values = Vec::new();
                     let mut seen = std::collections::HashSet::new();
                     for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
                         let fields: Vec<_> = row.split('|').collect();
-                        if fields.len() != 5 {
-                            return Err("Each KCC-20 candidate row must contain five fields".into());
+                        if fields.len() != 3 {
+                            return Err("Candidate row must contain txid, index and reference program".into());
                         }
                         let index: u32 = fields[1].parse()
                             .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
@@ -1001,17 +1003,25 @@ pub fn close_session(handle: i64) -> bool {
                             return Err("Duplicate KCC-20 candidate outpoint".into());
                         }
                         let program = decode_hex(fields[2], "reference program")?;
-                        let next_state_bytes = decode_hex(fields[3], "successor state")?;
-                        let next_state = crate::kcc20::decode_state(&next_state_bytes)
-                            .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?;
-                        let output_value: u64 = fields[4].parse()
-                            .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?;
-                        let cell = discovery.authenticate_reference_cell(
+                        authenticated.push(discovery.authenticate_reference_cell(
                             &token_cell_address, fields[0], index, program, family_hash,
-                        )?;
-                        authenticated.push(cell);
-                        next_states.push(next_state);
-                        output_values.push(output_value);
+                        )?);
+                    }
+                    let mut next_states = Vec::new();
+                    let mut output_values = Vec::new();
+                    for row in successor_outputs.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 2 {
+                            return Err("Continuation row must contain state112ByteHex and tokenOutputSompi".into());
+                        }
+                        let state_bytes = decode_hex(fields[0], "successor state")?;
+                        next_states.push(crate::kcc20::decode_state(&state_bytes)
+                            .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?);
+                        output_values.push(fields[1].parse::<u64>()
+                            .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?);
+                    }
+                    if authenticated.is_empty() || next_states.is_empty() || next_states.len() != output_values.len() {
+                        return Err("KCC-20 inputs and continuation outputs must both be non-empty and output rows complete".into());
                     }
                     if authenticated.is_empty() {
                         return Err("At least one authenticated KCC-20 token cell is required".into());
