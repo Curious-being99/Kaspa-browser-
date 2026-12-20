@@ -943,15 +943,15 @@ pub fn close_session(handle: i64) -> bool {
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20(
         mut env: JNIEnv, _class: JClass, handle: jlong,
-        network_id: JString, token_cell_address: JString, family_id: JByteArray,
+        network_id: JString, token_cell_addresses: JString, family_id: JByteArray,
         minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
         candidates: JString, successor_outputs: JString,
     ) -> jstring {
         let network_id: String = match env.get_string(&network_id) {
             Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network id")),
         };
-        let token_cell_address: String = match env.get_string(&token_cell_address) {
-            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 token-cell address")),
+        let token_cell_addresses: String = match env.get_string(&token_cell_addresses) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell-address list")),
         };
         let candidates: String = match env.get_string(&candidates) {
             Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 candidate payload")),
@@ -984,7 +984,7 @@ pub fn close_session(handle: i64) -> bool {
             Ok(out)
         }
         let result = match crate::native_wallet::discover_kcc20_spend_inputs(
-            &signer, &network_id, &token_cell_address, family_hash,
+            &signer, &network_id, &token_cell_addresses, family_hash,
             minimum_funding_sompi as u64,
         ) {
             Err(error) => Err(error),
@@ -994,17 +994,17 @@ pub fn close_session(handle: i64) -> bool {
                     let mut seen = std::collections::HashSet::new();
                     for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
                         let fields: Vec<_> = row.split('|').collect();
-                        if fields.len() != 3 {
-                            return Err("Candidate row must contain txid, index and reference program".into());
+                        if fields.len() != 4 {
+                            return Err("Candidate row must contain txid, index, cell address and reference program".into());
                         }
                         let index: u32 = fields[1].parse()
                             .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
                         if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
                             return Err("Duplicate KCC-20 candidate outpoint".into());
                         }
-                        let program = decode_hex(fields[2], "reference program")?;
+                        let program = decode_hex(fields[3], "reference program")?;
                         authenticated.push(discovery.authenticate_reference_cell(
-                            &token_cell_address, fields[0], index, program, family_hash,
+                            fields[2], fields[0], index, program, family_hash,
                         )?);
                     }
                     let mut next_states = Vec::new();
@@ -1023,9 +1023,6 @@ pub fn close_session(handle: i64) -> bool {
                     if authenticated.is_empty() || next_states.is_empty() || next_states.len() != output_values.len() {
                         return Err("KCC-20 inputs and continuation outputs must both be non-empty and output rows complete".into());
                     }
-                    if authenticated.is_empty() {
-                        return Err("At least one authenticated KCC-20 token cell is required".into());
-                    }
                     let change_script = discovery.inputs.iter()
                         .find(|candidate| !candidate.is_token_cell)
                         .map(|candidate| candidate.input.entry.script_public_key.clone())
@@ -1040,7 +1037,7 @@ pub fn close_session(handle: i64) -> bool {
                     }
                     Ok((authenticated, next_states, output_values, change_script, params)) => {
                         crate::native_wallet::prepare_node_selected_kcc20_reference_transfer_from_discovery(
-                            &signer, &token_cell_address, family_hash,
+                            &signer, &token_cell_addresses, family_hash,
                             minimum_funding_sompi as u64, discovery, &authenticated,
                             &next_states, &output_values, change_script,
                             fee_rate_sompi_per_gram as u64, &params,
