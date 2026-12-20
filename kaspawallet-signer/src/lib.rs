@@ -935,6 +935,105 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
+    /// End-to-end KCC-20 prepare: discover once, authenticate every supplied
+    /// candidate outpoint through that discovery's retained node client, then
+    /// construct/sign/register using that same discovery session. Rows are
+    /// txid|index|programHex|nextStateHex|tokenOutputSompi.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20(
+        mut env: JNIEnv, _class: JClass, handle: jlong,
+        network_id: JString, token_cell_address: JString, family_id: JByteArray,
+        minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
+        candidates: JString,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network id")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 token-cell address")),
+        };
+        let candidates: String = match env.get_string(&candidates) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 candidate payload")),
+        };
+        if minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
+            return jni_result_string(&mut env, Err("KCC-20 funding reserve and fee rate must be positive"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(v) if v.len() == 32 => v,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family id")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let result = (|| -> Result<String, String> {
+            fn decode_hex(value: &str, field: &str) -> Result<Vec<u8>, String> {
+                if value.is_empty() || value.len() % 2 != 0 {
+                    return Err(format!("Invalid {field} hex length"));
+                }
+                let mut out = Vec::with_capacity(value.len() / 2);
+                for i in (0..value.len()).step_by(2) {
+                    out.push(u8::from_str_radix(&value[i..i + 2], 16)
+                        .map_err(|_| format!("Invalid {field} hex encoding"))?);
+                }
+                Ok(out)
+            }
+            let discovery = crate::native_wallet::discover_kcc20_spend_inputs(
+                &signer, &network_id, &token_cell_address, family_hash,
+                minimum_funding_sompi as u64,
+            )?;
+            let mut authenticated = Vec::new();
+            let mut next_states = Vec::new();
+            let mut output_values = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
+                let fields: Vec<_> = row.split('|').collect();
+                if fields.len() != 5 {
+                    let _ = discovery.disconnect();
+                    return Err("Each KCC-20 candidate row must contain five fields".into());
+                }
+                let index: u32 = fields[1].parse()
+                    .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
+                if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
+                    let _ = discovery.disconnect();
+                    return Err("Duplicate KCC-20 candidate outpoint".into());
+                }
+                let program = decode_hex(fields[2], "reference program")?;
+                let next_state_bytes = decode_hex(fields[3], "successor state")?;
+                let next_state = crate::kcc20::decode_state(&next_state_bytes)
+                    .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?;
+                let output_value: u64 = fields[4].parse()
+                    .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?;
+                let cell = discovery.authenticate_reference_cell(
+                    &token_cell_address, fields[0], index, program, family_hash,
+                )?;
+                authenticated.push(cell);
+                next_states.push(next_state);
+                output_values.push(output_value);
+            }
+            if authenticated.is_empty() {
+                let _ = discovery.disconnect();
+                return Err("At least one authenticated KCC-20 token cell is required".into());
+            }
+            let change_script = discovery.inputs.iter()
+                .find(|candidate| !candidate.is_token_cell)
+                .map(|candidate| candidate.input.entry.script_public_key.clone())
+                .ok_or_else(|| "Node discovery returned no ordinary funding input for change".to_string())?;
+            let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
+            let (prepared_id, txid, fee, mass) =
+                crate::native_wallet::prepare_node_selected_kcc20_reference_transfer_from_discovery(
+                    &signer, &token_cell_address, family_hash,
+                    minimum_funding_sompi as u64, discovery, &authenticated,
+                    &next_states, &output_values, change_script,
+                    fee_rate_sompi_per_gram as u64, &params,
+                )?;
+            Ok(format!("{prepared_id}|{txid}|{fee}|{mass}"))
+        })();
+        jni_result_string(&mut env, result)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeReviewPreparedKcc20(
         mut env: JNIEnv, _class: JClass, prepared_id: jlong,
