@@ -467,23 +467,23 @@ mod tests {
     #[test]
     fn state_encoding_matches_final_kcc20_vector_length_and_fields() {
         let s = Kcc20State {
-            amount: 1000, owner: [0x11; 32], owner_scheme: 1, borrow_scheme: 1,
-            borrow_guard: [0; 32], extension_commitment: [0; 32],
+            amount: 1000, owner: [0x11; 32], owner_scheme: 3, borrow_scheme: 2,
+            borrow_guard: [0x24; 32], extension_commitment: [0x99; 32],
         };
         let encoded = encode_state(&s).unwrap();
         assert_eq!(encoded.len(), 112);
         assert_eq!(&encoded[..9], &[8, 0xe8, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(encoded[9], 32);
         assert_eq!(&encoded[10..42], &[0x11; 32]);
-        // Match the canonical 112-byte KIP-20 ABI and Android codec:
-        // owner_scheme, borrow_scheme, borrow_guard, extension_commitment.
-        assert_eq!(&encoded[42..44], &[1, 1]);
-        assert_eq!(encoded[44], 1);
-        assert_eq!(encoded[45], 1);
+        // Distinct values make a borrow_scheme/borrow_guard swap observable.
+        // This is the exact byte layout used by Kcc20Protocol.kt.
+        assert_eq!(&encoded[42..44], &[1, 3]);
+        assert_eq!(&encoded[44..46], &[1, 2]);
         assert_eq!(encoded[46], 32);
-        assert_eq!(&encoded[47..79], &[0; 32]);
+        assert_eq!(&encoded[47..79], &[0x24; 32]);
         assert_eq!(encoded[79], 32);
-        assert_eq!(&encoded[80..112], &[0; 32]);
+        assert_eq!(&encoded[80..112], &[0x99; 32]);
+        assert_eq!(decode_state(&encoded).unwrap(), s);
     }
 
     #[test]
