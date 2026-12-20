@@ -42,50 +42,6 @@ object CryptoUtils {
     )
 
     @JvmStatic
-    private external fun nativeSignKcc20Borrow(
-        handle: Long,
-        sighash32: ByteArray,
-        borrowScheme: Int,
-        borrowGuard32: ByteArray,
-        nextBorrowGuard32: ByteArray?,
-        encodedNextStates: ByteArray,
-        authenticatedProgram: ByteArray
-    ): ByteArray
-
-    /**
-     * Builds the native PATH_BORROW unlocking script. The supplied sighash
-     * must come from the final native transaction after inputs/outputs are fixed.
-     * No private key or signature material is exposed to Kotlin.
-     */
-    internal fun signKcc20BorrowNative(
-        handle: Long,
-        sighash32: ByteArray,
-        borrowScheme: Int,
-        borrowGuard32: ByteArray,
-        nextBorrowGuard32: ByteArray?,
-        encodedNextStates: ByteArray,
-        authenticatedProgram: ByteArray
-    ): ByteArray {
-        NativeWalletSignerLibrary.requireLoaded("KCC-20 borrow signing")
-        require(sighash32.size == 32) { "KCC-20 sighash must be 32 bytes" }
-        require(borrowScheme in 0..3) { "Unsupported KCC-20 borrow scheme" }
-        require(borrowGuard32.size == 32) { "KCC-20 borrow guard must be 32 bytes" }
-        require(nextBorrowGuard32 == null || nextBorrowGuard32.size == 32) {
-            "Next KCC-20 borrow guard must be 32 bytes"
-        }
-        require(encodedNextStates.isNotEmpty() && encodedNextStates.size % 112 == 0) {
-            "KCC-20 next states must contain canonical 112-byte records"
-        }
-        require(authenticatedProgram.size == 4031) {
-            "Authenticated KCC-20 program must be 4,031 bytes"
-        }
-        return nativeSignKcc20Borrow(
-            handle, sighash32, borrowScheme, borrowGuard32,
-            nextBorrowGuard32, encodedNextStates, authenticatedProgram
-        )
-    }
-
-    @JvmStatic
     private external fun nativeDecodeKcc20State(encodedState: ByteArray): String
 
     /**
