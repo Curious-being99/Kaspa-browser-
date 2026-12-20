@@ -237,8 +237,12 @@ object Kcc20NoteScanner {
     }
 
     /**
-     * Builds a unified ScanResult from a list of notes, aggregating active token balances
-     * and transaction history.
+     * Builds a balance/note ScanResult from discovered notes.
+     *
+     * Deliberately does not synthesize RECEIVE/SPEND activities from note state.
+     * Activity/history is indexed data and is loaded exclusively through
+     * Kcc20IndexerClient.fetchWalletHistory; a note's current unspent flag is not
+     * a transaction-history record.
      */
     fun buildScanResultFromNotes(
         notes: List<DiscoveredNote>,
@@ -249,7 +253,6 @@ object Kcc20NoteScanner {
         val verifiedNotes = notes.distinctBy { "${it.txId.lowercase()}:${it.outputIndex}" }
         val allTrackedIds = (verifiedNotes.map { it.covenantId.lowercase() } + knownContractIds.map { it.lowercase() }).distinct()
         val walletTokens = mutableListOf<Kcc20WalletToken>()
-        val historyItems = mutableListOf<Kcc20TransactionHistoryItem>()
         val metaByContract = HashMap<String, TokenMetadata>(allTrackedIds.size)
         fun getMeta(contractId: String): TokenMetadata {
             val clean = contractId.trim().lowercase()
@@ -308,30 +311,9 @@ object Kcc20NoteScanner {
             )
         }
 
-        for (note in verifiedNotes) {
-            val meta = getMeta(note.covenantId)
-            val displayAmt = formatTokenAmount(note.rawTokenAmount, meta.decimals)
-            historyItems.add(
-                Kcc20TransactionHistoryItem(
-                    txId = note.txId,
-                    tokenContractId = note.covenantId,
-                    ticker = meta.ticker,
-                    operation = if (note.isUnspent) "RECEIVE" else "SPEND",
-                    amount = displayAmt.toDoubleOrNull() ?: note.rawTokenAmount.toDouble(),
-                    amountRaw = note.rawTokenAmount.toString(),
-                    fromAddress = "Covenant Note Pool",
-                    toAddress = note.p2shAddress,
-                    timestamp = note.blockTime,
-                    status = if (note.isUnspent) "UNSPENT NOTE" else "SPENT NOTE",
-                    feeKas = note.sompiAmount.toDouble() / 100_000_000.0,
-                    protocolType = KaspaProtocolType.KCC20_COVENANT
-                )
-            )
-        }
-
         return ScanResult(
             walletTokens = walletTokens,
-            historyItems = historyItems.distinctBy { "${it.txId}:${it.tokenContractId}" }.sortedByDescending { it.timestamp },
+            historyItems = emptyList(),
             discoveredNotes = verifiedNotes
         )
     }
@@ -573,8 +555,10 @@ object Kcc20NoteScanner {
     }
 
     /**
-     * Scans wallet full-transactions, extracts candidate notes, matches against candidate amounts
-     * pushed in inputs, verifies on-chain unspent status, queries KRON indexer, and builds tokens.
+     * Scans wallet full-transactions for candidate notes, matches against candidate amounts
+     * pushed in inputs, verifies current UTXO status, queries KRON discovery data, and builds
+     * balance/note results only. It does not produce token history or activity; those must be
+     * fetched from the configured KCC-20 indexer endpoint.
      */
     suspend fun scanWalletNotes(
         walletAddress: String,
