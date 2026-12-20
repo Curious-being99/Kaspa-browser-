@@ -229,14 +229,16 @@ object CryptoUtils {
         familyId: ByteArray,
         minimumFundingSompi: Long,
         feeRateSompiPerGram: Long,
-        candidates: String
+        candidates: String,
+        successorOutputs: String
     ): String
 
     /**
-     * Prepare a KCC-20 transfer entirely in Rust. Each candidate row is
-     * txid|outputIndex|redeemProgramHex|successorState112ByteHex|tokenOutputSompi.
-     * Rust rediscovers node UTXOs and authenticates each exact outpoint through
-     * its retained discovery RPC session; Kotlin never supplies UTXO metadata.
+     * Prepare a KCC-20 transfer entirely in Rust. Candidate rows are
+     * txid|outputIndex|redeemProgramHex; continuation-output rows are
+     * successorState112ByteHex|tokenOutputSompi. Inputs and outputs are separate
+     * ordered collections, allowing token merges and splits.
+     * Rust authenticates each candidate against the node-returned UTXO.
      * Returns preparedId|txid|feeSompi|mass for the existing review/submit flow.
      */
     internal fun prepareKcc20Native(
@@ -246,7 +248,8 @@ object CryptoUtils {
         familyId: ByteArray,
         minimumFundingSompi: Long,
         feeRateSompiPerGram: Long,
-        candidateRows: List<String>
+        candidateRows: List<String>,
+        successorOutputRows: List<String>
     ): String {
         NativeWalletSignerLibrary.requireLoaded("KCC-20 native prepare")
         require(handle > 0L) { "Invalid native signer session" }
@@ -254,12 +257,17 @@ object CryptoUtils {
         require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
         require(feeRateSompiPerGram > 0L) { "KCC-20 fee rate must be positive" }
         require(candidateRows.isNotEmpty()) { "At least one KCC-20 token input is required" }
-        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 4 }) {
-            "Each KCC-20 candidate row must contain five pipe-separated fields"
+        require(candidateRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 2 }) {
+            "Each KCC-20 candidate row must contain three pipe-separated fields"
+        }
+        require(successorOutputRows.isNotEmpty()) { "At least one continuation output is required" }
+        require(successorOutputRows.all { it.isNotBlank() && it.count { ch -> ch == '|' } == 1 }) {
+            "Each continuation row must contain two pipe-separated fields"
         }
         val response = nativePrepareKcc20(
             handle, networkId, tokenCellAddress, familyId,
-            minimumFundingSompi, feeRateSompiPerGram, candidateRows.joinToString("\n")
+            minimumFundingSompi, feeRateSompiPerGram,
+            candidateRows.joinToString("\n"), successorOutputRows.joinToString("\n")
         )
         check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
         val fields = response.split('|')
