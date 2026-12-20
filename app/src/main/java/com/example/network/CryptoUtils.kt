@@ -92,6 +92,51 @@ object CryptoUtils {
 
 
     @JvmStatic
+    private external fun nativeFetchAndVerifyKcc20ReferenceCell(
+        networkId: String,
+        tokenCellAddress: String,
+        transactionId: String,
+        outputIndex: Long,
+        program: ByteArray,
+        familyId: ByteArray
+    ): String
+
+    /**
+     * Fetches the specified live reference-cell outpoint from the selected
+     * Kaspa node and verifies its P2SH/covenant binding in native Rust before
+     * returning the decoded KCC-20 state.
+     */
+    internal fun fetchAndVerifyKcc20ReferenceCellNative(
+        networkId: String,
+        tokenCellAddress: String,
+        transactionId: String,
+        outputIndex: Long,
+        program: ByteArray,
+        familyId: ByteArray
+    ): DecodedKcc20State {
+        NativeWalletSignerLibrary.requireLoaded("Live KCC-20 reference-cell verification")
+        require(networkId.isNotBlank()) { "Kaspa network ID is required" }
+        require(transactionId.isNotBlank()) { "Reference-cell transaction ID is required" }
+        require(outputIndex >= 0L) { "Reference-cell output index cannot be negative" }
+        require(program.isNotEmpty()) { "Reference-cell program is required" }
+        require(familyId.size == 32) { "KIP-20 family ID must be exactly 32 bytes" }
+        val response = nativeFetchAndVerifyKcc20ReferenceCell(
+            networkId, tokenCellAddress, transactionId, outputIndex, program, familyId
+        )
+        check(response.startsWith("OK:")) { response.removePrefix("ERR:") }
+        val fields = response.removePrefix("OK:").split('|')
+        check(fields.size == 6) { "Malformed native KCC-20 reference-cell state response" }
+        return DecodedKcc20State(
+            amount = fields[0].toLong(),
+            ownerHex = fields[1],
+            ownerScheme = fields[2].toInt(),
+            borrowScheme = fields[3].toInt(),
+            borrowGuardHex = fields[4],
+            extensionCommitmentHex = fields[5]
+        )
+    }
+
+    @JvmStatic
     private external fun nativeDiscoverKcc20SpendInputs(
         handle: Long,
         networkId: String,
