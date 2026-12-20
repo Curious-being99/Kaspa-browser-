@@ -1568,6 +1568,70 @@ object CryptoUtils {
         }
     }
 
+    /**
+     * Exposes the live native signer handle only for the duration of a scoped
+     * preparation operation. The callback must not retain the handle: the native
+     * signing session is closed and its public-key buffer is scrubbed in finally.
+     * Prepared KCC-20 sessions retain their own RPC client and signed transaction
+     * in Rust, so they remain reviewable after this signer scope closes.
+     */
+    internal fun <T> withEphemeralKaspaSignerSession(
+        account: com.example.data.AccountEntity,
+        prefix: String = "kaspa",
+        passphrase: String = "",
+        isAuthorizedMigration: Boolean = false,
+        block: (handle: Long, signer: KaspaSighashSigner) -> T
+    ): T {
+        NativeWalletSignerLibrary.requireLoaded("Kaspa native prepared transaction")
+        val mnemonicBytes = getDecryptedSeedBytesForSigning(account, isAuthorizedMigration)
+        val passphraseBytes = passphrase.toByteArray(Charsets.UTF_8)
+        val expectedPub = account.publicKeyHex.trim().removePrefix("0x").removePrefix("0X").lowercase()
+            .takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+        var handle: Long? = null
+        var pubBytes = ByteArray(0)
+        var closed = false
+        try {
+            val response = nativeOpenKaspaSigningSession(
+                mnemonicBytes, passphraseBytes, prefix, expectedPub
+            )
+            if (!response.startsWith("OK:")) {
+                throw IllegalStateException(response.removePrefix("ERR:").ifBlank {
+                    "Native Kaspa signing session failed"
+                })
+            }
+            val fields = response.substring(3).split("|")
+            require(fields.size >= 3) { "Malformed native Kaspa signing session response" }
+            val session = fields[0].toLong().also { require(it > 0L) }
+            handle = session
+            pubBytes = hexToBytes(fields[1])
+            val signer = object : KaspaSighashSigner {
+                override val publicKeyBytes: ByteArray get() = pubBytes.copyOf()
+                override val publicKeyHex: String = fields[1]
+                override val kaspaAddress: String = fields[2]
+                override fun signSighash(sighash32: ByteArray): String {
+                    check(!closed) { "Native signer session is closed" }
+                    require(sighash32.size == 32) { "Schnorr sighash must be exactly 32 bytes" }
+                    val signed = nativeKaspaSignSighash(session, sighash32)
+                    if (signed.startsWith("OK:")) return signed.substring(3)
+                    throw IllegalStateException(signed.removePrefix("ERR:"))
+                }
+                override fun signPersonalMessage(messageBytes: ByteArray): String {
+                    check(!closed) { "Native signer session is closed" }
+                    val signed = nativeKaspaSignPersonalMessage(session, messageBytes)
+                    if (signed.startsWith("OK:")) return signed.substring(3)
+                    throw IllegalStateException(signed.removePrefix("ERR:"))
+                }
+            }
+            return block(session, signer)
+        } finally {
+            closed = true
+            pubBytes.fill(0)
+            handle?.let { nativeCloseSigningSession(it) }
+            mnemonicBytes.fill(0)
+            passphraseBytes.fill(0)
+        }
+    }
+
     private fun <T> withNativeKaspaSignerBytes(
         mnemonicBytes: ByteArray,
         passphraseBytes: ByteArray,
