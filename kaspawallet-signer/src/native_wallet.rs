@@ -586,6 +586,15 @@ pub struct NativeKcc20SpendInput {
     pub input: crate::kcc20::Kcc20BuildInput,
 }
 
+/// Discovery result owns the live RPC connection and the exact node-selected
+/// inputs. The client remains connected for preparation/review/submission;
+/// callers must disconnect it only when preparation fails or the session ends.
+pub struct NativeKcc20Discovery {
+    pub inputs: Vec<NativeKcc20SpendInput>,
+    pub client: Arc<KaspaRpcClient>,
+    pub network_id: NetworkId,
+}
+
 /// Query the selected network's own UTXO index and intersect the response with
 /// the synchronized wallet UtxoContext's mature set. This prevents Kotlin or an
 /// external indexer from supplying fabricated outpoints or immature coinbase
@@ -596,7 +605,7 @@ pub fn discover_kcc20_spend_inputs(
     token_cell_address_text: &str,
     family_id: kaspa_hashes::Hash,
     minimum_funding_sompi: u64,
-) -> Result<Vec<NativeKcc20SpendInput>, String> {
+ ) -> Result<NativeKcc20Discovery, String> {
     if minimum_funding_sompi == 0 {
         return Err("KCC-20 funding reserve must be greater than zero".into());
     }
@@ -720,8 +729,17 @@ pub fn discover_kcc20_spend_inputs(
             let _ = context.clear().await;
             scan
         }.await;
-        let _ = client.disconnect().await;
-        operation
+        match operation {
+            Ok(inputs) => Ok(NativeKcc20Discovery {
+                inputs,
+                client,
+                network_id,
+            }),
+            Err(error) => {
+                let _ = client.disconnect().await;
+                Err(error)
+            }
+        }
     })
 }
 
@@ -956,7 +974,15 @@ pub fn build_node_selected_kcc20_reference_transfer(
     change_script: kaspa_consensus_core::tx::ScriptPublicKey,
     fee_rate_sompi_per_gram: u64,
     params: &kaspa_consensus_core::config::params::Params,
-) -> Result<(kaspa_consensus_core::tx::Transaction, Vec<UtxoEntry>, u64, u64), String> {
+) -> Result<(
+    kaspa_consensus_core::tx::Transaction,
+    Vec<UtxoEntry>,
+    Vec<NativeKcc20SpendInput>,
+    Arc<KaspaRpcClient>,
+    NetworkId,
+    u64,
+    u64,
+), String> {
     if authenticated_cells.is_empty()
         || authenticated_cells.len() > crate::kcc20::DEFAULT_MAX_TOKEN_INPUTS
         || authenticated_cells.len() != next_states.len()
@@ -977,25 +1003,28 @@ pub fn build_node_selected_kcc20_reference_transfer(
         }
     }
 
-    let discovered = discover_kcc20_spend_inputs(
+    let discovery = discover_kcc20_spend_inputs(
         signer,
         network_id_text,
         token_cell_address_text,
         family_id,
         minimum_funding_sompi,
     )?;
+    let discovered = &discovery.inputs;
 
     let discovered_tokens: Vec<_> = discovered.iter()
         .filter(|candidate| candidate.is_token_cell)
         .collect();
 
     let mut ordered_inputs = Vec::with_capacity(authenticated.len() + discovered.len());
+    let mut selected_inputs = Vec::with_capacity(authenticated.len() + discovered.len());
     let mut ordered_states = Vec::with_capacity(authenticated.len());
     for cell in &authenticated {
         let candidate = discovered_tokens.iter()
             .find(|candidate| candidate.input.outpoint == cell.outpoint)
             .ok_or_else(|| "An authenticated KCC-20 state refers to an outpoint not selected as a live node UTXO".to_string())?;
         ordered_inputs.push(candidate.input.clone());
+        selected_inputs.push((*candidate).clone());
         ordered_states.push(cell.state.clone());
     }
 
@@ -1005,6 +1034,7 @@ pub fn build_node_selected_kcc20_reference_transfer(
         funding_total = funding_total.checked_add(candidate.input.entry.amount)
             .ok_or_else(|| "KCC-20 funding amount overflow".to_string())?;
         ordered_inputs.push(candidate.input.clone());
+        selected_inputs.push(candidate.clone());
     }
     if funding_total < minimum_funding_sompi {
         return Err("Node-selected ordinary-KAS inputs do not meet the funding reserve".into());
@@ -1027,6 +1057,26 @@ pub fn build_node_selected_kcc20_reference_transfer(
     {
         return Err("Constructed KCC-20 inputs failed token/funding covenant separation checks".into());
     }
-    Ok((transaction, entries, fee, mass))
+    if selected_inputs.len() != entries.len()
+        || selected_inputs.iter().zip(entries.iter()).any(|(selected, entry)| {
+            selected.input.entry.amount != entry.amount
+                || selected.input.entry.script_public_key != entry.script_public_key
+                || selected.input.entry.block_daa_score != entry.block_daa_score
+                || selected.input.entry.is_coinbase != entry.is_coinbase
+                || selected.input.entry.covenant_id != entry.covenant_id
+        })
+    {
+        let _ = runtime()?.block_on(discovery.client.disconnect());
+        return Err("Selected KCC-20 input metadata does not match the transaction UTXO entries".into());
+    }
+    Ok((
+        transaction,
+        entries,
+        selected_inputs,
+        discovery.client,
+        discovery.network_id,
+        fee,
+        mass,
+    ))
 }
 
