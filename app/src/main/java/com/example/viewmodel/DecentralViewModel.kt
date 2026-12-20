@@ -3513,6 +3513,7 @@ class DecentralViewModel(
         val passphrase = resolveVerifiedKaspaPassphraseNative(account, prefix).getOrElse {
             return@withContext Result.failure(IllegalStateException(it.message ?: "Unable to unlock native wallet signer", it))
         }
+        var pendingPreparedId: Long? = null
         try {
             onProgress("Deriving token-cell successor states…")
             CryptoUtils.withEphemeralKaspaSignerSession(account, prefix, passphrase) { handle, signer ->
@@ -3576,16 +3577,50 @@ class DecentralViewModel(
                     val preparedFields = prepared.split('|')
                     require(preparedFields.size == 4) { "Malformed native KCC-20 prepare result" }
                     val preparedId = preparedFields[0].toLong()
+                    pendingPreparedId = preparedId
                     val nativeTxId = preparedFields[1]
                     val nativeFee = preparedFields[2].toLong()
                     val nativeMass = preparedFields[3].toLong()
-                    val review = CryptoUtils.reviewPreparedKcc20(preparedId).split('|')
-                    require(review.size == 10 && review[0].equals(nativeTxId, true)) {
-                        "Native KCC-20 review does not match the prepared transaction"
+                    require(nativeFee > 0L && nativeMass > 0L) {
+                        "Native KCC-20 prepare returned an invalid fee or mass"
                     }
-                    onProgress("KCC-20 native transaction prepared: fee $nativeFee sompi, mass $nativeMass. Awaiting wallet approval…")
-                    onProgress("Submitting the approved native KCC-20 transaction…")
+
+                    // Bind the review to every value returned by native Rust.
+                    // Do not submit if any displayed/expected transaction field differs.
+                    val review = CryptoUtils.reviewPreparedKcc20(preparedId).split('|')
+                    require(review.size == 10) { "Malformed native KCC-20 transaction review" }
+                    val reviewInputSompi = review[7].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid input total")
+                    val reviewOutputSompi = review[8].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid output total")
+                    val reviewFee = review[3].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid fee")
+                    val reviewMass = review[4].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid mass")
+                    val reviewTokenInputs = review[5].toIntOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid token-input count")
+                    val reviewFundingInputs = review[6].toIntOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid funding-input count")
+                    require(
+                        review[0].equals(nativeTxId, true) &&
+                            review[1].equals(if (prefix == "kaspa") "mainnet" else "testnet-10", true) &&
+                            review[2].equals(cleanContractId, true) &&
+                            reviewFee == nativeFee &&
+                            reviewMass == nativeMass &&
+                            reviewTokenInputs == selected.size &&
+                            reviewFundingInputs > 0 &&
+                            reviewInputSompi > reviewOutputSompi &&
+                            reviewInputSompi - reviewOutputSompi == nativeFee
+                    ) {
+                        "Native KCC-20 review does not match the requested network, token family, selected inputs, fee, mass or transaction totals"
+                    }
+
+                    // The user's Send confirmation is the explicit authorization.
+                    // Submit only the exact signed transaction whose complete native
+                    // review was just checked; Rust rechecks every selected UTXO first.
+                    onProgress("KCC-20 transaction reviewed: fee $nativeFee sompi, mass $nativeMass. Submitting…")
                     val acceptedTxId = CryptoUtils.submitPreparedKcc20(preparedId)
+                    pendingPreparedId = null // submit consumes the one-shot native session
                     require(acceptedTxId.equals(nativeTxId, ignoreCase = true)) {
                         "KCC-20 node returned a transaction ID different from the reviewed transaction"
                     }
@@ -3597,6 +3632,9 @@ class DecentralViewModel(
                 }
             }
         } catch (error: Exception) {
+            pendingPreparedId?.let { preparedId ->
+                runCatching { CryptoUtils.cancelPreparedKcc20(preparedId) }
+            }
             Result.failure(IllegalStateException("KCC-20 native transfer failed safely: ${error.message ?: error.javaClass.simpleName}", error))
         }
     }
