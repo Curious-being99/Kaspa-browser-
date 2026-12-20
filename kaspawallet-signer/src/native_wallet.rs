@@ -56,7 +56,7 @@ async fn connect_public_kaspa(
         ).await;
 
         match result {
-            Ok(Ok(())) => {
+            Ok(Ok(_)) => {
                 match tokio::time::timeout(Duration::from_secs(10), client.get_server_info()).await {
                     Ok(Ok(info)) if info.network_id == expected_network && info.is_synced => return Ok(()),
                     Ok(Ok(info)) if info.network_id != expected_network => {
@@ -877,7 +877,7 @@ pub fn revalidate_kcc20_spend_inputs(
             let live = client.rpc_api().get_utxos_by_addresses(addresses).await
                 .map_err(|error| format!("Live pre-submit node UTXO query failed: {error}"))?;
 
-            for selected_input in &selected {
+            for selected_input in selected {
                 let outpoint = &selected_input.input.outpoint;
                 let live_entry = live.iter().find(|utxo| {
                     utxo.outpoint.transaction_id == outpoint.transaction_id
