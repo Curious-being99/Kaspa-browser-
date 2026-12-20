@@ -902,6 +902,8 @@ pub fn authenticate_deployment_cell(
 pub struct AuthenticatedKcc20Cell {
     pub outpoint: TransactionOutpoint,
     pub state: Kcc20State,
+    /// Exact redeem program authenticated against this node UTXO.
+    pub program: Vec<u8>,
 }
 
 /// Authenticate every selected reference-template token cell as one bounded
@@ -933,6 +935,7 @@ pub fn authenticate_reference_cells(
         authenticated.push(AuthenticatedKcc20Cell {
             outpoint: outpoint.clone(),
             state,
+            program: program.clone(),
         });
     }
     Ok(authenticated)
