@@ -968,69 +968,77 @@ pub fn close_session(handle: i64) -> bool {
         let signer = match signer_from_session(handle as i64) {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let result = (|| -> Result<String, String> {
-            fn decode_hex(value: &str, field: &str) -> Result<Vec<u8>, String> {
-                if value.is_empty() || value.len() % 2 != 0 {
-                    return Err(format!("Invalid {field} hex length"));
-                }
-                let mut out = Vec::with_capacity(value.len() / 2);
-                for i in (0..value.len()).step_by(2) {
-                    out.push(u8::from_str_radix(&value[i..i + 2], 16)
-                        .map_err(|_| format!("Invalid {field} hex encoding"))?);
-                }
-                Ok(out)
+        fn decode_hex(value: &str, field: &str) -> Result<Vec<u8>, String> {
+            if value.is_empty() || value.len() % 2 != 0 {
+                return Err(format!("Invalid {field} hex length"));
             }
-            let discovery = crate::native_wallet::discover_kcc20_spend_inputs(
-                &signer, &network_id, &token_cell_address, family_hash,
-                minimum_funding_sompi as u64,
-            )?;
-            let mut authenticated = Vec::new();
-            let mut next_states = Vec::new();
-            let mut output_values = Vec::new();
-            let mut seen = std::collections::HashSet::new();
-            for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
-                let fields: Vec<_> = row.split('|').collect();
-                if fields.len() != 5 {
-                    let _ = discovery.disconnect();
-                    return Err("Each KCC-20 candidate row must contain five fields".into());
-                }
-                let index: u32 = fields[1].parse()
-                    .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
-                if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
-                    let _ = discovery.disconnect();
-                    return Err("Duplicate KCC-20 candidate outpoint".into());
-                }
-                let program = decode_hex(fields[2], "reference program")?;
-                let next_state_bytes = decode_hex(fields[3], "successor state")?;
-                let next_state = crate::kcc20::decode_state(&next_state_bytes)
-                    .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?;
-                let output_value: u64 = fields[4].parse()
-                    .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?;
-                let cell = discovery.authenticate_reference_cell(
-                    &token_cell_address, fields[0], index, program, family_hash,
-                )?;
-                authenticated.push(cell);
-                next_states.push(next_state);
-                output_values.push(output_value);
+            let mut out = Vec::with_capacity(value.len() / 2);
+            for i in (0..value.len()).step_by(2) {
+                out.push(u8::from_str_radix(&value[i..i + 2], 16)
+                    .map_err(|_| format!("Invalid {field} hex encoding"))?);
             }
-            if authenticated.is_empty() {
-                let _ = discovery.disconnect();
-                return Err("At least one authenticated KCC-20 token cell is required".into());
+            Ok(out)
+        }
+        let result = match crate::native_wallet::discover_kcc20_spend_inputs(
+            &signer, &network_id, &token_cell_address, family_hash,
+            minimum_funding_sompi as u64,
+        ) {
+            Err(error) => Err(error),
+            Ok(discovery) => {
+                let authenticated_result = (|| -> Result<_, String> {
+                    let mut authenticated = Vec::new();
+                    let mut next_states = Vec::new();
+                    let mut output_values = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 5 {
+                            return Err("Each KCC-20 candidate row must contain five fields".into());
+                        }
+                        let index: u32 = fields[1].parse()
+                            .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
+                        if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
+                            return Err("Duplicate KCC-20 candidate outpoint".into());
+                        }
+                        let program = decode_hex(fields[2], "reference program")?;
+                        let next_state_bytes = decode_hex(fields[3], "successor state")?;
+                        let next_state = crate::kcc20::decode_state(&next_state_bytes)
+                            .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?;
+                        let output_value: u64 = fields[4].parse()
+                            .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?;
+                        let cell = discovery.authenticate_reference_cell(
+                            &token_cell_address, fields[0], index, program, family_hash,
+                        )?;
+                        authenticated.push(cell);
+                        next_states.push(next_state);
+                        output_values.push(output_value);
+                    }
+                    if authenticated.is_empty() {
+                        return Err("At least one authenticated KCC-20 token cell is required".into());
+                    }
+                    let change_script = discovery.inputs.iter()
+                        .find(|candidate| !candidate.is_token_cell)
+                        .map(|candidate| candidate.input.entry.script_public_key.clone())
+                        .ok_or_else(|| "Node discovery returned no ordinary funding input for change".to_string())?;
+                    let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
+                    Ok((authenticated, next_states, output_values, change_script, params))
+                })();
+                match authenticated_result {
+                    Err(error) => {
+                        let _ = discovery.disconnect();
+                        Err(error)
+                    }
+                    Ok((authenticated, next_states, output_values, change_script, params)) => {
+                        crate::native_wallet::prepare_node_selected_kcc20_reference_transfer_from_discovery(
+                            &signer, &token_cell_address, family_hash,
+                            minimum_funding_sompi as u64, discovery, &authenticated,
+                            &next_states, &output_values, change_script,
+                            fee_rate_sompi_per_gram as u64, &params,
+                        ).map(|(prepared_id, txid, fee, mass)| format!("{prepared_id}|{txid}|{fee}|{mass}"))
+                    }
+                }
             }
-            let change_script = discovery.inputs.iter()
-                .find(|candidate| !candidate.is_token_cell)
-                .map(|candidate| candidate.input.entry.script_public_key.clone())
-                .ok_or_else(|| "Node discovery returned no ordinary funding input for change".to_string())?;
-            let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
-            let (prepared_id, txid, fee, mass) =
-                crate::native_wallet::prepare_node_selected_kcc20_reference_transfer_from_discovery(
-                    &signer, &token_cell_address, family_hash,
-                    minimum_funding_sompi as u64, discovery, &authenticated,
-                    &next_states, &output_values, change_script,
-                    fee_rate_sompi_per_gram as u64, &params,
-                )?;
-            Ok(format!("{prepared_id}|{txid}|{fee}|{mass}"))
-        })();
+        };
         jni_result_string(&mut env, result)
     }
 
