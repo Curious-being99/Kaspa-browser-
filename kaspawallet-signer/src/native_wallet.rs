@@ -11,7 +11,7 @@ use kaspa_wallet_core::{
     tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PendingTransaction},
     utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor},
 };
-use kaspa_wrpc_client::{client::{ConnectOptions, KaspaRpcClient}, Resolver, WrpcEncoding};
+use kaspa_wrpc_client::{client::{ConnectOptions, ConnectStrategy, KaspaRpcClient}, Resolver, WrpcEncoding};
 
 use crate::native_signer::NativeKaspaSigner;
 
@@ -29,6 +29,54 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .map_err(|error| format!("Unable to initialize native Kaspa runtime: {error}"))?;
     let _ = RUNTIME.set(runtime);
     RUNTIME.get().ok_or_else(|| "Native Kaspa runtime initialization failed".to_string())
+}
+
+
+/// Resolve and connect to a public Kaspa wRPC node. Re-running connect with
+/// Resolver::default() asks the public resolver for a fresh node after failures.
+async fn connect_public_kaspa(
+    client: &KaspaRpcClient,
+    expected_network: NetworkId,
+    operation: &str,
+) -> Result<(), String> {
+    const ATTEMPTS: u32 = 3;
+    let mut last_error = String::from("no public node was available");
+
+    for attempt in 1..=ATTEMPTS {
+        let result = tokio::time::timeout(
+            Duration::from_secs(18),
+            client.connect(Some(ConnectOptions {
+                url: None,
+                block_async_connect: true,
+                connect_timeout: Some(Duration::from_secs(12)),
+                strategy: ConnectStrategy::Fallback,
+                ..Default::default()
+            })),
+        ).await;
+
+        match result {
+            Ok(Ok(())) => {
+                match tokio::time::timeout(Duration::from_secs(10), client.get_server_info()).await {
+                    Ok(Ok(info)) if info.network_id == expected_network && info.is_synced => return Ok(()),
+                    Ok(Ok(info)) if info.network_id != expected_network => {
+                        last_error = format!("public node network {:?} differs from selected network {:?}", info.network_id, expected_network);
+                    }
+                    Ok(Ok(_)) => last_error = "public node is not synchronized".into(),
+                    Ok(Err(error)) => last_error = format!("wRPC receive channel failed during server-info check: {error}"),
+                    Err(_) => last_error = "public node server-info request timed out".into(),
+                }
+            }
+            Ok(Err(error)) => last_error = format!("public wRPC connection failed: {error}"),
+            Err(_) => last_error = "public wRPC connection timed out".into(),
+        }
+
+        let _ = client.disconnect().await;
+        if attempt < ATTEMPTS {
+            tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
+        }
+    }
+
+    Err(format!("{operation}: public Kaspa wRPC unavailable after {ATTEMPTS} attempts: {last_error}"))
 }
 
 /// Create, sign and submit an ordinary KAS transfer. Returns final transaction id,
@@ -65,17 +113,7 @@ pub fn generate_and_submit(
             .map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
         );
 
-        let connect_result = client
-            .connect(Some(ConnectOptions {
-                url: None,
-                strategy: Default::default(),
-                ..Default::default()
-            }))
-            .await;
-        if let Err(error) = connect_result {
-            let _ = client.disconnect().await;
-            return Err(format!("Native wRPC connection failed: {error}"));
-        }
+        connect_public_kaspa(&client, network_id, "ordinary KAS transfer").await?;
 
         let server_info = match client.get_server_info().await {
             Ok(info) => info,
@@ -205,12 +243,7 @@ pub fn compound_and_submit(
                 Some(network_id), None,
             ).map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
         );
-        if let Err(error) = client.connect(Some(ConnectOptions {
-            url: None, strategy: Default::default(), ..Default::default()
-        })).await {
-            let _ = client.disconnect().await;
-            return Err(format!("Native wRPC connection failed: {error}"));
-        }
+        connect_public_kaspa(&client, network_id, "UTXO compounding").await?;
 
         let server_info = match client.get_server_info().await {
             Ok(info) => info,
@@ -334,12 +367,7 @@ pub fn prepare_full_balance(
         let client = Arc::new(KaspaRpcClient::new(
             WrpcEncoding::Borsh, None, Some(Resolver::default()), Some(network_id), None,
         ).map_err(|error| format!("Unable to create native wRPC client: {error}"))?);
-        if let Err(error) = client.connect(Some(ConnectOptions {
-            url: None, strategy: Default::default(), ..Default::default()
-        })).await {
-            let _ = client.disconnect().await;
-            return Err(format!("Native wRPC connection failed: {error}"));
-        }
+        connect_public_kaspa(&client, network_id, "full-balance transfer").await?;
         let server_info = match client.get_server_info().await {
             Ok(info) => info,
             Err(error) => {
@@ -527,12 +555,7 @@ pub fn discover_kcc20_spend_inputs(
                 Some(network_id), None,
             ).map_err(|error| format!("Unable to create native KCC-20 wRPC client: {error}"))?,
         );
-        if let Err(error) = client.connect(Some(ConnectOptions {
-            url: None, strategy: Default::default(), ..Default::default()
-        })).await {
-            let _ = client.disconnect().await;
-            return Err(format!("Native KCC-20 wRPC connection failed: {error}"));
-        }
+        connect_public_kaspa(&client, network_id, "KCC20").await?;
 
         let operation = async {
             let server_info = client.get_server_info().await
