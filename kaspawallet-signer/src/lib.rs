@@ -946,6 +946,16 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSubmitPreparedKcc20(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        if prepared_id <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 prepared-session ID"));
+        }
+        jni_result_string(&mut env, crate::native_wallet::submit_prepared_kcc20(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedKcc20(
         mut env: JNIEnv, _class: JClass, prepared_id: jlong,
     ) -> jstring {
