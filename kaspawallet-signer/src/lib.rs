@@ -1069,6 +1069,35 @@ pub fn close_session(handle: i64) -> bool {
     }
 
 
+    /// Decode the canonical 112-byte KCC-20 state record in native Rust.
+    /// Kotlin receives validated fields only; it never interprets covenant bytes.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDecodeKcc20State(
+        mut env: JNIEnv,
+        _class: JClass,
+        encoded_state: JByteArray,
+    ) -> jstring {
+        if encoded_state.is_null() {
+            return jni_result_string(&mut env, Err("KCC-20 state bytes cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&encoded_state) {
+            Ok(value) => value,
+            Err(_) => return jni_result_string(&mut env, Err("Unable to read KCC-20 state bytes")),
+        };
+        let result = crate::kcc20::decode_state(&bytes)
+            .map(|state| format!(
+                "{}|{}|{}|{}|{}|{}",
+                state.amount,
+                bytes_to_hex_lower(&state.owner),
+                state.owner_scheme,
+                state.borrow_scheme,
+                bytes_to_hex_lower(&state.borrow_guard),
+                bytes_to_hex_lower(&state.extension_commitment),
+            ))
+            .map_err(|error| format!("Invalid KCC-20 state: {error:?}"));
+        jni_result_string(&mut env, result)
+    }
+
     /// Native KCC-20 reference-cell verification. Kotlin supplies only the
     /// candidate redeem program, node-returned P2SH script and covenant ID;
     /// private signing material never crosses this interface.
