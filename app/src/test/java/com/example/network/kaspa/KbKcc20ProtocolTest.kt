@@ -82,6 +82,38 @@ class KbKcc20ProtocolTest {
     }
 
     @Test
+    fun encodesAndDecodesBorrowFieldsInCanonicalOrder() {
+        val guard = ByteArray(32) { 0x24 }
+        val extension = ByteArray(32) { 0x99.toByte() }
+        val original = KbKcc20State(
+            amountBaseUnits = BigInteger("1000"),
+            amountEncoding = ByteArray(0),
+            owner = ByteArray(32) { 0x11 },
+            ownerScheme = 3,
+            borrowScheme = 2,
+            borrowGuard = guard,
+            extensionCommitment = extension
+        )
+        val encoded = KbKcc20Protocol.encodeState(original)
+        // PushExplicit layout: owner scheme, borrow scheme, guard, extension.
+        assertEquals(1, encoded[42].toInt() and 0xff)
+        assertEquals(3, encoded[43].toInt() and 0xff)
+        assertEquals(1, encoded[44].toInt() and 0xff)
+        assertEquals(2, encoded[45].toInt() and 0xff)
+        assertEquals(32, encoded[46].toInt() and 0xff)
+        assertTrue(encoded.copyOfRange(47, 79).contentEquals(guard))
+        assertEquals(32, encoded[79].toInt() and 0xff)
+        assertTrue(encoded.copyOfRange(80, 112).contentEquals(extension))
+
+        val decoded = KbKcc20Protocol.decodeState(encoded)
+        assertEquals(original.amountBaseUnits, decoded.amountBaseUnits)
+        assertEquals(original.ownerScheme, decoded.ownerScheme)
+        assertEquals(original.borrowScheme, decoded.borrowScheme)
+        assertTrue(decoded.borrowGuard.contentEquals(guard))
+        assertTrue(decoded.extensionCommitment.contentEquals(extension))
+    }
+
+    @Test
     fun rejectsNegativeSignedMagnitudeAmount() {
         val negative = ByteArray(8).also { it[7] = 0x80.toByte() }
         assertThrows(IllegalArgumentException::class.java) {
