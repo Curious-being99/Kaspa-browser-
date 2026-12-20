@@ -222,6 +222,29 @@ object CryptoUtils {
     private external fun nativeCancelPreparedFullBalance(preparedId: Long): Boolean
 
     @JvmStatic
+    private external fun nativeReviewPreparedKcc20(preparedId: Long): String
+
+    @JvmStatic
+    private external fun nativeCancelPreparedKcc20(preparedId: Long): String
+
+    /** Read-only native review; the signed transaction remains inside Rust. */
+    internal fun reviewPreparedKcc20(preparedId: Long): String {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 prepared transaction review")
+        require(preparedId > 0L) { "Invalid KCC-20 prepared-session ID" }
+        val response = nativeReviewPreparedKcc20(preparedId)
+        check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
+        return response
+    }
+
+    /** Explicitly cancel and destroy a prepared KCC-20 session without broadcast. */
+    internal fun cancelPreparedKcc20(preparedId: Long) {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 prepared transaction cancellation")
+        require(preparedId > 0L) { "Invalid KCC-20 prepared-session ID" }
+        val response = nativeCancelPreparedKcc20(preparedId)
+        check(response == "CANCELLED") { response.removePrefix("ERR:") }
+    }
+
+    @JvmStatic
     private external fun nativeCloseSigningSession(
         handle: Long
     ): Boolean
