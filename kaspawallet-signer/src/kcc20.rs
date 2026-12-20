@@ -1181,7 +1181,7 @@ pub fn assemble_authenticated_transfer_with_fee(
             outputs.push(artifact.build_continuation_output(state, *kas_value, 0)?);
         }
         outputs.push(TransactionOutput::new(change, change_script.clone()));
-        let mut tx = Transaction::new_non_finalized(1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new());
+        let tx = Transaction::new_non_finalized(1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new());
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, entries.clone());
         let (mass, _compute_mass, storage_mass, relay_fee) = calculate_kcc20_consensus_mass_and_fee(&tx, &populated, params)?;
         // Keep the transaction non-finalized: callers must insert every
@@ -1586,7 +1586,7 @@ pub fn assemble_reference_transfer_with_fee(
             )?);
         }
         outputs.push(TransactionOutput::new(change, change_script.clone()));
-        let mut tx = Transaction::new_non_finalized(
+        let tx = Transaction::new_non_finalized(
             1, tx_inputs, outputs, 0, SUBNETWORK_ID_NATIVE, 0, Vec::new()
         );
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(&tx, entries.clone());
