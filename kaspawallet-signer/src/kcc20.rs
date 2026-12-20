@@ -88,8 +88,11 @@ pub fn encode_state(state: &Kcc20State) -> Result<Vec<u8>> {
     push_explicit(&mut out, &amount)?;
     push_explicit(&mut out, &state.owner)?;
     push_explicit(&mut out, &[state.owner_scheme])?;
-    push_explicit(&mut out, &[state.borrow_scheme])?;
+    // KCC-20 KCC0State declaration order is owner_scheme, borrow_guard,
+    // borrow_scheme, extension_commitment. Keep this byte order identical
+    // to the Argent reference contract and KCC-1 state serialization.
     push_explicit(&mut out, &state.borrow_guard)?;
+    push_explicit(&mut out, &[state.borrow_scheme])?;
     push_explicit(&mut out, &state.extension_commitment)?;
     Ok(out)
 }
@@ -117,8 +120,8 @@ pub fn decode_state(encoded: &[u8]) -> Result<Kcc20State> {
     let amount_bytes: [u8; 8] = take(8)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let owner: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     let owner_scheme = take(1)?[0];
-    let borrow_scheme = take(1)?[0];
     let borrow_guard: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
+    let borrow_scheme = take(1)?[0];
     let extension_commitment: [u8; 32] = take(32)?.try_into().map_err(|_| Kcc20Error::InvalidProgram)?;
     if offset != encoded.len() {
         return Err(Kcc20Error::InvalidProgram);
@@ -413,20 +416,20 @@ pub fn encode_transfer_arguments_for_deployment(
     let mut amounts = Vec::with_capacity(next_states.len() * 8);
     let mut owners = Vec::with_capacity(next_states.len() * 32);
     let mut owner_schemes = Vec::with_capacity(next_states.len());
-    let mut borrow_schemes = Vec::with_capacity(next_states.len());
     let mut borrow_guards = Vec::with_capacity(next_states.len() * 32);
+    let mut borrow_schemes = Vec::with_capacity(next_states.len());
     let mut commitments = Vec::with_capacity(next_states.len() * 32);
     for state in next_states {
         amounts.extend_from_slice(&encode_amount(state.amount)?);
         owners.extend_from_slice(&state.owner);
         owner_schemes.push(state.owner_scheme);
-        borrow_schemes.push(state.borrow_scheme);
         borrow_guards.extend_from_slice(&state.borrow_guard);
+        borrow_schemes.push(state.borrow_scheme);
         commitments.extend_from_slice(&state.extension_commitment);
     }
     let mut out = Vec::new();
-    for field in [&amounts[..], &owners[..], &owner_schemes[..], &borrow_schemes[..],
-                  &borrow_guards[..], &commitments[..], witness] {
+    for field in [&amounts[..], &owners[..], &owner_schemes[..], &borrow_guards[..],
+                  &borrow_schemes[..], &commitments[..], witness] {
         push_minimal(&mut out, field)?;
     }
     out.push(0x04);
@@ -472,11 +475,14 @@ mod tests {
         assert_eq!(&encoded[..9], &[8, 0xe8, 3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(encoded[9], 32);
         assert_eq!(&encoded[10..42], &[0x11; 32]);
-        // Official KCCS vector: owner_scheme and borrow_scheme each use
-        // their own PushExplicit length prefix before the 32-byte guard.
-        assert_eq!(&encoded[42..46], &[1, 1, 1, 1]);
-        assert_eq!(&encoded[46..48], &[32, 0]);
-        assert_eq!(&encoded[79..81], &[32, 0]);
+        // Match the Argent reference KCC0State declaration order:
+        // owner_scheme, borrow_guard, borrow_scheme, extension_commitment.
+        assert_eq!(&encoded[42..44], &[1, 1]);
+        assert_eq!(encoded[44], 32);
+        assert_eq!(&encoded[45..77], &[0; 32]);
+        assert_eq!(&encoded[77..79], &[1, 1]);
+        assert_eq!(encoded[79], 32);
+        assert_eq!(&encoded[80..112], &[0; 32]);
     }
 
     #[test]
@@ -498,6 +504,7 @@ mod tests {
         let valid = encode_state(&state(100, 1)).unwrap();
         assert_eq!(decode_state(&valid[..111]), Err(Kcc20Error::InvalidProgram));
         let mut invalid_scheme = valid;
+        // owner_scheme payload follows its one-byte PushExplicit length.
         invalid_scheme[43] = 0x05;
         assert_eq!(decode_state(&invalid_scheme), Err(Kcc20Error::UnsupportedOwnerScheme(0x05)));
     }
