@@ -121,7 +121,7 @@ object CryptoUtils {
         require(program.isNotEmpty()) { "Reference-cell program is required" }
         require(familyId.size == 32) { "KIP-20 family ID must be exactly 32 bytes" }
         val response = nativeFetchAndVerifyKcc20ReferenceCell(
-            networkId, tokenCellAddresses, transactionId, outputIndex, program, familyId
+            networkId, tokenCellAddresses.single(), transactionId, outputIndex, program, familyId
         )
         check(response.startsWith("OK:")) { response.removePrefix("ERR:") }
         val fields = response.removePrefix("OK:").split('|')
