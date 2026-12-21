@@ -50,6 +50,8 @@ import com.example.network.kaspa.Kcc20WalletToken
 import com.example.network.kaspa.Kcc20TransactionHistoryItem
 import com.example.network.kaspa.KbKcc20StandardAssembler
 import com.example.network.kaspa.KbKcc20ScriptCodec
+import com.example.network.kaspa.Kcc20ReferenceProtocol
+import com.example.network.kaspa.KbKcc20Protocol
 import com.example.network.kaspa.Kcc20NoteScanner
 import java.math.BigDecimal
 import com.example.model.UpdateStatus
@@ -3561,8 +3563,13 @@ class DecentralViewModel(
                         KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
                     )
                     val tokenInputSompi = selected.sumOf { it.valueSompi }
-                    val minimumFunding = (Math.multiplyExact(tokenOutputSompi, successorRows.size.toLong())
-                        .add(10_000_000L).subtract(tokenInputSompi)).coerceAtLeast(1L)
+                    val minimumFunding = (Math.subtractExact(
+                        Math.addExact(
+                            Math.multiplyExact(tokenOutputSompi, successorRows.size.toLong()),
+                            10_000_000L
+                        ),
+                        tokenInputSompi
+                    )).coerceAtLeast(1L)
                     onProgress("Native Rust: authenticating node UTXOs, building, signing and validating transaction…")
                     val prepared = CryptoUtils.prepareKcc20Native(
                         handle = handle,
