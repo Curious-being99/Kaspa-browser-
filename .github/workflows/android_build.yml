@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - master
+      - 'feat/**'
     tags:
       - 'v*'
   pull_request:
@@ -158,7 +159,18 @@ jobs:
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon --stacktrace
+        run: gradle testDebugUnitTest --no-daemon --stacktrace --warning-mode all
+
+      - name: Upload unit-test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-unit-test-diagnostics
+          if-no-files-found: warn
+          path: |
+            app/build/reports/tests/testDebugUnitTest/**
+            app/build/test-results/testDebugUnitTest/**
+            build/reports/problems/problems-report.html
 
       - name: Require signing secrets for public releases
         if: ((github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))) && steps.check_secrets.outputs.HAS_SECRETS != 'true'
