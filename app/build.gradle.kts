@@ -430,16 +430,20 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
     forkEvery = 1
 
-    // Cargo writes the host JNI library to the repository-level target directory,
-    // or CI copies it to app/build/testRustJniLibs/linux-x86_64/.
-    val hostSignerLibrary = sequenceOf(
-        rootProject.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"),
+    // Tests must use the explicitly staged host signer produced by the CI native
+    // build. Never fall back to target/ or a stale/prebuilt JNI binary.
+    val hostSignerLibrary =
         layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
-    ).firstOrNull { it.isFile }
-        ?: rootProject.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so")
-
+    doFirst {
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException(
+                "Required freshly-built host signer is missing: ${hostSignerLibrary.absolutePath}. " +
+                    "Build kaspawallet-signer for x86_64-unknown-linux-gnu and stage it under " +
+                    "app/build/testRustJniLibs/linux-x86_64/. No prebuilt fallback is permitted."
+            )
+        }
+    }
     systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
-    // Use the exact file path; System.load() does not depend on a cached java.library.path.
     systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
 
     testLogging {
