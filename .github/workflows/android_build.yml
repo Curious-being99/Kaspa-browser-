@@ -45,8 +45,7 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '9.7.0'
+        # Use the repository's validated Gradle Wrapper version (9.3.1).
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -78,7 +77,7 @@ jobs:
           echo "$NDK_DIR" >> "$GITHUB_PATH"
 
       - name: Verify Gradle installation
-        run: gradle --version
+        run: ./gradlew --version
 
       - name: Inspect Secrets & Prepare Keystore
         id: check_secrets
@@ -159,7 +158,7 @@ jobs:
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
       - name: Run unit tests
-        run: gradle testDebugUnitTest --no-daemon --stacktrace --warning-mode all
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace --warning-mode all
 
       - name: Upload unit-test diagnostics
         if: always()
@@ -193,7 +192,7 @@ jobs:
           APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
           ZIPALIGN="${BUILD_TOOLS_DIR}/zipalign"
 
-          GRADLE_BIN="gradle"
+          GRADLE_BIN="./gradlew"
 
           if [ "$HAS_SECRETS" = "true" ]; then
             echo "=== Decoding Keystore Secret ==="
