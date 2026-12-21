@@ -2,9 +2,9 @@ name: Android Unit Tests
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, 'feat/**']
   pull_request:
-    branches: [main, master]
+    branches: [main, master, 'feat/**']
   workflow_dispatch:
 
 permissions:
@@ -22,16 +22,17 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '21'
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
       - name: Install Android NDK
         run: |
           yes | sdkmanager --licenses || true
-          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;26.3.11579264"
+          sdkmanager --install "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358"
           test -f "$ANDROID_HOME/platforms/android-37/android.jar"
           test -d "$ANDROID_HOME/build-tools/37.0.0"
+          test -d "$ANDROID_HOME/ndk/28.2.13676358"
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,x86_64-unknown-linux-gnu
@@ -41,17 +42,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/28.2.13676358"
           export CARGO_NDK_ANDROID_PLATFORM=24
           cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
+          rm -rf app/build/rustJniLibs app/build/testRustJniLibs
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
           cargo build --release --target x86_64-unknown-linux-gnu --locked --manifest-path kaspawallet-signer/Cargo.toml
           mkdir -p app/build/testRustJniLibs/linux-x86_64
           install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
+          done
       - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '9.7.0'
-      - run: gradle testDebugUnitTest --no-daemon --stacktrace
+      - name: Run unit tests with the repository Gradle Wrapper
+        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace --warning-mode all
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -76,7 +80,7 @@ jobs:
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: '25'
+          java-version: '21'
       - uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools platforms;android-37 build-tools;37.0.0 emulator'
@@ -88,7 +92,7 @@ jobs:
       - name: Install emulator, NDK and API 37 image
         run: |
           yes | sdkmanager --licenses >/dev/null
-          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-37;google_apis;x86_64" "ndk;26.3.11579264"
+          sdkmanager --channel=3 "platforms;android-37" "build-tools;37.0.0" "emulator" "system-images;android-37;google_apis;x86_64" "ndk;28.2.13676358"
           echo "${ANDROID_HOME}/emulator" >> "$GITHUB_PATH"
           echo "${ANDROID_HOME}/platform-tools" >> "$GITHUB_PATH"
           test -x "${ANDROID_HOME}/emulator/emulator"
@@ -103,12 +107,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/26.3.11579264"
+          export ANDROID_NDK_HOME="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/ndk/28.2.13676358"
           export CARGO_NDK_ANDROID_PLATFORM=24
           cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '9.7.0'
           cache-disabled: true
       - name: Create and verify API 37 AVD in explicit shared location
         run: |
@@ -173,7 +176,7 @@ jobs:
           "$ADB" -s emulator-5554 shell settings put global transition_animation_scale 0
           "$ADB" -s emulator-5554 shell settings put global animator_duration_scale 0
           echo "Emulator ready; starting instrumentation tests."
-          gradle connectedDebugAndroidTest --no-daemon --stacktrace
+          ./gradlew connectedDebugAndroidTest --no-daemon --stacktrace --warning-mode all
           echo "Instrumentation complete; capturing emulator-only startup memory diagnostics."
           DIAG="$RUNNER_TEMP/android-browser-memory-emulator"
           mkdir -p "$DIAG"
