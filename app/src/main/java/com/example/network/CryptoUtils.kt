@@ -94,7 +94,7 @@ object CryptoUtils {
     @JvmStatic
     private external fun nativeFetchAndVerifyKcc20ReferenceCell(
         networkId: String,
-        tokenCellAddresses: List<String>,
+        tokenCellAddresses: String,
         transactionId: String,
         outputIndex: Long,
         program: ByteArray,
@@ -121,7 +121,7 @@ object CryptoUtils {
         require(program.isNotEmpty()) { "Reference-cell program is required" }
         require(familyId.size == 32) { "KIP-20 family ID must be exactly 32 bytes" }
         val response = nativeFetchAndVerifyKcc20ReferenceCell(
-            networkId, tokenCellAddress, transactionId, outputIndex, program, familyId
+            networkId, tokenCellAddresses, transactionId, outputIndex, program, familyId
         )
         check(response.startsWith("OK:")) { response.removePrefix("ERR:") }
         val fields = response.removePrefix("OK:").split('|')
@@ -160,7 +160,7 @@ object CryptoUtils {
         require(familyId.size == 32) { "KIP-20 family ID must be 32 bytes" }
         require(minimumFundingSompi > 0L) { "KCC-20 funding reserve must be positive" }
         val result = nativeDiscoverKcc20SpendInputs(
-            handle, networkId, tokenCellAddresses, familyId, minimumFundingSompi
+            handle, networkId, tokenCellAddresses.joinToString(","), familyId, minimumFundingSompi
         )
         check(!result.startsWith("ERR:")) { result.removePrefix("ERR:") }
         return result.split('\n').filter { it.isNotBlank() }
