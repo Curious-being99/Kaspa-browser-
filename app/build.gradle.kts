@@ -425,6 +425,9 @@ tasks.matching {
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Robolectric loads its native runtime from the unnamed module on the test JVM.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+
     // Isolate each test class in its own worker JVM so Robolectric sandboxes and plain
     // JUnit tests never try to load the native signer library into two ClassLoaders in
     // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
