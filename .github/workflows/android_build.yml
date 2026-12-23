@@ -148,11 +148,20 @@ jobs:
           test -d "$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a \
             -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
-          cargo build --release --target x86_64-unknown-linux-gnu --locked \
+          # Build the host JNI library into Cargo's resolved workspace target directory.
+          cargo build --release --target x86_64-unknown-linux-gnu --locked --lib \
             --manifest-path kaspawallet-signer/Cargo.toml
-          mkdir -p app/build/testRustJniLibs/linux-x86_64
-          install -m 755 target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so \
-            app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so
+          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          HOST_SIGNER_SOURCE="$CARGO_TARGET_DIR_RESOLVED/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+          test -s "$HOST_SIGNER_SOURCE" || {
+            echo "::error::Cargo completed but the host signer artifact is missing at $HOST_SIGNER_SOURCE"
+            find "$CARGO_TARGET_DIR_RESOLVED" -type f -name 'libkaspawallet_signer.so' -print
+            exit 1
+          }
+          HOST_SIGNER_DEST="app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so"
+          install -D -m 755 "$HOST_SIGNER_SOURCE" "$HOST_SIGNER_DEST"
+          test -s "$HOST_SIGNER_DEST"
+          echo "Staged freshly-built host signer: $HOST_SIGNER_DEST"
           for abi in arm64-v8a armeabi-v7a; do
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
