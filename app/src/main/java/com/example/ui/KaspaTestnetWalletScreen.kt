@@ -4833,15 +4833,6 @@ private fun ConfirmSendScreenOverlay(
         else -> "m/44'/111111'/0'/0/0 (Schnorr / secp256k1)"
     }
 
-    val broadcastEndpoint = when {
-        selectedNetwork.contains("Igra Mainnet", true) -> "rpc.igralabs.com:8545"
-        selectedNetwork.contains("Galleon", true) -> "galleon-testnet.igralabs.com:8545"
-        selectedNetwork.contains("Kasplex Testnet", true) -> "rpc.kasplextest.xyz"
-        isKasplex -> "evmrpc.kasplex.org"
-        selectedNetwork.contains("Mainnet", true) -> "Public Kaspa wRPC (mainnet resolver)"
-        selectedNetwork.contains("11", true) -> "Public Kaspa wRPC (testnet-11 resolver)"
-        else -> "Public Kaspa wRPC (testnet-10 resolver)"
-    }
     val context = LocalContext.current
     val hasPassword by viewModel.hasWalletPassword.collectAsState()
     val biometricsEnabled by viewModel.biometricsEnabled.collectAsState()
@@ -5080,20 +5071,6 @@ private fun ConfirmSendScreenOverlay(
                                     fontFamily = FontFamily.Monospace,
                                     fontWeight = FontWeight.Medium,
                                     color = KaspaTea
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("Broadcast RPC:", fontSize = 12.sp, color = TextMuted)
-                                Text(
-                                    text = broadcastEndpoint,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = ElectricCyan
                                 )
                             }
                             Spacer(modifier = Modifier.height(8.dp))
