@@ -875,9 +875,17 @@ pub fn close_session(handle: i64) -> bool {
                 Err(error) => Err(error.to_string()),
             }
         }))
-        .unwrap_or_else(|_| Err(
-            "Native Kaspa transaction pipeline encountered an internal panic; no success was reported. Please retry after checking node connectivity.".to_string()
-        ));
+        .unwrap_or_else(|payload| {
+            // Preserve the panic's actual diagnostic. Hiding it behind a generic
+            // "internal panic" made RPC, generator and signer faults indistinguishable.
+            let detail = payload.downcast_ref::<&str>()
+                .map(|message| (*message).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_string());
+            Err(format!(
+                "Native Kaspa transaction pipeline panicked: {detail}. No success was reported; check transaction history before retrying."
+            ))
+        });
         jni_result_string(&mut env, result)
     }
 
