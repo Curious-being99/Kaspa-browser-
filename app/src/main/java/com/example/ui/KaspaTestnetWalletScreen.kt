@@ -2960,11 +2960,6 @@ private fun KaspaFeeCalculatorSection(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
-                        Text(
-                            text = "Live RPC Sync",
-                            fontSize = 9.sp,
-                            color = KaspaTea
-                        )
                     }
                 }
 
@@ -2979,7 +2974,7 @@ private fun KaspaFeeCalculatorSection(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Estimate only. The final fee depends on the actual inputs, outputs, and signed transaction mass. Toccata minimum-standard relay policy is applied; the node's acceptance policy can still vary by network and version.",
+                    text = "Estimate only. The final fee depends on the actual inputs, outputs, and signed transaction mass.",
                     fontSize = 10.sp,
                     color = TextSecondary,
                     lineHeight = 14.sp
