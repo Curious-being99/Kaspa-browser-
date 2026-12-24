@@ -33,23 +33,45 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 }
 
 
-/// Resolve and connect to a public Kaspa wRPC node. Re-running connect with
-/// Resolver::default() asks the public resolver for a fresh node after failures.
+/// Resolve a fresh public wRPC endpoint for the selected network and connect
+/// directly to that endpoint. This avoids repeatedly asking the client to reuse
+/// a failed resolver selection while retaining the official Rusty-Kaspa RPC path.
 async fn connect_public_kaspa(
     client: &KaspaRpcClient,
     expected_network: NetworkId,
     operation: &str,
 ) -> Result<(), String> {
-    const ATTEMPTS: u32 = 3;
-    let mut last_error = String::from("no public node was available");
+    const ATTEMPTS: u32 = 4;
+    let mut last_error = String::from("public resolver returned no usable node");
 
     for attempt in 1..=ATTEMPTS {
+        let endpoint = match Resolver::default()
+            .get_url(WrpcEncoding::Borsh, expected_network)
+            .await
+        {
+            Ok(url) if url.starts_with("ws://") || url.starts_with("wss://") => url,
+            Ok(url) => {
+                last_error = format!("resolver returned an unsupported wRPC URL: {url}");
+                if attempt < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
+                }
+                continue;
+            }
+            Err(error) => {
+                last_error = format!("Kaspa public resolver failed: {error}");
+                if attempt < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
+                }
+                continue;
+            }
+        };
+
         let result = tokio::time::timeout(
-            Duration::from_secs(18),
+            Duration::from_secs(25),
             client.connect(Some(ConnectOptions {
-                url: None,
+                url: Some(endpoint.clone()),
                 block_async_connect: true,
-                connect_timeout: Some(Duration::from_secs(12)),
+                connect_timeout: Some(Duration::from_secs(20)),
                 strategy: ConnectStrategy::Fallback,
                 ..Default::default()
             })),
@@ -57,18 +79,18 @@ async fn connect_public_kaspa(
 
         match result {
             Ok(Ok(_)) => {
-                match tokio::time::timeout(Duration::from_secs(10), client.get_server_info()).await {
+                match tokio::time::timeout(Duration::from_secs(15), client.get_server_info()).await {
                     Ok(Ok(info)) if info.network_id == expected_network && info.is_synced => return Ok(()),
                     Ok(Ok(info)) if info.network_id != expected_network => {
-                        last_error = format!("public node network {:?} differs from selected network {:?}", info.network_id, expected_network);
+                        last_error = format!("resolved node {endpoint} is on {:?}, expected {:?}", info.network_id, expected_network);
                     }
-                    Ok(Ok(_)) => last_error = "public node is not synchronized".into(),
-                    Ok(Err(error)) => last_error = format!("wRPC receive channel failed during server-info check: {error}"),
-                    Err(_) => last_error = "public node server-info request timed out".into(),
+                    Ok(Ok(_)) => last_error = format!("resolved node {endpoint} is not synchronized"),
+                    Ok(Err(error)) => last_error = format!("wRPC receive channel failed at {endpoint}: {error}"),
+                    Err(_) => last_error = format!("server-info request timed out at {endpoint}"),
                 }
             }
-            Ok(Err(error)) => last_error = format!("public wRPC connection failed: {error}"),
-            Err(_) => last_error = "public wRPC connection timed out".into(),
+            Ok(Err(error)) => last_error = format!("wRPC connection failed at {endpoint}: {error}"),
+            Err(_) => last_error = format!("wRPC connection timed out at {endpoint}"),
         }
 
         let _ = client.disconnect().await;
@@ -77,7 +99,7 @@ async fn connect_public_kaspa(
         }
     }
 
-    Err(format!("{operation}: public Kaspa wRPC unavailable after {ATTEMPTS} attempts: {last_error}"))
+    Err(format!("{operation}: unable to connect to a synchronized public Kaspa wRPC node after {ATTEMPTS} fresh resolver selections: {last_error}"))
 }
 
 /// Create, sign and submit an ordinary KAS transfer. Returns final transaction id,
