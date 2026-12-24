@@ -18,6 +18,67 @@ use crate::native_signer::NativeKaspaSigner;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
+/// Submit an already-signed native transaction through the selected network's
+/// official Kaspa REST API. This is the sole broadcast transport: there is no
+/// wRPC retry or fallback. The REST response transactionId must match the
+/// locally computed consensus transaction ID before success is returned.
+async fn submit_signed_transaction_rest(
+    network_id: NetworkId,
+    transaction: RpcTransaction,
+    expected_txid: &str,
+) -> Result<String, String> {
+    let base = match network_id.to_string().to_ascii_lowercase().as_str() {
+        "mainnet" => "https://api.kaspa.org",
+        "testnet-10" => "https://api-tn10.kaspa.org",
+        "testnet-11" => "https://api-tn11.kaspa.org",
+        other => return Err(format!("No official Kaspa REST broadcast endpoint is configured for {other}")),
+    };
+    let mut tx = serde_json::to_value(transaction)
+        .map_err(|error| format!("Unable to serialize signed Kaspa transaction for REST: {error}"))?;
+    let object = tx.as_object_mut()
+        .ok_or_else(|| "Serialized Kaspa transaction is not a JSON object".to_string())?;
+    if let Some(outputs) = object.get_mut("outputs").and_then(serde_json::Value::as_array_mut) {
+        for output in outputs {
+            if let Some(fields) = output.as_object_mut() {
+                if let Some(value) = fields.remove("value") {
+                    fields.insert("amount".to_string(), value);
+                }
+                fields.remove("verboseData");
+            }
+        }
+    }
+    object.remove("verboseData");
+    object.remove("mass");
+    object.remove("storageMass");
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|error| format!("Unable to initialize Kaspa REST client: {error}"))?;
+    let response = client.post(format!("{base}/transactions"))
+        .json(&serde_json::json!({"transaction": tx, "allowOrphan": false}))
+        .send().await
+        .map_err(|error| format!("Kaspa REST transaction submission failed: {error}"))?;
+    let status = response.status();
+    let body = response.text().await
+        .map_err(|error| format!("Unable to read Kaspa REST submission response: {error}"))?;
+    if !status.is_success() {
+        return Err(format!("Kaspa REST node rejected transaction (HTTP {status}): {body}"));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|error| format!("Kaspa REST returned invalid submission JSON: {error}; body: {body}"))?;
+    if let Some(error) = parsed.get("error").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
+        return Err(format!("Kaspa REST node rejected transaction: {error}"));
+    }
+    let accepted_txid = parsed.get("transactionId").and_then(serde_json::Value::as_str)
+        .ok_or_else(|| format!("Kaspa REST returned success without transactionId: {body}"))?;
+    if !accepted_txid.eq_ignore_ascii_case(expected_txid) {
+        return Err(format!("Kaspa REST returned transaction ID {accepted_txid}, expected {expected_txid}"));
+    }
+    Ok(accepted_txid.to_string())
+}
+
+
 fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     if let Some(runtime) = RUNTIME.get() {
         return Ok(runtime);
@@ -220,11 +281,14 @@ pub fn generate_and_submit(
 
                 pending.try_sign()
                     .map_err(|error| format!("Official Generator SignerT signing failed: {error}"))?;
-                pending.try_submit(&client.rpc_api()).await
-                    .map_err(|error| format!("Native transaction submission failed: {error}"))?;
-
+                let signed_rpc_transaction = pending.rpc_transaction();
+                let accepted_txid = submit_signed_transaction_rest(
+                    network_id,
+                    signed_rpc_transaction,
+                    &txid,
+                ).await?;
                 if is_final {
-                    final_txid = Some(txid);
+                    final_txid = Some(accepted_txid);
                 }
             }
 
@@ -492,9 +556,12 @@ pub fn submit_prepared_full_balance(id: u64) -> Result<String, String> {
         .ok_or_else(|| "Prepared full-balance session is missing, expired, or already consumed".to_string())?;
     runtime()?.block_on(async move {
         let txid = session.pending.id().to_string();
-        let result = session.pending.try_submit(&session.client.rpc_api()).await
-            .map(|_| txid)
-            .map_err(|error| format!("Native full-balance submission failed: {error}"));
+        let result = submit_signed_transaction_rest(
+            session.network_id,
+            session.pending.rpc_transaction(),
+            &txid,
+        ).await
+        .map_err(|error| format!("Native full-balance REST submission failed: {error}"));
         let _ = session.processor.stop().await;
         let _ = session.context.clear().await;
         let _ = session.client.disconnect().await;
@@ -1132,16 +1199,9 @@ pub fn submit_prepared_kcc20(id: u64) -> Result<String, String> {
 
             let expected_txid = session.transaction.id().to_string();
             let rpc_transaction = RpcTransaction::from(&session.transaction);
-            let accepted_txid = session.client.rpc_api()
-                .submit_transaction(rpc_transaction, false).await
-                .map_err(|error| format!("KCC-20 node rejected transaction submission: {error}"))?
-                .to_string();
-            if !accepted_txid.eq_ignore_ascii_case(&expected_txid) {
-                return Err(format!(
-                    "KCC-20 node returned unexpected transaction ID {accepted_txid}; expected {expected_txid}"
-                ));
-            }
-            Ok(accepted_txid)
+            submit_signed_transaction_rest(session.network_id, rpc_transaction, &expected_txid)
+                .await
+                .map_err(|error| format!("KCC-20 REST broadcast failed: {error}"))
         }.await;
         let _ = session.client.disconnect().await;
         result
