@@ -4838,9 +4838,9 @@ private fun ConfirmSendScreenOverlay(
         selectedNetwork.contains("Galleon", true) -> "galleon-testnet.igralabs.com:8545"
         selectedNetwork.contains("Kasplex Testnet", true) -> "rpc.kasplextest.xyz"
         isKasplex -> "evmrpc.kasplex.org"
-        selectedNetwork.contains("Mainnet", true) -> "api.kaspa.org"
-        selectedNetwork.contains("11", true) -> "api-tn11.kaspa.org"
-        else -> "api-tn10.kaspa.org"
+        selectedNetwork.contains("Mainnet", true) -> "Public Kaspa wRPC (mainnet resolver)"
+        selectedNetwork.contains("11", true) -> "Public Kaspa wRPC (testnet-11 resolver)"
+        else -> "Public Kaspa wRPC (testnet-10 resolver)"
     }
     val context = LocalContext.current
     val hasPassword by viewModel.hasWalletPassword.collectAsState()
@@ -4872,7 +4872,13 @@ private fun ConfirmSendScreenOverlay(
                     proceedToBroadcast()
                 },
                 onError = { err ->
-                    if (hasPassword) {
+                    // Biometric-enabled wallets must never reveal a second password
+                    // authorization panel on this review screen. Keep the failure visible
+                    // and require the user to retry or cancel.
+                    if (biometricsEnabled) {
+                        showPasswordFallback = false
+                        authErrorMessage = err
+                    } else if (hasPassword) {
                         showPasswordFallback = true
                         authErrorMessage = "$err. Please enter your wallet password below."
                     } else {
@@ -4880,6 +4886,9 @@ private fun ConfirmSendScreenOverlay(
                     }
                 }
             )
+        } else if (biometricsEnabled) {
+            // Do not silently downgrade biometric protection to password entry.
+            authErrorMessage = "Biometric or device PIN authentication is unavailable on this device."
         } else if (hasPassword) {
             showPasswordFallback = true
         } else {
@@ -5148,7 +5157,7 @@ private fun ConfirmSendScreenOverlay(
                                 lineHeight = 16.sp
                             )
 
-                            if (showPasswordFallback) {
+                            if (showPasswordFallback && !biometricsEnabled) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 OutlinedTextField(
                                     value = passwordInput,
