@@ -10,6 +10,9 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
+# jni 0.22 is used only by rustls-platform-verifier 0.7 Android initialization.
+jni22 = { package = "jni", version = "=0.22.5" }
+rustls-platform-verifier = "=0.7.1"
 getrandom = "0.2"
 k256 = { version = "0.14", features = ["schnorr", "ecdsa", "arithmetic"] }
 zeroize = { version = "1.8", features = ["zeroize_derive"] }
