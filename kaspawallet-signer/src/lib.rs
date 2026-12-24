@@ -23,6 +23,14 @@ use sha3::{Digest, Keccak256};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
+#[cfg(target_os = "android")]
+#[jni22::jni_mangle("com.example.network.NativeWalletSignerLibrary")]
+pub fn nativeInitializeRustlsVerifier<'caller>(mut unowned_env: jni22::EnvUnowned<'caller>, _class: jni22::objects::JClass<'caller>, context: jni22::objects::JObject<'caller>) {
+    use jni22::errors::ThrowRuntimeExAndDefault;
+    unowned_env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context)).resolve::<ThrowRuntimeExAndDefault>();
+}
+
+
 type HmacSha512 = Hmac<Sha512>;
 
 const KASPA_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
