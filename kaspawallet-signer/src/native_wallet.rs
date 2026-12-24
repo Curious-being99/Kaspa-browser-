@@ -459,6 +459,7 @@ pub fn compound_and_submit(
 /// RPC client and processor remain in Rust until explicit submit/cancel.
 struct PreparedFullBalanceNative {
     pending: PendingTransaction,
+    network_id: NetworkId,
     client: Arc<KaspaRpcClient>,
     processor: UtxoProcessor,
     context: UtxoContext,
@@ -571,7 +572,7 @@ pub fn prepare_full_balance(
                 return Err("Native full-balance session id exhausted".into());
             }
             let session = PreparedFullBalanceNative {
-                pending, client: client.clone(), processor: processor.clone(), context: context.clone(),
+                pending, network_id, client: client.clone(), processor: processor.clone(), context: context.clone(),
             };
             prepared_full_balance_sessions().lock()
                 .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
