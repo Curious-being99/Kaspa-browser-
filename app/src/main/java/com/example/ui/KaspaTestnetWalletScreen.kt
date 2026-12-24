@@ -6955,7 +6955,7 @@ private fun NetworkDetailsScreenOverlay(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Broadcast RPC Endpoint",
+                                    text = if (isEvm) "Broadcast RPC Endpoint" else "Kaspa REST API Endpoint",
                                     fontSize = 12.sp,
                                     color = TextSecondary,
                                     fontWeight = FontWeight.SemiBold
@@ -6979,7 +6979,7 @@ private fun NetworkDetailsScreenOverlay(
                                 } else if (isKasplex) {
                                     "Transactions broadcast directly to Kasplex Layer 2 RPC (evmrpc.kasplex.org). Gas fee is settled in KAS."
                                 } else {
-                                    "Transactions broadcast directly to Kaspa BlockDAG P2P node mempool with 10 BPS instant consensus finality."
+                                    "Native Kaspa network data and REST transaction submission use the selected Kaspa REST API endpoint. The wallet constructs and signs transactions locally and verifies node acceptance."
                                 },
                                 fontSize = 11.5.sp,
                                 color = TextMuted,
