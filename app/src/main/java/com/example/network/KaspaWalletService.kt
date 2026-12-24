@@ -1127,6 +1127,13 @@ class KaspaWalletService(
                         counterpartyAddress = recipient
                     )
                 )
+            } catch (linkage: LinkageError) {
+                // A missing/incompatible JNI symbol is an ordinary send failure,
+                // not a reason to tear down the wallet screen/process.
+                Result.failure(IllegalStateException(
+                    "Native Kaspa signer is unavailable or incompatible: ${linkage.message ?: linkage.javaClass.simpleName}",
+                    linkage
+                ))
             } catch (error: Exception) {
                 Result.failure(error)
             }
