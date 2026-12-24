@@ -7531,9 +7531,17 @@ fun WalletSetupFlow(
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()
                                 }
-                                viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
-                                    if (saved) finishImport() else errorMessage = "Could not save wallet password. Please try again."
-                                }
+                                BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                    context = LocalContext.current,
+                                    title = "Secure Wallet Import",
+                                    subtitle = "Authenticate with fingerprint, face, or device PIN to authorize Keystore encryption",
+                                    onSuccess = {
+                                        viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
+                                            if (saved) finishImport() else errorMessage = "Could not save wallet password. Please try again."
+                                        }
+                                    },
+                                    onError = { message -> errorMessage = "Wallet import authentication failed: $message" }
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                             shape = RoundedCornerShape(14.dp),
@@ -7725,13 +7733,21 @@ fun WalletSetupFlow(
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()
                                 }
-                                if (walletPassword.isBlank()) {
-                                    finishSetup()
-                                } else {
-                                    viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
-                                        if (saved) finishSetup() else errorMessage = "Could not save wallet password. Please try again."
-                                    }
-                                }
+                                BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                    context = LocalContext.current,
+                                    title = "Secure New Wallet",
+                                    subtitle = "Authenticate with fingerprint, face, or device PIN before saving the new wallet",
+                                    onSuccess = {
+                                        if (walletPassword.isBlank()) {
+                                            finishSetup()
+                                        } else {
+                                            viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
+                                                if (saved) finishSetup() else errorMessage = "Could not save wallet password. Please try again."
+                                            }
+                                        }
+                                    },
+                                    onError = { message -> errorMessage = "Wallet creation authentication failed: $message" }
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                             shape = RoundedCornerShape(14.dp),
