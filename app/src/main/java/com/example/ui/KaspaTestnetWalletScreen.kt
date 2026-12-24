@@ -6989,6 +6989,50 @@ private fun NetworkDetailsScreenOverlay(
                     }
                 }
 
+                // KCC-20 indexer endpoints are separate from the native Kaspa REST endpoint.
+                if (!isEvm && isMainnet) {
+                    item {
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, SurfaceCardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "KCC20 INDEXER ENDPOINTS",
+                                    fontSize = 12.sp,
+                                    color = TextSecondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text("Primary · Kasvio", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "https://kasvio.network/api/kcc20/v4",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = ElectricCyan
+                                )
+                                Text("Fallback · Kascov", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "https://kascov.io/data/mainnet",
+                                    fontSize = 11.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = ElectricCyan
+                                )
+                                Text(
+                                    "Used for KCC-20 indexer data only. Native KAS UTXOs, signing and transaction submission use the Kaspa REST/node transport above.",
+                                    fontSize = 11.sp,
+                                    color = TextMuted,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // Address & Protocol Specifications Card
                 item {
                     Surface(
