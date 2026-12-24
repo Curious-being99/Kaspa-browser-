@@ -25,7 +25,7 @@ object SiAgentToolRuntime {
 
     internal fun resolveKaspaNetworkContext(selectedNetwork: String): KaspaNetworkContext? = when {
         selectedNetwork.equals("Kaspa Mainnet", ignoreCase = true) ->
-            KaspaNetworkContext("Kaspa Mainnet", "mainnet", "kaspa", "https://kaspire.kaslab.space/api")
+            KaspaNetworkContext("Kaspa Mainnet", "mainnet", "kaspa", "https://api.kaspa.org")
         selectedNetwork.equals("Kaspa Testnet 10", ignoreCase = true) ->
             KaspaNetworkContext("Kaspa Testnet 10", "testnet-10", "kaspatest", "https://api-tn10.kaspa.org")
         selectedNetwork.equals("Kaspa Testnet 11", ignoreCase = true) ->
