@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object Kcc20IndexerConfig {
     /** Base URL for querying KCC-20 holdings by wallet address only. */
-    const val INDEXER_BASE_URL = "https://kasvio.network/api/kcc20/v4"
+    const val INDEXER_BASE_URL = "https://kascov.io"
     const val FALLBACK_INDEXER_BASE_URL = "https://kascov.io/data/mainnet"
 
     /** Bundled asset filename for the verified covenant-ID-keyed token metadata list. */
