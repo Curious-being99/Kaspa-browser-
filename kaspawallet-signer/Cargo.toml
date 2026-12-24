@@ -44,3 +44,5 @@ kaspa-wrpc-client = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2
 js-sys = "=0.3.103"
 
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = "1"
