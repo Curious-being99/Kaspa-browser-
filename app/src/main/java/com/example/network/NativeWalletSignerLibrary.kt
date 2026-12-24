@@ -12,6 +12,29 @@ import java.io.File
 internal object NativeWalletSignerLibrary {
     private const val LIBRARY_NAME = "kaspawallet_signer"
     private const val TEST_LIBRARY_PROPERTY = "kaspawallet.signer.library"
+    @Volatile
+    private var verifierInitialized = false
+
+    @JvmStatic
+    private external fun nativeInitializeRustlsVerifier(context: android.content.Context)
+
+    @Synchronized
+    fun initializeAndroidTls(context: android.content.Context) {
+        if (android.os.Build.VERSION.SDK_INT < 24 || verifierInitialized) return
+        requireLoaded("Android TLS certificate verifier initialization")
+        nativeInitializeRustlsVerifier(context.applicationContext)
+        verifierInitialized = true
+    }
+
+    fun requireAndroidTlsInitialized(operation: String) {
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            check(verifierInitialized) {
+                "Android TLS verifier is not initialized before $operation. " +
+                    "Application startup must initialize the native verifier."
+            }
+        }
+    }
+
 
     private data class LoadResult(
         val isLoaded: Boolean,
