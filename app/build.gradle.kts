@@ -28,7 +28,7 @@ val rustlsPlatformVerifierVersion = providers.of(RustlsPlatformVerifierVersion::
 
 configurations.configureEach {
   resolutionStrategy.eachDependency {
-    if (requested.group == "rustls" && requested.name == "rustls-platform-verifier") {
+    if (requested.group == "org.rustls" && requested.name == "rustls-platform-verifier") {
       useVersion(rustlsPlatformVerifierVersion.get())
       because("Android verifier AAR must match the Cargo-locked rustls-platform-verifier-android version")
     }
