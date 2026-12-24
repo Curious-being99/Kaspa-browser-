@@ -763,7 +763,7 @@ class Kcc20KasivoService(
 
         for (baseEndpoint in dynamicEndpoints) {
             try {
-                val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org") || baseEndpoint.startsWith(base)) {
+                val endpointUrl = if (baseEndpoint.contains("kascov.io") || baseEndpoint.contains("kasivo.org") || baseEndpoint.contains("kasvio.network") || baseEndpoint.startsWith(base)) {
                     "$baseEndpoint/address/$address/token/$identifier"
                 } else {
                     "$baseEndpoint/addresses/$address/full-transactions?limit=10"
