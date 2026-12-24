@@ -7129,6 +7129,7 @@ fun WalletSetupFlow(
     initialStep: WalletSetupStep = WalletSetupStep.WELCOME,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var currentStep by remember { mutableStateOf(initialStep) }
     var walletName by remember { mutableStateOf("") }
     var walletPassword by remember { mutableStateOf("") }
@@ -7532,7 +7533,7 @@ fun WalletSetupFlow(
                                     onWalletReady()
                                 }
                                 BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
-                                    context = LocalContext.current,
+                                    context = context,
                                     title = "Secure Wallet Import",
                                     subtitle = "Authenticate with fingerprint, face, or device PIN to authorize Keystore encryption",
                                     onSuccess = {
