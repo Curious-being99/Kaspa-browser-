@@ -22,7 +22,6 @@ dependencyResolutionManagement {
     // Android companion artifact for the Cargo-locked rustls-platform-verifier.
     maven {
       url = uri("https://github.com/rustls/rustls-platform-verifier/raw/maven-archive/android-release-support/maven/")
-      metadataSources { artifact() }
     }
   }
 }
