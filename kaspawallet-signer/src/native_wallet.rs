@@ -75,6 +75,43 @@ async fn submit_signed_transaction_rest(
     if !accepted_txid.eq_ignore_ascii_case(expected_txid) {
         return Err(format!("Kaspa REST returned transaction ID {accepted_txid}, expected {expected_txid}"));
     }
+    // Verify DAG acceptance through the REST acceptance endpoint. Submission
+    // success alone only means the REST node accepted the request into its
+    // transaction pipeline; do not report final acceptance prematurely.
+    let acceptance_url = format!("{base}/transactions/acceptance");
+    let mut accepted = false;
+    for attempt in 0..30 {
+        let check = client.post(&acceptance_url)
+            .json(&serde_json::json!({"transactionIds": [accepted_txid]}))
+            .send().await
+            .map_err(|error| format!("Kaspa REST acceptance check failed: {error}"))?;
+        if !check.status().is_success() {
+            let status = check.status();
+            let body = check.text().await.unwrap_or_default();
+            return Err(format!("Kaspa REST acceptance check returned HTTP {status}: {body}"));
+        }
+        let body = check.text().await
+            .map_err(|error| format!("Unable to read Kaspa REST acceptance response: {error}"))?;
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&body)
+            .map_err(|error| format!("Kaspa REST returned invalid acceptance JSON: {error}; body: {body}"))?;
+        if let Some(row) = rows.iter().find(|row| {
+            row.get("transactionId").and_then(serde_json::Value::as_str)
+                .map(|id| id.eq_ignore_ascii_case(expected_txid)).unwrap_or(false)
+        }) {
+            if row.get("accepted").and_then(serde_json::Value::as_bool) == Some(true) {
+                accepted = true;
+                break;
+            }
+        }
+        if attempt < 29 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+    }
+    if !accepted {
+        return Err(format!(
+            "Kaspa REST accepted submission {accepted_txid}, but DAG acceptance was not confirmed within 30 seconds. Check transaction status before retrying."
+        ));
+    }
     Ok(accepted_txid.to_string())
 }
 
@@ -400,9 +437,13 @@ pub fn compound_and_submit(
             let output_sompi = pending.aggregate_output_value();
             pending.try_sign()
                 .map_err(|error| format!("Native compound signing failed: {error}"))?;
-            pending.try_submit(&client.rpc_api()).await
-                .map_err(|error| format!("Native compound submission failed: {error}"))?;
-            Ok((txid, fees, mass, mature_count, output_sompi))
+            let accepted_txid = submit_signed_transaction_rest(
+                network_id,
+                pending.rpc_transaction(),
+                &txid,
+            ).await
+            .map_err(|error| format!("Native compound REST submission failed: {error}"))?;
+            Ok((accepted_txid, fees, mass, mature_count, output_sompi))
         }.await;
 
         let _ = processor.stop().await;
