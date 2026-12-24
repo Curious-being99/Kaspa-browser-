@@ -34,7 +34,7 @@ class KaspaWalletService(
     private val candidateEndpointsProvider: ((String, String) -> List<String>)? = null
 ) {
     companion object {
-        private const val API_MAINNET = "https://api.kaspa.org"
+        private const val API_MAINNET = "https://kaspire.kaslab.space/api"
         private const val API_TESTNET = "https://api-tn10.kaspa.org"
         private const val API_TESTNET_11 = "https://api-tn11.kaspa.org"
         private const val USER_AGENT = "KaspaBrowser/1.0 (Android; Mobile)"
