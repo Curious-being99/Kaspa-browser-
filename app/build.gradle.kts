@@ -12,7 +12,7 @@ abstract class RustlsPlatformVerifierVersion : ValueSource<String, RustlsPlatfor
 
   override fun obtain(): String {
     val lines = parameters.lockFile.get().asFile.readLines()
-    val nameIndex = lines.indexOfFirst { it.trim() == "name = \\"rustls-platform-verifier-android\\"" }
+    val nameIndex = lines.indexOfFirst { it.trim().startsWith("name = ") && it.contains("rustls-platform-verifier-android") }
     val version = if (nameIndex < 0) null else lines.drop(nameIndex + 1)
       .firstOrNull { it.trimStart().startsWith("version = ") }
       ?.substringAfter('"', "")
@@ -28,7 +28,7 @@ val rustlsPlatformVerifierVersion = providers.of(RustlsPlatformVerifierVersion::
 
 configurations.configureEach {
   resolutionStrategy.eachDependency {
-    if (requested.group == "org.rustls" && requested.name == "rustls-platform-verifier") {
+    if (requested.group == "rustls" && requested.name == "rustls-platform-verifier") {
       useVersion(rustlsPlatformVerifierVersion.get())
       because("Android verifier AAR must match the Cargo-locked rustls-platform-verifier-android version")
     }
