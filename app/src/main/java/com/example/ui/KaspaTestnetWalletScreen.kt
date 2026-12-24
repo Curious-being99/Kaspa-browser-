@@ -7735,7 +7735,7 @@ fun WalletSetupFlow(
                                     onWalletReady()
                                 }
                                 BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
-                                    context = LocalContext.current,
+                                    context = context,
                                     title = "Secure New Wallet",
                                     subtitle = "Authenticate with fingerprint, face, or device PIN before saving the new wallet",
                                     onSuccess = {
