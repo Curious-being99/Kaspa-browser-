@@ -66,7 +66,7 @@ class SiAgentToolRuntimeTest {
 
         assertTrue(mainnet?.networkId == "mainnet")
         assertTrue(mainnet?.addressPrefix == "kaspa")
-        assertTrue(mainnet?.rpcEndpoint == "https://kaspire.kaslab.space/api")
+        assertTrue(mainnet?.rpcEndpoint == "https://api.kaspa.org")
         assertTrue(tn10?.networkId == "testnet-10")
         assertTrue(tn11?.networkId == "testnet-11")
         assertTrue(tn10?.addressPrefix == "kaspatest")
