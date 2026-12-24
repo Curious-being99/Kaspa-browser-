@@ -171,11 +171,11 @@ class Kcc20KasivoService(
 ) {
 
     companion object {
-        const val KASCOV_PRIMARY_BASE = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20"
+        const val KCC20_PRIMARY_BASE = Kcc20IndexerConfig.KASVIO_PRIMARY_API_V4
 
         val KASCOV_ENDPOINTS = listOf(
-            "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20",
-            "https://api.kaspa.org"
+            KCC20_PRIMARY_BASE,
+            Kcc20IndexerConfig.INDEXER_BASE_URL
         )
 
         // Well-known KCC-20 Kaspa Covenant Token Definitions
