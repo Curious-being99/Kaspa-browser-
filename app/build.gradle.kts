@@ -5,6 +5,37 @@ import javax.inject.Inject
 import java.io.ByteArrayOutputStream
 import java.io.File
 
+abstract class RustlsPlatformVerifierVersion : ValueSource<String, RustlsPlatformVerifierVersion.Params> {
+  interface Params : ValueSourceParameters {
+    val lockFile: org.gradle.api.file.RegularFileProperty
+  }
+
+  override fun obtain(): String {
+    val lines = parameters.lockFile.get().asFile.readLines()
+    val nameIndex = lines.indexOfFirst { it.trim() == "name = \\"rustls-platform-verifier-android\\"" }
+    val version = if (nameIndex < 0) null else lines.drop(nameIndex + 1)
+      .firstOrNull { it.trimStart().startsWith("version = ") }
+      ?.substringAfter('"', "")
+      ?.substringBefore('"', "")
+      ?.takeIf { it.isNotEmpty() }
+    return version ?: error("rustls-platform-verifier-android was not found in Cargo.lock")
+  }
+}
+
+val rustlsPlatformVerifierVersion = providers.of(RustlsPlatformVerifierVersion::class.java) {
+  parameters.lockFile.set(rootProject.layout.projectDirectory.file("Cargo.lock"))
+}
+
+configurations.configureEach {
+  resolutionStrategy.eachDependency {
+    if (requested.group == "org.rustls" && requested.name == "rustls-platform-verifier") {
+      useVersion(rustlsPlatformVerifierVersion.get())
+      because("Android verifier AAR must match the Cargo-locked rustls-platform-verifier-android version")
+    }
+  }
+}
+
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -232,6 +263,7 @@ dependencies {
   implementation(libs.retrofit)
   implementation(libs.zxing.core)
   implementation(libs.play.integrity)
+  implementation(libs.rustls.platform.verifier)
   implementation("androidx.work:work-runtime-ktx:2.10.1")
   implementation("org.jsoup:jsoup:1.24.1")
   coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
