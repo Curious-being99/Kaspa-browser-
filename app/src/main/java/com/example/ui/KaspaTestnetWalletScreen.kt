@@ -1627,7 +1627,9 @@ fun KaspaTestnetWalletScreen(
     // Create New Wallet Dialog
     if (showCreateWalletDialog) {
         val activeNet by viewModel.selectedNetwork.collectAsState()
+        val context = LocalContext.current
         var passphraseInput by remember { mutableStateOf("") }
+        var keystoreAuthError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showCreateWalletDialog = false },
             containerColor = SurfaceCard,
@@ -1635,6 +1637,7 @@ fun KaspaTestnetWalletScreen(
             text = {
                 Column {
                     Text("Generate a new BIP-39 12-word wallet for $activeNet.", fontSize = 12.sp, color = TextSecondary)
+                    keystoreAuthError?.let { Text(it, color = RedTamper, fontSize = 12.sp) }
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = passphraseInput,
@@ -1656,8 +1659,17 @@ fun KaspaTestnetWalletScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showCreateWalletDialog = false
-                        viewModel.createNewTestnetWallet(null, passphraseInput)
+                        keystoreAuthError = null
+                        BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                            context = context,
+                            title = "Secure New Wallet",
+                            subtitle = "Authenticate with fingerprint, face, or device PIN to initialize the wallet Keystore key",
+                            onSuccess = {
+                                showCreateWalletDialog = false
+                                viewModel.createNewTestnetWallet(null, passphraseInput)
+                            },
+                            onError = { message -> keystoreAuthError = message }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = KaspaTea)
                 ) {
@@ -1675,8 +1687,10 @@ fun KaspaTestnetWalletScreen(
     // Import Wallet Dialog
     if (showImportWalletDialog) {
         val activeNet by viewModel.selectedNetwork.collectAsState()
+        val context = LocalContext.current
         var mnemonicInput by remember { mutableStateOf("") }
         var passphraseInput by remember { mutableStateOf("") }
+        var keystoreAuthError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showImportWalletDialog = false },
             containerColor = SurfaceCard,
@@ -1684,6 +1698,7 @@ fun KaspaTestnetWalletScreen(
             text = {
                 Column {
                     Text("Enter your 12 or 24-word recovery phrase separated by spaces for $activeNet:", fontSize = 12.sp, color = TextSecondary)
+                    keystoreAuthError?.let { Text(it, color = RedTamper, fontSize = 12.sp) }
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = mnemonicInput,
@@ -1719,8 +1734,17 @@ fun KaspaTestnetWalletScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showImportWalletDialog = false
-                        viewModel.importTestnetWallet(mnemonicInput, null, passphraseInput)
+                        keystoreAuthError = null
+                        BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                            context = context,
+                            title = "Secure Wallet Import",
+                            subtitle = "Authenticate with fingerprint, face, or device PIN before encrypting the recovery phrase",
+                            onSuccess = {
+                                showImportWalletDialog = false
+                                viewModel.importTestnetWallet(mnemonicInput, null, passphraseInput)
+                            },
+                            onError = { message -> keystoreAuthError = message }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                     enabled = mnemonicInput.isNotBlank()
