@@ -6,6 +6,7 @@ pub mod utxo_pagination;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use hmac::{Hmac, Mac};
 use crate::native_signer::NativeKaspaSigner;
@@ -858,17 +859,25 @@ pub fn close_session(handle: i64) -> bool {
         if !fee_rate.is_finite() || fee_rate <= 0.0 {
             return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
         }
-        let result = match signer_from_session(handle as i64) {
-            Ok(signer) => crate::native_wallet::generate_and_submit(
-                signer,
-                &network_id,
-                &recipient,
-                amount_sompi as u64,
-                fee_rate as f64,
-            )
-            .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}")),
-            Err(error) => Err(error.to_string()),
-        };
+        // A Rust panic must never unwind across the JNI ABI: doing so aborts
+        // the Android process and looks like an unexplained force-close. Convert
+        // any panic from the native generator/RPC stack into a normal send error.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            match signer_from_session(handle as i64) {
+                Ok(signer) => crate::native_wallet::generate_and_submit(
+                    signer,
+                    &network_id,
+                    &recipient,
+                    amount_sompi as u64,
+                    fee_rate as f64,
+                )
+                .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}")),
+                Err(error) => Err(error.to_string()),
+            }
+        }))
+        .unwrap_or_else(|_| Err(
+            "Native Kaspa transaction pipeline encountered an internal panic; no success was reported. Please retry after checking node connectivity.".to_string()
+        ));
         jni_result_string(&mut env, result)
     }
 
