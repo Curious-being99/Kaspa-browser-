@@ -212,7 +212,7 @@ class Kcc20TransferStallFixTest {
         val tn10 = walletService.getCandidateEndpoints("kaspatest:qqexample", "Kaspa Testnet 10")
         val tn11 = walletService.getCandidateEndpoints("kaspatest:qqexample", "Kaspa Testnet 11")
 
-        assertEquals(listOf("https://api.kaspa.org"), mainnet)
+        assertEquals(listOf("https://kaspire.kaslab.space/api"), mainnet)
         assertEquals(listOf("https://api-tn10.kaspa.org"), tn10)
         assertEquals(listOf("https://api-tn11.kaspa.org"), tn11)
         assertTrue((mainnet + tn10 + tn11).none { it.contains("kaspanet.io", ignoreCase = true) })
