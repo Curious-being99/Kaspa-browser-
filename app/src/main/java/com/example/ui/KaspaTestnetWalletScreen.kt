@@ -6818,9 +6818,11 @@ private fun NetworkDetailsScreenOverlay(
         selectedNetwork.contains("Galleon", true) -> "https://galleon-testnet.igralabs.com:8545"
         selectedNetwork.contains("Kasplex Testnet", true) -> "https://rpc.kasplextest.xyz"
         isKasplex -> "https://evmrpc.kasplex.org"
-        selectedNetwork.contains("Mainnet", true) -> "https://api.kaspa.org"
-        selectedNetwork.contains("11", true) -> "https://api-tn11.kaspa.org"
-        else -> "https://api-tn10.kaspa.org"
+        // Native Kaspa transaction transport is selected dynamically by the
+        // Rusty-Kaspa wRPC resolver. REST API URLs are not broadcast endpoints.
+        selectedNetwork.contains("Mainnet", true) -> "Public Kaspa wRPC resolver (mainnet)"
+        selectedNetwork.contains("11", true) -> "Public Kaspa wRPC resolver (testnet-11)"
+        else -> "Public Kaspa wRPC resolver (testnet-10)"
     }
 
     val explorerUrl = when {
@@ -6988,13 +6990,13 @@ private fun NetworkDetailsScreenOverlay(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Broadcast RPC Endpoint",
+                                    text = "Native Transaction Transport",
                                     fontSize = 12.sp,
                                     color = TextSecondary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (isEvm) "JSON-RPC (EVM)" else "gRPC / REST",
+                                    text = if (isEvm) "JSON-RPC (EVM)" else "wRPC / WebSocket",
                                     fontSize = 10.sp,
                                     color = TextMuted,
                                     fontFamily = FontFamily.Monospace
@@ -7012,7 +7014,7 @@ private fun NetworkDetailsScreenOverlay(
                                 } else if (isKasplex) {
                                     "Transactions broadcast directly to Kasplex Layer 2 RPC (evmrpc.kasplex.org). Gas fee is settled in KAS."
                                 } else {
-                                    "Transactions broadcast directly to Kaspa BlockDAG P2P node mempool with 10 BPS instant consensus finality."
+                                    "Native KAS transactions use Rusty-Kaspa wRPC over WebSocket. The public node URL is resolved dynamically for this network; api-tn10.kaspa.org is a REST API, not the transaction broadcast endpoint."
                                 },
                                 fontSize = 11.5.sp,
                                 color = TextMuted,
