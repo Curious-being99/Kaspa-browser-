@@ -17,6 +17,19 @@ use kaspa_wrpc_client::{client::{ConnectOptions, ConnectStrategy, KaspaRpcClient
 use crate::native_signer::NativeKaspaSigner;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+static REST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+
+fn rest_client() -> Result<&'static reqwest::Client, String> {
+    if let Some(client) = REST_CLIENT.get() { return Ok(client); }
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(10))
+        .pool_max_idle_per_host(4)
+        .build()
+        .map_err(|error| format!("Unable to initialize Kaspa REST client: {error}"))?;
+    let _ = REST_CLIENT.set(client);
+    REST_CLIENT.get().ok_or_else(|| "Kaspa REST client initialization failed".to_string())
+}
 
 /// Convert Rusty-Kaspa RPC transaction JSON into the public REST API's
 /// SubmitTxModel shape. RpcTransaction serializes output script public keys as
@@ -121,11 +134,7 @@ async fn submit_signed_transaction_rest(
     let mut tx = serde_json::to_value(transaction)
         .map_err(|error| format!("Unable to serialize signed Kaspa transaction for REST: {error}"))?;
     normalize_rest_transaction(&mut tx)?;
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|error| format!("Unable to initialize Kaspa REST client: {error}"))?;
+    let client = rest_client()?;
     let response = client.post(format!("{base}/transactions"))
         .json(&serde_json::json!({"transaction": tx, "allowOrphan": false}))
         .send().await
@@ -151,7 +160,7 @@ async fn submit_signed_transaction_rest(
     // transaction pipeline; do not report final acceptance prematurely.
     let acceptance_url = format!("{base}/transactions/acceptance");
     let mut accepted = false;
-    for attempt in 0..5 {
+    for attempt in 0..20 {
         let check = client.post(&acceptance_url)
             .json(&serde_json::json!({"transactionIds": [accepted_txid]}))
             .send().await
