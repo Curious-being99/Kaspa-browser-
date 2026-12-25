@@ -213,8 +213,10 @@ async fn submit_signed_transaction_rest(
                 break;
             }
         }
-        if attempt < 29 {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+        if attempt < 19 {
+            // Keep acceptance verification responsive without adding a full second
+            // of idle time between checks. The first check is immediate.
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     }
     if !accepted {
@@ -346,21 +348,9 @@ pub fn generate_and_submit(
 
         connect_public_kaspa(&client, network_id, "ordinary KAS transfer").await?;
 
-        let server_info = match client.get_server_info().await {
-            Ok(info) => info,
-            Err(error) => {
-                let _ = client.disconnect().await;
-                return Err(format!("Unable to verify Kaspa node: {error}"));
-            }
-        };
-        if !server_info.is_synced {
-            let _ = client.disconnect().await;
-            return Err("Kaspa node is not fully synced; refusing to spend from stale UTXO state".into());
-        }
-        if server_info.network_id != network_id {
-            let _ = client.disconnect().await;
-            return Err("Connected Kaspa node network does not match the selected wallet network".into());
-        }
+        // connect_public_kaspa already verified this exact connection's network
+        // and synchronization state. UtxoProcessor performs its own fresh sync
+        // before exposing mature spendable outputs; avoid a duplicate RPC round trip.
 
         let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
         let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
@@ -521,7 +511,9 @@ pub fn compound_and_submit(
                 1,
                 PaymentDestination::Change,
                 Some(fee_rate_sompi_per_gram),
-                Fees::SenderPays(0),
+                // The official Rusty-Kaspa sweep/compound path requires no
+                // priority-fee mode. SenderPays/ReceiverPays are invalid here.
+                Fees::None,
                 None,
                 None,
             ).map_err(|error| format!("Official compound generator setup failed: {error}"))?;
@@ -646,7 +638,7 @@ pub fn prepare_full_balance(
             let settings = GeneratorSettings::try_new_with_context(
                 context.clone(), None, recipient.clone(), 1, 1,
                 PaymentDestination::Change,
-                Some(fee_rate_sompi_per_gram), Fees::SenderPays(0), None, None,
+                Some(fee_rate_sompi_per_gram), Fees::None, None, None,
             ).map_err(|error| format!("Full-balance generator setup failed: {error}"))?;
             let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
                 .map_err(|error| format!("Full-balance generator initialization failed: {error}"))?;
