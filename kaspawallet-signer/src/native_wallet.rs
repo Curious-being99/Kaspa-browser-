@@ -42,12 +42,26 @@ fn normalize_rest_transaction(tx: &mut serde_json::Value) -> Result<(), String> 
             let fields = output.as_object_mut()
                 .ok_or_else(|| format!("Transaction output {index} is not a JSON object"))?;
             if let Some(script_value) = fields.get("scriptPublicKey").cloned() {
-                let normalized = if let Some(script) = script_value.as_str() {
-                    let version = fields.get("scriptPublicKeyVersion")
+                let normalized = if let Some(encoded_script) = script_value.as_str() {
+                    // Rusty-Kaspa ScriptPublicKey's JSON string representation is
+                    // version (u16 little-endian) followed by the raw script bytes.
+                    // REST SubmitTxModel expects the version as a separate field and
+                    // only the raw script in scriptPublicKey. Leaving the 0000 prefix
+                    // in place turns a valid P2PK script into a non-standard script.
+                    let clean = encoded_script.trim().trim_start_matches("0x");
+                    if clean.len() < 4 || clean.len() % 2 != 0 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        return Err(format!("Transaction output {index} has malformed flat scriptPublicKey hex"));
+                    }
+                    let encoded_version = u16::from_le_bytes([
+                        u8::from_str_radix(&clean[0..2], 16).map_err(|_| format!("Transaction output {index} has invalid script version"))?,
+                        u8::from_str_radix(&clean[2..4], 16).map_err(|_| format!("Transaction output {index} has invalid script version"))?,
+                    ]) as u64;
+                    let explicit_version = fields.get("scriptPublicKeyVersion")
                         .or_else(|| fields.get("script_public_key_version"))
                         .or_else(|| fields.get("version"))
-                        .and_then(serde_json::Value::as_u64)
-                        .unwrap_or(0);
+                        .and_then(serde_json::Value::as_u64);
+                    let version = explicit_version.unwrap_or(encoded_version);
+                    let script = if explicit_version.is_some() { clean } else { &clean[4..] };
                     serde_json::json!({ "version": version, "scriptPublicKey": script })
                 } else if let Some(script_object) = script_value.as_object() {
                     let version = script_object.get("version")
@@ -105,6 +119,22 @@ mod rest_transaction_tests {
         assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "20abcdefac");
         assert!(tx["outputs"][0].get("value").is_none());
         assert!(tx["mass"].is_null());
+    }
+
+    #[test]
+    fn strips_little_endian_version_prefix_from_rpc_script_hex() {
+        let mut tx = json!({"outputs": [{"value": 1, "scriptPublicKey": "000020abcdefac"}]});
+        normalize_rest_transaction(&mut tx).unwrap();
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["version"], 0);
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "20abcdefac");
+    }
+
+    #[test]
+    fn decodes_nonzero_little_endian_script_version() {
+        let mut tx = json!({"outputs": [{"value": 1, "scriptPublicKey": "020021abcdefac"}]});
+        normalize_rest_transaction(&mut tx).unwrap();
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["version"], 2);
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "21abcdefac");
     }
 
     #[test]
