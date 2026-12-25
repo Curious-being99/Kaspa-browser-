@@ -18,6 +18,91 @@ use crate::native_signer::NativeKaspaSigner;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
+/// Convert Rusty-Kaspa RPC transaction JSON into the public REST API's
+/// SubmitTxModel shape. RpcTransaction serializes output script public keys as
+/// a flat hex string, while REST requires { version, scriptPublicKey }.
+fn normalize_rest_transaction(tx: &mut serde_json::Value) -> Result<(), String> {
+    let object = tx.as_object_mut()
+        .ok_or_else(|| "Serialized Kaspa transaction is not a JSON object".to_string())?;
+    if let Some(outputs) = object.get_mut("outputs").and_then(serde_json::Value::as_array_mut) {
+        for (index, output) in outputs.iter_mut().enumerate() {
+            let fields = output.as_object_mut()
+                .ok_or_else(|| format!("Transaction output {index} is not a JSON object"))?;
+            if let Some(script_value) = fields.get("scriptPublicKey").cloned() {
+                let normalized = if let Some(script) = script_value.as_str() {
+                    let version = fields.get("scriptPublicKeyVersion")
+                        .or_else(|| fields.get("script_public_key_version"))
+                        .or_else(|| fields.get("version"))
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0);
+                    serde_json::json!({ "version": version, "scriptPublicKey": script })
+                } else if let Some(script_object) = script_value.as_object() {
+                    let version = script_object.get("version")
+                        .and_then(serde_json::Value::as_u64)
+                        .or_else(|| fields.get("scriptPublicKeyVersion").and_then(serde_json::Value::as_u64))
+                        .unwrap_or(0);
+                    let script = script_object.get("scriptPublicKey")
+                        .or_else(|| script_object.get("script"))
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or_else(|| format!("Transaction output {index} has no script hex"))?;
+                    serde_json::json!({ "version": version, "scriptPublicKey": script })
+                } else {
+                    return Err(format!("Transaction output {index} has an invalid scriptPublicKey"));
+                };
+                fields.insert("scriptPublicKey".to_string(), normalized);
+            } else {
+                return Err(format!("Transaction output {index} is missing scriptPublicKey"));
+            }
+            if let Some(value) = fields.remove("value") {
+                fields.insert("amount".to_string(), value);
+            }
+            fields.remove("verboseData");
+        }
+    } else {
+        return Err("Serialized Kaspa transaction is missing outputs".to_string());
+    }
+    object.remove("verboseData");
+    object.remove("mass");
+    object.remove("storageMass");
+    Ok(())
+}
+
+#[cfg(test)]
+mod rest_transaction_tests {
+    use super::normalize_rest_transaction;
+    use serde_json::json;
+
+    #[test]
+    fn normalizes_flat_rpc_output_script_public_key_for_rest() {
+        let mut tx = json!({
+            "version": 0,
+            "outputs": [{
+                "value": 123456,
+                "scriptPublicKey": "20abcdefac",
+                "scriptPublicKeyVersion": 0,
+                "verboseData": {"ignored": true}
+            }],
+            "mass": 99,
+            "storageMass": 10,
+            "verboseData": {"ignored": true}
+        });
+        normalize_rest_transaction(&mut tx).unwrap();
+        assert_eq!(tx["outputs"][0]["amount"], 123456);
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["version"], 0);
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "20abcdefac");
+        assert!(tx["outputs"][0].get("value").is_none());
+        assert!(tx["mass"].is_null());
+    }
+
+    #[test]
+    fn preserves_nested_script_public_key_and_version() {
+        let mut tx = json!({"outputs": [{"amount": 1, "scriptPublicKey": {"version": 2, "scriptPublicKey": "abcd"}}]});
+        normalize_rest_transaction(&mut tx).unwrap();
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["version"], 2);
+        assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "abcd");
+    }
+}
+
 /// Submit an already-signed native transaction through the selected network's
 /// official Kaspa REST API. This is the sole broadcast transport: there is no
 /// wRPC retry or fallback. The REST response transactionId must match the
@@ -35,21 +120,7 @@ async fn submit_signed_transaction_rest(
     };
     let mut tx = serde_json::to_value(transaction)
         .map_err(|error| format!("Unable to serialize signed Kaspa transaction for REST: {error}"))?;
-    let object = tx.as_object_mut()
-        .ok_or_else(|| "Serialized Kaspa transaction is not a JSON object".to_string())?;
-    if let Some(outputs) = object.get_mut("outputs").and_then(serde_json::Value::as_array_mut) {
-        for output in outputs {
-            if let Some(fields) = output.as_object_mut() {
-                if let Some(value) = fields.remove("value") {
-                    fields.insert("amount".to_string(), value);
-                }
-                fields.remove("verboseData");
-            }
-        }
-    }
-    object.remove("verboseData");
-    object.remove("mass");
-    object.remove("storageMass");
+    normalize_rest_transaction(&mut tx)?;
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
@@ -80,7 +151,7 @@ async fn submit_signed_transaction_rest(
     // transaction pipeline; do not report final acceptance prematurely.
     let acceptance_url = format!("{base}/transactions/acceptance");
     let mut accepted = false;
-    for attempt in 0..30 {
+    for attempt in 0..5 {
         let check = client.post(&acceptance_url)
             .json(&serde_json::json!({"transactionIds": [accepted_txid]}))
             .send().await
@@ -109,7 +180,7 @@ async fn submit_signed_transaction_rest(
     }
     if !accepted {
         return Err(format!(
-            "Kaspa REST accepted submission {accepted_txid}, but DAG acceptance was not confirmed within 30 seconds. Check transaction status before retrying."
+            "Kaspa REST accepted submission {accepted_txid}, but DAG acceptance was not confirmed within the short confirmation window. The REST node returned the transaction ID; check transaction status before retrying."
         ));
     }
     Ok(accepted_txid.to_string())
