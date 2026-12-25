@@ -457,6 +457,14 @@ tasks.matching {
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
+    // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
+    // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2"
+    )
+
     // Robolectric loads its native runtime from the unnamed module on the test JVM.
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 
