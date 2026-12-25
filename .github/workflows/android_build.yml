@@ -166,7 +166,27 @@ jobs:
             test -s "app/build/rustJniLibs/$abi/libkaspawallet_signer.so"
           done
       - name: Run unit tests
-        run: ./gradlew testDebugUnitTest --no-daemon --stacktrace --warning-mode all
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Maven Central can return HTTP 429 under shared GitHub-hosted runner load.
+          # Retry the Gradle invocation in a fresh process with exponential backoff;
+          # do not mask deterministic compilation or test failures.
+          for attempt in 1 2 3 4; do
+            echo "Running Android unit tests (attempt $attempt/4)"
+            if ./gradlew testDebugUnitTest --no-daemon --stacktrace --warning-mode all; then
+              exit 0
+            else
+              status=$?
+            fi
+            if [ "$attempt" -eq 4 ]; then
+              echo "::error::Android unit tests failed after 4 attempts."
+              exit "$status"
+            fi
+            delay=$((15 * (2 ** (attempt - 1))))
+            echo "::warning::Gradle failed (exit $status). Retrying in $delay seconds; this can recover transient Maven HTTP 429 responses."
+            sleep "$delay"
+          done
 
       - name: Upload unit-test diagnostics
         if: always()
