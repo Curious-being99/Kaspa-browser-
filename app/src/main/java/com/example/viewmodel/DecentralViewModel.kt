@@ -3832,10 +3832,19 @@ class DecentralViewModel(
         amountKas: Double,
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
     ) {
+        // Claim the send slot synchronously before launching the coroutine. Without
+        // this guard, rapid taps can enqueue two sends behind transactionMutex:
+        // the first broadcasts successfully, then the second sees its inputs spent
+        // and misleadingly reports "No mature spendable UTXOs".
+        if (_kaspaWalletState.value.isSending) return
         val senderAcc = activeAccount.value ?: return
         val currentNet = _selectedNetwork.value
+        _kaspaWalletState.value = _kaspaWalletState.value.copy(
+            isSending = true,
+            lastBroadcastTxId = null,
+            statusNotice = null
+        )
         viewModelScope.launch {
-            _kaspaWalletState.value = _kaspaWalletState.value.copy(isSending = true, lastBroadcastTxId = null, statusNotice = null)
             if (isEvmNetwork(currentNet)) {
                 val cleanRecipient = recipientAddress.trim()
                 if (!cleanRecipient.matches(Regex("^0x[0-9a-fA-F]{40}$"))) {
