@@ -375,8 +375,44 @@ pub fn generate_and_submit(
                 .await
                 .map_err(|error| format!("Official UTXO scan/maturity initialization failed: {error}"))?;
 
-            if context.mature_utxo_size() == 0 {
-                return Err("No mature spendable UTXOs are available for this wallet".into());
+            // A REST balance can include outputs that have only just been accepted
+            // and are still pending in the UTXO processor. After a successful send,
+            // the change output may take a short moment to appear in the address index
+            // and transition into the mature set. Refresh the authoritative node scan
+            // briefly instead of immediately reporting a broadcast failure.
+            let mut mature_count = context.mature_utxo_size();
+            if mature_count == 0 {
+                for attempt in 0..12 {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let latest_daa_score = processor.current_daa_score().unwrap_or(daa_score);
+                    context
+                        .scan_and_register_addresses(vec![sender.clone()], Some(latest_daa_score))
+                        .await
+                        .map_err(|error| format!("Unable to refresh wallet UTXOs while waiting for spendable change: {error}"))?;
+                    mature_count = context.mature_utxo_size();
+                    if mature_count > 0 {
+                        break;
+                    }
+                    if !processor.is_synced() {
+                        return Err("Kaspa node lost synchronization while refreshing wallet UTXOs; no transaction was broadcast".into());
+                    }
+                    if attempt == 11 {
+                        let pending_count = context.pending_utxo_size();
+                        let node_utxos = client.rpc_api().get_utxos_by_addresses(vec![sender.clone()])
+                            .await
+                            .map_err(|error| format!("Unable to verify wallet UTXOs after refresh: {error}"))?;
+                        if pending_count > 0 || !node_utxos.is_empty() {
+                            return Err(format!(
+                                "Wallet funds are not spendable yet: {pending_count} UTXO(s) are pending and {} UTXO(s) are currently reported by the node. Your previous transaction may still be confirming or coinbase funds may still be maturing. No new transaction was broadcast; wait for maturity and retry.",
+                                node_utxos.len()
+                            ));
+                        }
+                        return Err(
+                            "The selected network currently reports no UTXOs for this wallet address, although the displayed balance may be stale or pending. No new transaction was broadcast; refresh the wallet and verify the selected network."
+                                .into()
+                        );
+                    }
+                }
             }
 
             let destination = PaymentOutput::new(recipient, amount_sompi).into();
