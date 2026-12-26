@@ -667,7 +667,7 @@ pub fn prepare_full_balance(
         let params = NetworkParams::from(params_network);
         let mut mature_entries = Vec::new();
         for entry in all_entries {
-            if entry.maturity(params, daa_score) == Maturity::Confirmed {
+            if matches!(entry.maturity(params, daa_score), Maturity::Confirmed) {
                 mature_entries.push(UtxoEntryReference::from(entry));
             }
         }
