@@ -3370,6 +3370,7 @@ dependencies = [
  "js-sys",
  "k256",
  "kaspa-addresses",
+ "kaspa-consensus-client",
  "kaspa-consensus-core",
  "kaspa-hashes",
  "kaspa-rpc-core",
