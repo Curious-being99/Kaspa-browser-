@@ -194,6 +194,12 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativePrewarmKaspaTransferSession(
+        networkId: String,
+        senderAddress: String
+    ): String
+
+    @JvmStatic
     private external fun nativeGenerateAndSubmitKaspaTransfer(
         handle: Long,
         networkId: String,
@@ -1717,6 +1723,20 @@ object CryptoUtils {
             }
         }
         error("Native signer unexpectedly unavailable")
+    }
+
+    /**
+     * Prepare the persistent native wRPC/UTXO session in the background before
+     * the user submits a transfer. This never accesses signing keys or broadcasts.
+     */
+    fun prewarmKaspaTransferSession(networkId: String, senderAddress: String): Result<Unit> {
+        NativeWalletSignerLibrary.requireLoaded("Kaspa transfer session prewarm")
+        return runCatching {
+            val response = nativePrewarmKaspaTransferSession(networkId, senderAddress)
+            check(response == "OK:READY") {
+                response.removePrefix("ERR:").ifBlank { "Kaspa transfer session prewarm failed" }
+            }
+        }
     }
 
     /**
