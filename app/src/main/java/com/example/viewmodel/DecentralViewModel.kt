@@ -1610,18 +1610,38 @@ class DecentralViewModel(
     fun triggerPostSwapRefresh() {
         postSwapRefreshJob?.cancel()
         postSwapRefreshJob = viewModelScope.launch {
-            val intervals = listOf(0L, 800L, 1600L, 2600L, 4000L, 6500L, 10000L)
-            for (delayMs in intervals) {
-                if (delayMs > 0L) {
-                    kotlinx.coroutines.delay(delayMs)
+            // Refresh only the active network/address. The old implementation called
+            // refreshTestnetWallet() (which itself refreshed Kaspa twice) and then
+            // refreshKaspaWallet() again on every one of seven passes. On Mainnet this
+            // also queried the Testnet address, producing stale balances and heavy
+            // redundant traffic immediately after a successful broadcast.
+            val account = activeAccount.value ?: return@launch
+            val network = _selectedNetwork.value
+            if (isEvmNetwork(network)) return@launch
+            val address = if (network.contains("Mainnet", ignoreCase = true)) {
+                getMainnetAddressForAccount(account)
+            } else {
+                getTestnetAddressForAccount(account)
+            }
+            if (address.isBlank()) return@launch
+
+            val refreshIntervals = listOf(0L, 2_500L, 7_000L)
+            refreshKrc20Tokens()
+            refreshKcc20Tokens()
+            refreshKcc20Transactions()
+            for (delayMs in refreshIntervals) {
+                if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+                if (_selectedNetwork.value != network || activeAccount.value?.did != account.did) {
+                    return@launch
                 }
-                try {
-                    refreshTestnetWallet()
-                    refreshKaspaWallet()
-                    refreshKrc20Tokens()
-                    refreshKcc20Tokens()
-                    refreshKcc20Transactions()
-                } catch (_: Exception) {}
+                refreshKaspaWallet(address)
+            }
+            // Token indexers lag behind the KAS broadcast; do one later token refresh
+            // rather than repeating every indexer request during wallet reconciliation.
+            kotlinx.coroutines.delay(7_000L)
+            if (_selectedNetwork.value == network && activeAccount.value?.did == account.did) {
+                refreshKcc20Tokens()
+                refreshKcc20Transactions()
             }
         }
     }
