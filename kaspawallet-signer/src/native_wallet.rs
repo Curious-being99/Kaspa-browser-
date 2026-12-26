@@ -10,8 +10,12 @@ use kaspa_rpc_core::RpcTransaction;
 use kaspa_wallet_core::{
     rpc::{Rpc, RpcApi},
     tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PendingTransaction},
-    utxo::{UtxoContext, UtxoContextBinding, UtxoProcessor},
+    utxo::{
+        Maturity, NetworkParams, UtxoContext, UtxoContextBinding, UtxoEntryReference,
+        UtxoEntryReferenceExtension, UtxoProcessor,
+    },
 };
+use kaspa_consensus_client::{UtxoEntry as RestUtxoEntry, UtxoEntryReference as RestUtxoEntryReference};
 use kaspa_wrpc_client::{client::{ConnectOptions, ConnectStrategy, KaspaRpcClient}, Resolver, WrpcEncoding};
 
 use crate::native_signer::NativeKaspaSigner;
@@ -144,6 +148,86 @@ mod rest_transaction_tests {
         assert_eq!(tx["outputs"][0]["scriptPublicKey"]["version"], 2);
         assert_eq!(tx["outputs"][0]["scriptPublicKey"]["scriptPublicKey"], "abcd");
     }
+}
+
+/// Resolve the official REST base for every supported production/test network.
+fn rest_base(network_id: NetworkId) -> Result<&'static str, String> {
+    match network_id.to_string().to_ascii_lowercase().as_str() {
+        "mainnet" => Ok("https://api.kaspa.org"),
+        "testnet-10" => Ok("https://api-tn10.kaspa.org"),
+        "testnet-11" => Ok("https://api-tn11.kaspa.org"),
+        other => Err(format!("No official Kaspa REST endpoint is configured for {other}")),
+    }
+}
+
+/// Fetch the live virtual DAA score and address UTXOs from the selected REST API.
+/// No node resolver, websocket or wRPC connection is created.
+async fn fetch_rest_wallet_snapshot(
+    network_id: NetworkId,
+    address: &Address,
+) -> Result<(u64, Vec<RestUtxoEntryReference>), String> {
+    let base = rest_base(network_id)?;
+    let client = rest_client()?;
+
+    let dag_response = client.get(format!("{base}/info/blockdag")).send().await
+        .map_err(|error| format!("Kaspa REST DAA request failed: {error}"))?;
+    let dag_status = dag_response.status();
+    let dag_body = dag_response.text().await
+        .map_err(|error| format!("Unable to read Kaspa REST DAA response: {error}"))?;
+    if !dag_status.is_success() {
+        return Err(format!("Kaspa REST DAA endpoint returned HTTP {dag_status}: {dag_body}"));
+    }
+    let dag: serde_json::Value = serde_json::from_str(&dag_body)
+        .map_err(|error| format!("Kaspa REST returned invalid BlockDAG JSON: {error}"))?;
+    if let Some(name) = dag.get("networkName").and_then(serde_json::Value::as_str) {
+        let name = name.to_ascii_lowercase();
+        let expected = if network_id.to_string().eq_ignore_ascii_case("mainnet") { "mainnet" } else { "testnet" };
+        if !name.contains(expected) {
+            return Err(format!("Kaspa REST endpoint network mismatch: expected {expected}, received {name}"));
+        }
+    }
+    let daa_score = dag.get("virtualDaaScore")
+        .or_else(|| dag.get("virtual_daa_score"))
+        .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse::<u64>().ok()))
+        .filter(|score| *score > 0)
+        .ok_or_else(|| "Kaspa REST BlockDAG response has no valid virtual DAA score".to_string())?;
+
+    let utxo_response = client.get(format!("{base}/addresses/{address}/utxos")).send().await
+        .map_err(|error| format!("Kaspa REST UTXO request failed: {error}"))?;
+    let utxo_status = utxo_response.status();
+    let utxo_body = utxo_response.text().await
+        .map_err(|error| format!("Unable to read Kaspa REST UTXO response: {error}"))?;
+    if !utxo_status.is_success() {
+        return Err(format!("Kaspa REST UTXO endpoint returned HTTP {utxo_status}: {utxo_body}"));
+    }
+    let rows: Vec<serde_json::Value> = serde_json::from_str(&utxo_body)
+        .map_err(|error| format!("Kaspa REST returned invalid UTXO JSON: {error}"))?;
+    let mut entries = Vec::with_capacity(rows.len());
+    for (index, row) in rows.into_iter().enumerate() {
+        let mut entry = row.get("utxoEntry").or_else(|| row.get("utxo_entry"))
+            .cloned().ok_or_else(|| format!("REST UTXO row {index} is missing utxoEntry"))?;
+        let object = entry.as_object_mut()
+            .ok_or_else(|| format!("REST UTXO row {index} has a malformed entry"))?;
+        if !object.contains_key("outpoint") {
+            let outpoint = row.get("outpoint")
+                .cloned().ok_or_else(|| format!("REST UTXO row {index} is missing outpoint"))?;
+            object.insert("outpoint".to_string(), outpoint);
+        }
+        if !object.contains_key("address") {
+            if let Some(owner) = row.get("address") {
+                object.insert("address".to_string(), owner.clone());
+            }
+        }
+        if !object.contains_key("covenantId") {
+            if let Some(covenant) = row.get("covenantId").or_else(|| row.get("covenant_id")) {
+                object.insert("covenantId".to_string(), covenant.clone());
+            }
+        }
+        let parsed: RestUtxoEntry = serde_json::from_value(entry)
+            .map_err(|error| format!("Unable to decode REST UTXO row {index}: {error}"))?;
+        entries.push(RestUtxoEntryReference::from(parsed));
+    }
+    Ok((daa_score, entries))
 }
 
 /// Submit an already-signed native transaction through the selected network's
@@ -375,105 +459,86 @@ pub fn generate_and_submit(
         .map_err(|error| format!("Invalid recipient address: {error}"))?;
 
     runtime()?.block_on(async move {
-        let session = wallet_session(network_id, &sender).await?;
-        let mut session = session.lock().await;
-        let client = session.client.clone();
-        let processor = &session.processor;
-        let context = &session.context;
-
-        // Refresh this address-scoped context from the already-synchronized node.
-        // The live UtxoProcessor remains subscribed between transfers.
-        if !processor.is_synced() {
-            return Err("Kaspa node synchronization was lost; no transaction was broadcast. Retry after the wallet reconnects.".into());
+        // All discovery and maturity inputs come from the selected network's REST API.
+        let (daa_score, all_entries) = fetch_rest_wallet_snapshot(network_id, &sender).await?;
+        // Rusty-Kaspa v2.3.0 currently has testnet maturity parameters for TN10 but
+        // not TN11. Both are Kaspa test networks and use the same wallet maturity
+        // windows; use the official testnet parameter set for TN11 as well.
+        let params_network = if network_id.to_string().eq_ignore_ascii_case("testnet-11") {
+            NetworkId::from_str("testnet-10").expect("valid testnet-10 network id")
+        } else {
+            network_id
+        };
+        let params = NetworkParams::from(params_network);
+        let mut mature_entries = Vec::new();
+        let mut pending_count = 0usize;
+        let mut stasis_count = 0usize;
+        for entry in all_entries {
+            match entry.maturity(params, daa_score) {
+                Maturity::Confirmed => mature_entries.push(UtxoEntryReference::from(entry)),
+                Maturity::Pending => pending_count += 1,
+                Maturity::Stasis => stasis_count += 1,
+            }
         }
-        let daa_score = processor.current_daa_score()
-            .ok_or_else(|| "Kaspa node has no current DAA score; no transaction was broadcast.".to_string())?;
-        context
-            .scan_and_register_addresses(vec![sender.clone()], Some(daa_score))
-            .await
-            .map_err(|error| format!("Official UTXO refresh failed: {error}"))?;
+        if mature_entries.is_empty() {
+            return Err(format!(
+                "No mature spendable UTXOs are available. REST reports {pending_count} pending and {stasis_count} coinbase-stasis UTXO(s); no transaction was signed or broadcast."
+            ));
+        }
 
-        let operation = async {
+        let destination = PaymentOutput::new(recipient, amount_sompi).into();
+        let settings = GeneratorSettings::try_new_with_iterator(
+            network_id,
+            Box::new(mature_entries.into_iter()),
+            None,
+            sender.clone(),
+            1,
+            1,
+            destination,
+            Some(fee_rate_sompi_per_gram),
+            Fees::SenderPays(0),
+            None,
+            None,
+        ).map_err(|error| format!("Official transaction generator setup failed: {error}"))?;
 
-            // Do not wait or repeatedly rescan on the ordinary send path. A zero
-            // mature count is a pre-broadcast spendability condition, not a reason
-            // to hold the signing UI for six seconds. Report it distinctly and let
-            // the wallet's normal background refresh reconcile the balance.
-            let mature_count = context.mature_utxo_size();
-            if mature_count == 0 {
-                let pending_count = context.pending_utxo_size();
-                return Err(if pending_count > 0 {
-                    format!(
-                        "No mature spendable UTXOs are available yet; {pending_count} wallet UTXO(s) are pending or awaiting maturity. No transaction was broadcast."
-                    )
-                } else {
-                    "No mature spendable UTXOs are available for this wallet on the selected network. No transaction was broadcast; refresh the wallet and verify its network.".into()
-                });
+        let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
+            .map_err(|error| format!("Official transaction generator initialization failed: {error}"))?;
+
+        let mut final_txid: Option<String> = None;
+        let mut total_fees = 0u64;
+        let mut total_mass = 0u64;
+        let mut generated = 0usize;
+        while let Some(pending) = generator.generate_transaction()
+            .map_err(|error| format!("Official transaction generation failed: {error}"))? {
+            generated += 1;
+            if generated > 128 {
+                return Err("Generator exceeded the safe transaction batch limit".into());
             }
-
-            let destination = PaymentOutput::new(recipient, amount_sompi).into();
-            let settings = GeneratorSettings::try_new_with_context(
-                context.clone(),
-                None,
-                sender.clone(),
-                1,
-                1,
-                destination,
-                Some(fee_rate_sompi_per_gram),
-                Fees::SenderPays(0),
-                None,
-                None,
-            )
-            .map_err(|error| format!("Official transaction generator setup failed: {error}"))?;
-
-            let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
-                .map_err(|error| format!("Official transaction generator initialization failed: {error}"))?;
-
-            let mut final_txid: Option<String> = None;
-            let mut total_fees = 0u64;
-            let mut total_mass = 0u64;
-            let mut generated = 0usize;
-            while let Some(pending) = generator
-                .generate_transaction()
-                .map_err(|error| format!("Official transaction generation failed: {error}"))?
-            {
-                generated += 1;
-                if generated > 128 {
-                    return Err("Generator exceeded the safe transaction batch limit".into());
-                }
-                total_fees = total_fees.checked_add(pending.fees())
-                    .ok_or_else(|| "Generator fee total overflow".to_string())?;
-                total_mass = total_mass.checked_add(pending.mass())
-                    .ok_or_else(|| "Generator mass total overflow".to_string())?;
-                let is_final = pending.is_final();
-                let txid = pending.id().to_string();
-
-                pending.try_sign()
-                    .map_err(|error| format!("Official Generator SignerT signing failed: {error}"))?;
-                let signed_rpc_transaction = pending.rpc_transaction();
-                let accepted_txid = submit_signed_transaction_rest(
-                    network_id,
-                    signed_rpc_transaction,
-                    &txid,
-                ).await?;
-                if is_final {
-                    final_txid = Some(accepted_txid);
-                }
+            total_fees = total_fees.checked_add(pending.fees())
+                .ok_or_else(|| "Generator fee total overflow".to_string())?;
+            total_mass = total_mass.checked_add(pending.mass())
+                .ok_or_else(|| "Generator mass total overflow".to_string())?;
+            let is_final = pending.is_final();
+            let txid = pending.id().to_string();
+            pending.try_sign()
+                .map_err(|error| format!("Official Generator SignerT signing failed: {error}"))?;
+            // REST is the only submission transport. No wRPC client is opened or used.
+            let accepted_txid = submit_signed_transaction_rest(
+                network_id,
+                pending.rpc_transaction(),
+                &txid,
+            ).await?;
+            if is_final {
+                final_txid = Some(accepted_txid);
             }
+        }
 
-            let txid = final_txid.ok_or_else(|| {
-                "Official Generator produced no final transaction; check mature balance and fee rate".to_string()
-            })?;
-            Ok((txid, total_fees, total_mass))
-        }.await;
-
-        // Keep the synchronized RPC/UTXO session warm for the next transfer.
-        // The mutex is released when this function returns.
-        drop(session);
-        operation
+        let txid = final_txid.ok_or_else(|| {
+            "Official Generator produced no final transaction; check mature balance and fee rate".to_string()
+        })?;
+        Ok((txid, total_fees, total_mass))
     })
 }
-
 
 
 /// Consolidate every mature wallet UTXO into one sender-owned output using the
