@@ -844,6 +844,29 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrewarmKaspaTransferSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        network_id: JString,
+        sender_address: JString,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string for prewarm")),
+        };
+        let sender_address: String = match env.get_string(&sender_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid sender address JNI string for prewarm")),
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            crate::native_wallet::prewarm_transfer_session(&network_id, &sender_address)
+                .map(|_| "READY".to_string())
+        }))
+        .unwrap_or_else(|_| Err("Native Kaspa session prewarm panicked".to_string()));
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
         mut env: JNIEnv,
         _class: JClass,
