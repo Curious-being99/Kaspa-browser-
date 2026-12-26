@@ -680,7 +680,7 @@ class Kcc20IndexerRegistryAndUiTest {
         composeRule.onNodeWithTag("kcc20_unverified_badge_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_cov8_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("4200050 base units", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("4200050 units", useUnmergedTree = true).assertIsDisplayed()
 
         // Refresh button invokes callback
         composeRule.onNodeWithTag("wallet_kcc20_refresh_button").performScrollTo().performClick()

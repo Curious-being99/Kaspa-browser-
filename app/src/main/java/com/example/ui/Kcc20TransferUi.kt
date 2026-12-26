@@ -143,7 +143,7 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         cleanTicker.isNotBlank() -> cleanTicker
         else -> "Unknown token $shortCov"
     }
-    val unitLabel = cleanTicker.ifBlank { "base units" }
+    val unitLabel = cleanTicker.ifBlank { if (isVerified) displayName else "units" }
     val formattedBalance = formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
     return Kcc20TokenDisplayMeta(
         cleanCov = cleanCov,

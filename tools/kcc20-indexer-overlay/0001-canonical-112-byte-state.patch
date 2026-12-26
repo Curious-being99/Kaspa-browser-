@@ -1,0 +1,79 @@
+From: wallet KCC20 integration
+Subject: [PATCH] Decode canonical 112-byte KCC20 state separately from legacy
+ embedded program state
+
+--- a/covenant_indexer/kcc20.py
++++ b/covenant_indexer/kcc20.py
+@@ -25,7 +25,7 @@
+-def decode_state(program: bytes) -> TokenState | None:
++def decode_embedded_program_state(program: bytes) -> TokenState | None:
++    """Decode the legacy inline program template used by historical rows.
++
++    This is not the canonical KCC20State ABI. New ABI state records must use
++    decode_state() below.
++    """
+     if not has_state_block(program):
+         return None
+@@
+     return TokenState(
+         program[2:34], identifier_type, amount, bool(is_minter), program
+     )
++
++
++@dataclass(frozen=True)
++class KCC20State:
++    amount: int
++    owner: bytes
++    owner_scheme: int
++    borrow_guard: bytes
++    borrow_scheme: int
++    extension_commitment: bytes
++
++
++def decode_state(encoded: bytes) -> KCC20State:
++    """Decode canonical 112-byte KCC20 PushExplicit state.
++
++    Field order is amount(8), owner(32), owner_scheme(1), borrow_guard(32),
++    borrow_scheme(1), extension_commitment(32), each preceded by its
++    one-byte PushExplicit length.
++    """
++    if len(encoded) != 112:
++        raise ValueError("KCC-20 state must be exactly 112 bytes")
++    offset = 0
++
++    def take(expected: int) -> bytes:
++        nonlocal offset
++        if offset >= len(encoded) or encoded[offset] != expected:
++            raise ValueError("non-canonical KCC-20 PushExplicit length")
++        offset += 1
++        end = offset + expected
++        if end > len(encoded):
++            raise ValueError("truncated KCC-20 state")
++        value = encoded[offset:end]
++        offset = end
++        return value
++
++    amount = int.from_bytes(take(8), "little", signed=False)
++    owner = take(32)
++    owner_scheme = take(1)[0]
++    borrow_guard = take(32)
++    borrow_scheme = take(1)[0]
++    extension_commitment = take(32)
++    if offset != len(encoded):
++        raise ValueError("trailing bytes in KCC-20 state")
++    if amount > (2**63 - 1):
++        raise ValueError("KCC-20 amount exceeds signed-magnitude maximum")
++    if owner_scheme > 4:
++        raise ValueError("unsupported KCC-20 owner scheme")
++    if borrow_scheme > 3:
++        raise ValueError("unsupported KCC-20 borrow scheme")
++    return KCC20State(
++        amount, owner, owner_scheme, borrow_guard, borrow_scheme,
++        extension_commitment
++    )
+@@ -101,1 +101,1 @@
+-            state = decode_state(program)
++            state = decode_embedded_program_state(program)
+@@ -147,1 +147,1 @@
+-                                    found = decode_state(program)
++                                    found = decode_embedded_program_state(program)

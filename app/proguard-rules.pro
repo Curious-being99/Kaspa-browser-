@@ -44,3 +44,6 @@
 -dontwarn okio.**
 -keepnames class okhttp3.internal.publicsuffix.PublicSuffixDatabase
 
+
+# JNI calls into the rustls-platform-verifier Android trust manager.
+-keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }

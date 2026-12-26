@@ -117,6 +117,9 @@ androidx-webkit = { group = "androidx.webkit", name = "webkit", version.ref = "w
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 play-integrity = { group = "com.google.android.play", name = "integrity", version.ref = "playIntegrity" }
+# Version is synchronized from Cargo.lock by app/build.gradle.kts.
+# Keep unversioned; app/build.gradle.kts aligns it to rustls-platform-verifier-android in Cargo.lock.
+rustls-platform-verifier = { group = "org.rustls", name = "rustls-platform-verifier" }
 
 
 [plugins]
