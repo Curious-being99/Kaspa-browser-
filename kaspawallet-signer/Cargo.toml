@@ -34,6 +34,7 @@ unicode-normalization = "0.1"
 kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
 kaspa-rpc-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-consensus-core = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
+kaspa-consensus-client = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 kaspa-txscript = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0" }
 # v2.3.0 shared wallet-core types use wasm-bindgen conversion derives and expose
 # TransactionOutpoint::get_index() behind this feature, even for native consumers.
