@@ -352,6 +352,20 @@ async fn connect_public_kaspa(
     Err(format!("{operation}: unable to connect to a synchronized public Kaspa wRPC node after {ATTEMPTS} fresh resolver selections: {last_error}"))
 }
 
+/// Warm and retain the address-scoped synchronized node/UTXO session before the
+/// user opens transaction review. This performs no signing and broadcasts nothing.
+/// It moves resolver, websocket, DAA synchronization and initial UTXO indexing out
+/// of the interactive signing/broadcast critical path.
+pub fn prewarm_transfer_session(network_id_text: &str, sender_text: &str) -> Result<(), String> {
+    let network_id = NetworkId::from_str(network_id_text)
+        .map_err(|error| format!("Invalid Kaspa network id for session prewarm: {error}"))?;
+    let sender = Address::try_from(sender_text)
+        .map_err(|error| format!("Invalid sender address for session prewarm: {error}"))?;
+    runtime()?.block_on(async move {
+        wallet_session(network_id, &sender).await.map(|_| ())
+    })
+}
+
 /// Create, sign and submit an ordinary KAS transfer. Returns final transaction id,
 /// total generator fees and total generator mass.
 pub fn generate_and_submit(
