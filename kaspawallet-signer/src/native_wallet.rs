@@ -367,6 +367,19 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 }
 
 
+/// Warm the synchronized native transfer session before the user confirms a send.
+/// This is intentionally the same session used by transaction preparation, so the
+/// prewarm call does not create a second connection or a separate UTXO cache.
+pub fn prewarm_transfer_session(network_id: &str, sender_address: &str) -> Result<(), String> {
+    let network = NetworkId::from_str(network_id)
+        .map_err(|error| format!("Invalid network id for transfer prewarm: {error}"))?;
+    let sender = Address::try_from(sender_address)
+        .map_err(|error| format!("Invalid sender address for transfer prewarm: {error}"))?;
+    runtime()?.block_on(async {
+        wallet_session(network, &sender).await.map(|_| ())
+    })
+}
+
 /// Resolve a fresh public wRPC endpoint for the selected network and connect
 /// directly to that endpoint. This avoids repeatedly asking the client to reuse
 /// a failed resolver selection while retaining the official Rusty-Kaspa RPC path.
@@ -565,7 +578,7 @@ pub fn compound_and_submit(
         let params = NetworkParams::from(params_network);
         let mut mature_entries = Vec::new();
         for entry in all_entries {
-            if entry.maturity(params, daa_score) == Maturity::Confirmed {
+            if matches!(entry.maturity(params, daa_score), Maturity::Confirmed) {
                 mature_entries.push(UtxoEntryReference::from(entry));
             }
         }
