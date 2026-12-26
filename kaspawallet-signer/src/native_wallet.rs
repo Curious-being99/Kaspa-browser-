@@ -558,100 +558,58 @@ pub fn compound_and_submit(
     let sender = signer.address().clone();
 
     runtime()?.block_on(async move {
-        let client = Arc::new(
-            KaspaRpcClient::new(
-                WrpcEncoding::Borsh, None, Some(Resolver::default()),
-                Some(network_id), None,
-            ).map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
-        );
-        connect_public_kaspa(&client, network_id, "UTXO compounding").await?;
-
-        let server_info = match client.get_server_info().await {
-            Ok(info) => info,
-            Err(error) => {
-                let _ = client.disconnect().await;
-                return Err(format!("Unable to verify Kaspa node: {error}"));
+        let (daa_score, all_entries) = fetch_rest_wallet_snapshot(network_id, &sender).await?;
+        let params_network = if network_id.to_string().eq_ignore_ascii_case("testnet-11") {
+            NetworkId::from_str("testnet-10").expect("valid testnet-10 network id")
+        } else { network_id };
+        let params = NetworkParams::from(params_network);
+        let mut mature_entries = Vec::new();
+        for entry in all_entries {
+            if entry.maturity(params, daa_score) == Maturity::Confirmed {
+                mature_entries.push(UtxoEntryReference::from(entry));
             }
-        };
-        if !server_info.is_synced || server_info.network_id != network_id {
-            let _ = client.disconnect().await;
-            return Err("Kaspa node is unsynced or on the wrong network; refusing to compound".into());
         }
-
-        let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
-        let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
-        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
-        let operation = async {
-            processor.start().await
-                .map_err(|error| format!("Unable to start official UtxoProcessor: {error}"))?;
-            let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    if let Some(score) = processor.current_daa_score() {
-                        if processor.is_synced() { break score; }
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }).await.map_err(|_| "Timed out waiting for synchronized UTXO state".to_string())?;
-
-            context.scan_and_register_addresses(vec![sender.clone()], Some(daa_score)).await
-                .map_err(|error| format!("Official UTXO scan failed: {error}"))?;
-            let mature_count = context.mature_utxo_size() as u64;
-            if mature_count < 2 {
-                return Err(format!("Compounding requires at least 2 mature UTXOs; found {mature_count}"));
+        let mature_count = mature_entries.len() as u64;
+        if mature_count < 2 {
+            return Err(format!("Compounding requires at least 2 mature REST UTXOs; found {mature_count}"));
+        }
+        let settings = GeneratorSettings::try_new_with_iterator(
+            network_id,
+            Box::new(mature_entries.into_iter()),
+            None,
+            sender.clone(),
+            1,
+            1,
+            PaymentDestination::Change,
+            Some(fee_rate_sompi_per_gram),
+            Fees::None,
+            None,
+            None,
+        ).map_err(|error| format!("Official compound generator setup failed: {error}"))?;
+        let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
+            .map_err(|error| format!("Official compound generator initialization failed: {error}"))?;
+        let mut pending_transactions = Vec::new();
+        while let Some(pending) = generator.generate_transaction()
+            .map_err(|error| format!("Official compound generation failed: {error}"))? {
+            pending_transactions.push(pending);
+            if pending_transactions.len() > 1 {
+                return Err("Compounding would require multiple transactions; refusing partial consolidation".into());
             }
-
-            let settings = GeneratorSettings::try_new_with_context(
-                context.clone(),
-                None,
-                sender.clone(),
-                1,
-                1,
-                PaymentDestination::Change,
-                Some(fee_rate_sompi_per_gram),
-                // The official Rusty-Kaspa sweep/compound path requires no
-                // priority-fee mode. SenderPays/ReceiverPays are invalid here.
-                Fees::None,
-                None,
-                None,
-            ).map_err(|error| format!("Official compound generator setup failed: {error}"))?;
-            let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
-                .map_err(|error| format!("Official compound generator initialization failed: {error}"))?;
-
-            let mut pending_transactions = Vec::new();
-            while let Some(pending) = generator.generate_transaction()
-                .map_err(|error| format!("Official compound generation failed: {error}"))? {
-                pending_transactions.push(pending);
-                if pending_transactions.len() > 1 {
-                    return Err("Compounding would require multiple transactions; refusing partial consolidation".into());
-                }
-            }
-            if pending_transactions.len() != 1 {
-                return Err("No single compound transaction could be generated from mature UTXOs".into());
-            }
-
-            let pending = pending_transactions.pop().expect("one pending transaction checked");
-            let txid = pending.id().to_string();
-            let fees = pending.fees();
-            let mass = pending.mass();
-            let output_sompi = pending.aggregate_output_value();
-            pending.try_sign()
-                .map_err(|error| format!("Native compound signing failed: {error}"))?;
-            let accepted_txid = submit_signed_transaction_rest(
-                network_id,
-                pending.rpc_transaction(),
-                &txid,
-            ).await
-            .map_err(|error| format!("Native compound REST submission failed: {error}"))?;
-            Ok((accepted_txid, fees, mass, mature_count, output_sompi))
-        }.await;
-
-        let _ = processor.stop().await;
-        let _ = context.clear().await;
-        let _ = client.disconnect().await;
-        operation
+        }
+        if pending_transactions.len() != 1 {
+            return Err("No single compound transaction could be generated from mature REST UTXOs".into());
+        }
+        let pending = pending_transactions.pop().expect("one pending transaction checked");
+        let txid = pending.id().to_string();
+        let fees = pending.fees();
+        let mass = pending.mass();
+        let output_sompi = pending.aggregate_output_value();
+        pending.try_sign().map_err(|error| format!("Native compound signing failed: {error}"))?;
+        let accepted_txid = submit_signed_transaction_rest(network_id, pending.rpc_transaction(), &txid)
+            .await.map_err(|error| format!("Native compound REST submission failed: {error}"))?;
+        Ok((accepted_txid, fees, mass, mature_count, output_sompi))
     })
 }
-
 
 
 /// Opaque native review session. The signed transaction, UTXO references,
@@ -659,9 +617,6 @@ pub fn compound_and_submit(
 struct PreparedFullBalanceNative {
     pending: PendingTransaction,
     network_id: NetworkId,
-    client: Arc<KaspaRpcClient>,
-    processor: UtxoProcessor,
-    context: UtxoContext,
 }
 
 static PREPARED_FULL_BALANCE: OnceLock<Mutex<HashMap<u64, PreparedFullBalanceNative>>> = OnceLock::new();
@@ -692,102 +647,69 @@ pub fn prepare_full_balance(
     }
 
     runtime()?.block_on(async move {
-        let client = Arc::new(KaspaRpcClient::new(
-            WrpcEncoding::Borsh, None, Some(Resolver::default()), Some(network_id), None,
-        ).map_err(|error| format!("Unable to create native wRPC client: {error}"))?);
-        connect_public_kaspa(&client, network_id, "full-balance transfer").await?;
-        let server_info = match client.get_server_info().await {
-            Ok(info) => info,
-            Err(error) => {
-                let _ = client.disconnect().await;
-                return Err(format!("Unable to verify Kaspa node: {error}"));
+        let (daa_score, all_entries) = fetch_rest_wallet_snapshot(network_id, &sender).await?;
+        let params_network = if network_id.to_string().eq_ignore_ascii_case("testnet-11") {
+            NetworkId::from_str("testnet-10").expect("valid testnet-10 network id")
+        } else { network_id };
+        let params = NetworkParams::from(params_network);
+        let mut mature_entries = Vec::new();
+        for entry in all_entries {
+            if entry.maturity(params, daa_score) == Maturity::Confirmed {
+                mature_entries.push(UtxoEntryReference::from(entry));
             }
-        };
-        if !server_info.is_synced || server_info.network_id != network_id {
-            let _ = client.disconnect().await;
-            return Err("Kaspa node is unsynced or on the wrong network; refusing full-balance preparation".into());
         }
-
-        let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
-        let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
-        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
-        let operation = async {
-            processor.start().await
-                .map_err(|error| format!("Unable to start official UtxoProcessor: {error}"))?;
-            let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    if let Some(score) = processor.current_daa_score() {
-                        if processor.is_synced() { break score; }
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }).await.map_err(|_| "Timed out waiting for synchronized UTXO state".to_string())?;
-            context.scan_and_register_addresses(vec![sender.clone()], Some(daa_score)).await
-                .map_err(|error| format!("Official UTXO scan failed: {error}"))?;
-            let mature_count = context.mature_utxo_size() as u64;
-            if mature_count == 0 {
-                return Err("No mature spendable UTXOs are available for full-balance transfer".into());
-            }
-
-            // PaymentDestination::Change with the recipient as change address is
-            // Rusty-Kaspa's canonical sweep-all mode: every mature source UTXO is
-            // consumed and the net amount is sent to the destination.
-            let settings = GeneratorSettings::try_new_with_context(
-                context.clone(), None, recipient.clone(), 1, 1,
-                PaymentDestination::Change,
-                Some(fee_rate_sompi_per_gram), Fees::None, None, None,
-            ).map_err(|error| format!("Full-balance generator setup failed: {error}"))?;
-            let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
-                .map_err(|error| format!("Full-balance generator initialization failed: {error}"))?;
-
-            let mut pending_items = Vec::new();
-            while let Some(pending) = generator.generate_transaction()
-                .map_err(|error| format!("Full-balance generation failed: {error}"))? {
-                pending_items.push(pending);
-                if pending_items.len() > 1 {
-                    return Err("Full-balance sweep exceeds the single-transaction mass limit; no transaction was broadcast".into());
-                }
-            }
-            if pending_items.len() != 1 {
-                return Err("Rusty-Kaspa could not prepare a single full-balance transaction".into());
-            }
-            let pending = pending_items.pop().expect("exactly one pending transaction checked");
-            if !pending.is_final() {
-                return Err("Rusty-Kaspa produced a non-final transaction for a full-balance sweep".into());
-            }
-            let txid = pending.id().to_string();
-            let amount = pending.aggregate_output_value();
-            let fees = pending.fees();
-            let mass = pending.mass();
-            let inputs = pending.utxo_entries().len() as u64;
-            let input_total = pending.aggregate_input_value();
-            if amount == 0 || input_total.checked_sub(amount) != Some(fees) {
-                return Err("Native full-balance amount/fee conservation check failed".into());
-            }
-            pending.try_sign()
-                .map_err(|error| format!("Native full-balance signing failed: {error}"))?;
-            let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
-            if id == 0 {
-                return Err("Native full-balance session id exhausted".into());
-            }
-            let session = PreparedFullBalanceNative {
-                pending, network_id, client: client.clone(), processor: processor.clone(), context: context.clone(),
-            };
-            prepared_full_balance_sessions().lock()
-                .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
-                .insert(id, session);
-            Ok((id, txid, amount, fees, mass, inputs))
-        }.await;
-
-        if operation.is_err() {
-            let _ = processor.stop().await;
-            let _ = context.clear().await;
-            let _ = client.disconnect().await;
+        let inputs = mature_entries.len() as u64;
+        if inputs == 0 {
+            return Err("No mature spendable REST UTXOs are available for full-balance transfer".into());
         }
-        operation
+        let settings = GeneratorSettings::try_new_with_iterator(
+            network_id,
+            Box::new(mature_entries.into_iter()),
+            None,
+            recipient.clone(),
+            1,
+            1,
+            PaymentDestination::Change,
+            Some(fee_rate_sompi_per_gram),
+            Fees::None,
+            None,
+            None,
+        ).map_err(|error| format!("Full-balance generator setup failed: {error}"))?;
+        let generator = Generator::try_new(settings, Some(Arc::new(signer)), None)
+            .map_err(|error| format!("Full-balance generator initialization failed: {error}"))?;
+        let mut pending_items = Vec::new();
+        while let Some(pending) = generator.generate_transaction()
+            .map_err(|error| format!("Full-balance generation failed: {error}"))? {
+            pending_items.push(pending);
+            if pending_items.len() > 1 {
+                return Err("Full-balance sweep exceeds the single-transaction mass limit; no transaction was broadcast".into());
+            }
+        }
+        if pending_items.len() != 1 {
+            return Err("Rusty-Kaspa could not prepare a single full-balance transaction".into());
+        }
+        let pending = pending_items.pop().expect("exactly one pending transaction checked");
+        if !pending.is_final() {
+            return Err("Rusty-Kaspa produced a non-final transaction for a full-balance sweep".into());
+        }
+        let txid = pending.id().to_string();
+        let amount = pending.aggregate_output_value();
+        let fees = pending.fees();
+        let mass = pending.mass();
+        let input_total = pending.aggregate_input_value();
+        if amount == 0 || input_total.checked_sub(amount) != Some(fees) {
+            return Err("Native full-balance amount/fee conservation check failed".into());
+        }
+        pending.try_sign().map_err(|error| format!("Native full-balance signing failed: {error}"))?;
+        let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
+        if id == 0 { return Err("Native full-balance session id exhausted".into()); }
+        let session = PreparedFullBalanceNative { pending, network_id };
+        prepared_full_balance_sessions().lock()
+            .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
+            .insert(id, session);
+        Ok((id, txid, amount, fees, mass, inputs))
     })
 }
-
 /// Submit exactly the reviewed native transaction. The registry entry is removed
 /// before submission, making handles one-shot even when the RPC result is uncertain.
 pub fn submit_prepared_full_balance(id: u64) -> Result<String, String> {
@@ -803,9 +725,6 @@ pub fn submit_prepared_full_balance(id: u64) -> Result<String, String> {
             &txid,
         ).await
         .map_err(|error| format!("Native full-balance REST submission failed: {error}"));
-        let _ = session.processor.stop().await;
-        let _ = session.context.clear().await;
-        let _ = session.client.disconnect().await;
         result
     })
 }
@@ -817,12 +736,8 @@ pub fn cancel_prepared_full_balance(id: u64) -> Result<(), String> {
         .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
         .remove(&id)
         .ok_or_else(|| "Prepared full-balance session is missing or already consumed".to_string())?;
-    runtime()?.block_on(async move {
-        let _ = session.processor.stop().await;
-        let _ = session.context.clear().await;
-        let _ = session.client.disconnect().await;
-        Ok(())
-    })
+    drop(session);
+    Ok(())
 }
 
 #[cfg(test)]
