@@ -1879,10 +1879,29 @@ class DecentralViewModel(
                         network = networkName,
                         account = updatedAcc
                     )
+                    if (!isEvm) prewarmKaspaTransferSession(newAddress, networkName)
                     refreshTestnetWallet()
                 } catch (e: Throwable) {
                     _statusMessage.value = e.message ?: "Failed to switch network"
                 }
+            }
+        }
+    }
+
+    /**
+     * Warm the persistent native node/UTXO session off the UI thread. No keys are
+     * opened and no transaction is signed or broadcast by this operation.
+     */
+    private fun prewarmKaspaTransferSession(senderAddress: String, networkName: String) {
+        if (senderAddress.isBlank() || isEvmNetwork(networkName)) return
+        val networkId = when {
+            senderAddress.startsWith("kaspa:", ignoreCase = true) -> "mainnet"
+            networkName.contains("Testnet 11", ignoreCase = true) -> "testnet-11"
+            else -> "testnet-10"
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                CryptoUtils.prewarmKaspaTransferSession(networkId, senderAddress)
             }
         }
     }
@@ -2908,9 +2927,15 @@ class DecentralViewModel(
                         accountType = it.accountType
                     )
                 }
-                val testnetAddr = getTestnetAddressForAccount(account)
-                if (testnetAddr.isNotBlank()) {
-                    refreshKaspaWallet(testnetAddr)
+                val networkName = _selectedNetwork.value
+                val activeAddress = if (networkName.contains("Mainnet", ignoreCase = true)) {
+                    getMainnetAddressForAccount(account)
+                } else {
+                    getTestnetAddressForAccount(account)
+                }
+                if (activeAddress.isNotBlank()) {
+                    refreshKaspaWallet(activeAddress)
+                    prewarmKaspaTransferSession(activeAddress, networkName)
                     refreshKcc20Tokens()
                 }
             }
