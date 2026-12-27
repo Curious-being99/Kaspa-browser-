@@ -359,81 +359,27 @@ internal object DappPsktTransaction {
                     "KCC-20 input ${request.index}: non-zero extension_commitment requires a verified covenant adapter"
                 }
                 val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
-                val ownerHex = spendState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                val sighash = if (spendState.ownerScheme == 0x00 ||
-                    spendState.ownerScheme == 0x01 || spendState.ownerScheme == 0x02) {
-                    KaspaTransactionEngine.calcSchnorrSignatureHash(
-                        prepared.transaction, request.index, request.sighashType, utxoEntry
-                    )
-                } else null
-
-                ownerWitness = when (spendState.ownerScheme) {
-                    0x00 -> {
-                        require(spendState.owner.contentEquals(walletPublicKey)) {
-                            "KCC-20 input ${request.index} owner does not match active wallet x-only public key"
-                        }
-                        val sig = signer.signSighash(requireNotNull(sighash))
-                        require(CryptoUtils.verifySchnorrSignature(sig, requireNotNull(sighash), walletPublicKey)) {
-                            "KCC-20 input ${request.index} Schnorr signature failed local verification"
-                        }
-                        walletSigScriptHex = "41" + sig + "01"
-                        hexToBytes(sig + "01")
-                    }
-                    0x01 -> {
-                        val pub = signer.publicKeyBytes
-                        require(CryptoUtils.blake3(pub).contentEquals(spendState.owner)) {
-                            "KCC-20 input ${request.index} P2PKH-Schnorr owner hash does not match active wallet key"
-                        }
-                        val sig = signer.signSighash(requireNotNull(sighash))
-                        require(CryptoUtils.verifySchnorrSignature(sig, requireNotNull(sighash), pub)) {
-                            "KCC-20 input ${request.index} P2PKH-Schnorr signature failed local verification"
-                        }
-                        walletSigScriptHex = ""
-                        pub + hexToBytes(sig + "01")
-                    }
-                    0x02 -> {
-                        val compressedHex = signer.compressedEcdsaPublicKeyHex().lowercase()
-                        require(compressedHex.matches(Regex("02[0-9a-f]{64}|03[0-9a-f]{64}"))) {
-                            "Native ECDSA signer returned an invalid compressed public key"
-                        }
-                        val compressed = hexToBytes(compressedHex)
-                        require(CryptoUtils.blake3(compressed).contentEquals(spendState.owner)) {
-                            "KCC-20 input ${request.index} P2PKH-ECDSA owner hash does not match active wallet key"
-                        }
-                        val sig = signer.signEcdsaSighash(requireNotNull(sighash))
-                        require(sig.matches(Regex("[0-9a-fA-F]{128}"))) {
-                            "Native ECDSA signer returned an invalid compact signature"
-                        }
-                        walletSigScriptHex = ""
-                        compressed + hexToBytes(sig + "01")
-                    }
-                    0x03 -> {
-                        val matchingIndex = prepared.utxoEntries.indices.firstOrNull { idx ->
-                            val candidate = prepared.utxoEntries[idx]
-                            candidate.scriptPublicKey.version == 0 &&
-                                candidate.scriptPublicKey.script.replace(" ", "").equals("aa20$ownerHex" + "87", ignoreCase = true)
-                        } ?: throw IllegalArgumentException(
-                            "KCC-20 input ${request.index} owner_scheme 0x03 requires a co-spent input with P2SH(owner)"
-                        )
-                        require(matchingIndex in 0..255) {
-                            "KCC-20 input ${request.index} owner_scheme 0x03 input index exceeds one-byte witness range"
-                        }
-                        walletSigScriptHex = ""
-                        byteArrayOf(matchingIndex.toByte())
-                    }
-                    0x04 -> {
-                        require(prepared.utxoEntries.any { candidate ->
-                            candidate.covenantId?.trim()?.lowercase()?.removePrefix("0x") == ownerHex
-                        }) {
-                            "KCC-20 input ${request.index} owner_scheme 0x04 requires a co-spent input with covenant ID $ownerHex"
-                        }
-                        walletSigScriptHex = ""
-                        ByteArray(0)
-                    }
-                    else -> throw IllegalArgumentException(
-                        "KCC-20 input ${request.index} has unsupported owner_scheme ${spendState.ownerScheme}"
-                    )
+                require(spendState.ownerScheme == 0x00) {
+                    "KCC-20 input ${request.index}: owner_scheme ${spendState.ownerScheme} is not enabled; only 0x00 has a restricted wallet signing path"
                 }
+                require(spendState.borrowScheme == 0x00) {
+                    "KCC-20 input ${request.index}: borrow_scheme ${spendState.borrowScheme} is not enabled; borrow schemes 0x01–0x03 have no verified consensus witness"
+                }
+                require(spendState.extensionCommitment.all { it == 0.toByte() }) {
+                    "KCC-20 input ${request.index}: non-zero extension_commitment has no verified execution adapter"
+                }
+                require(spendState.owner.contentEquals(walletPublicKey)) {
+                    "KCC-20 input ${request.index} owner does not match active wallet x-only public key"
+                }
+                val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                    prepared.transaction, request.index, request.sighashType, utxoEntry
+                )
+                val sig = signer.signSighash(sighash)
+                require(CryptoUtils.verifySchnorrSignature(sig, sighash, walletPublicKey)) {
+                    "KCC-20 input ${request.index} Schnorr signature failed local verification"
+                }
+                walletSigScriptHex = "41" + sig + "01"
+                ownerWitness = hexToBytes(sig + "01")
                 // The extension commitment is a family invariant, not a zero-only flag.
                 // Check supplied peer cells and all continuations against the leader state.
                 if (!inputCov.isNullOrBlank()) {
