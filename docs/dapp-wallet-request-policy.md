@@ -1,27 +1,44 @@
-# Kaspa Browser dApp wallet bridge
+# Kaspa Browser dApp wallet signing policy
 
-## Implemented in this draft
+## Signing model
 
-- HTTPS main-frame provider injection using AndroidX WebView messaging; no `addJavascriptInterface`.
-- Per-origin connect permission and native confirmation for wallet connection.
-- Read-only account, network and public-key methods.
-- Native message-signing approval.
-- `signPskt({ txJsonString, options: { signInputs } })`: signs only requested standard P2PK inputs controlled by the active wallet, supports Safe-JSON transactions nested under `transaction`, honors only `SIGHASH_ALL`, preserves all unselected input scripts and other JSON metadata, and recalculates mass using the declared UTXO amounts.
-- `submitTransaction(txJsonString)`: requires a separate native approval and submits through the existing Kaspa wallet service.
+The wallet separates ordinary key signing from covenant witness construction.
+
+- Standard version-0 P2PK inputs are signed only when the complete locking script exactly matches the active wallet public key.
+- Covenant/P2SH inputs are never treated as ordinary P2PK inputs and are never signed by guessing from a public-key substring.
+- A dApp may provide a complete protocol-built unlocking script for a covenant input. The wallet preserves it byte-for-byte and validates the input's P2SH commitment before review/submission.
+- If the wallet must contribute a signature or construct part of a covenant witness, the request must identify a supported protocol adapter and provide that protocol's required, authenticated witness data. Unknown covenant protocols are rejected with an explicit unsupported-witness error.
+- Each P2SH input is resolved independently by transaction input index/outpoint. A redeem script or witness from one input must never be reused for another.
+- A transaction-wide redeem script is accepted only when there is exactly one P2SH input.
+- The wallet never fabricates redeem scripts, ordered arguments, state successors, covenant IDs, or authorization proofs.
+
+## dApp PSKT request contract
+
+`signPskt({ txJsonString, options: { signInputs, redeemScripts } })`
+
+- `signInputs` selects only the inputs for which the active wallet is expected to produce a key signature.
+- Each selected entry may carry its own `redeemScript` and protocol-specific witness descriptor.
+- `redeemScripts` may be an array or an object keyed by transaction input index. Every supplied script is checked against that input's P2SH locking-script commitment.
+- Covenant inputs whose complete unlocking script is already constructed by the protocol must remain in the transaction's input `signatureScript`; they must not be added to `signInputs` unless a compatible protocol adapter explicitly handles them.
+- An adapter must define its exact unlocking-script serialization, signature-hash rules, authorization checks, successor-state rules, and validation fixtures. Generic wallet code must not infer these rules from script contents.
+- Missing, ambiguous, malformed, or mismatched covenant witness data is rejected before approval or broadcast.
 
 ## Transaction safety rules
 
-- Only standard version-0 P2PK locking scripts matching the active wallet public key can be signed by this signer.
-- P2SH/covenant inputs are not blindly signed. Their scriptSig is preserved exactly, including an empty scriptSig where the protocol's transaction flow requires it. The wallet signs only the explicit funding inputs listed by the dApp.
 - Duplicate outpoints, duplicate input indexes, unsupported sighash types, malformed scripts, mismatched sender, invalid UTXO metadata, insufficient wallet fee floor and excessive transaction mass are rejected.
-- Submission separately confirms the transaction and permits non-P2PK protocol-authorized input scripts to remain unchanged. The receiving node remains the final consensus/mempool gate.
+- Existing unselected input signature scripts and transaction metadata are preserved.
+- The wallet signs only the explicitly selected inputs it can prove it controls.
+- P2SH commitment validation is performed per input. Protocol adapters must additionally validate their covenant-specific witness semantics; a matching P2SH hash alone does not prove that a covenant spend is authorized.
+- Submission separately confirms the transaction. The receiving node remains the final consensus/mempool gate; node acceptance does not replace local protocol validation.
 
-## Compatibility boundaries
+## Protocol compatibility
 
-This is a generic Kaspa PSKT signing path, not a complete protocol implementation. It can participate in KRC-20 or NFT marketplace flows when their PSKT follows the supported Safe-JSON shape and uses wallet-owned P2PK funding inputs alongside pre-authorized protocol inputs. This does not independently build or validate marketplace intent, token state, P2SH redeem scripts, covenant templates, or commit/reveal sequences. Those need protocol-specific builders and transaction-review logic.
+This shared interface is intended to support multiple covenant protocols without pretending their witness formats are interchangeable.
 
-Kasplex and Igra EVM dApps require a separate EVM account derivation/signing implementation and EIP-1193 provider. This draft does not expose `window.ethereum` or claim EVM signing compatibility.
+KCC-20 is one protocol adapter, not a generic implementation for all covenants. Other covenant families require independently reviewed adapters and conformance fixtures before the wallet can construct or sign their witnesses. Protocols that supply a complete valid unlocking script can use the pass-through path while the wallet signs separate P2PK funding inputs.
+
+Kasplex and Igra EVM dApps require a separate EVM account derivation/signing implementation and EIP-1193 provider. This wallet does not expose `window.ethereum` or claim EVM signing compatibility.
 
 ## Validation status
 
-The draft includes unit tests for selected-input signing, preserving covenant input scripts and metadata, fee-floor enforcement, submission inspection, wallet-key ownership, and duplicate outpoints. These tests have not yet been executed with Gradle in this environment. Android build, CI, device testing, testnet submission, and end-to-end KRC-20/NFT tests remain required. Do not merge until those checks pass.
+The shared signing policy and current implementation require Android build, unit tests, device testing, testnet submission, and protocol-specific end-to-end tests. Do not claim universal covenant signing compatibility until each supported adapter passes its own conformance suite and multi-input transaction tests.
