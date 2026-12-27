@@ -1398,16 +1398,31 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
         return Err("Node-selected ordinary-KAS inputs do not meet the funding reserve".into());
     }
 
-    let (transaction, entries, fee, mass) = crate::kcc20::assemble_reference_transfer_with_fee(
-        ordered_inputs,
-        &ordered_states,
-        &ordered_next_states,
-        token_output_kas_values,
-        family_id,
-        change_script,
-        fee_rate_sompi_per_gram,
-        params,
-    ).map_err(|error| format!("Node-selected KCC-20 transaction construction failed: {error:?}"))?;
+    let assembled = if ordered_states.first().is_some_and(|state| state.borrow_scheme != 0) {
+        crate::kcc20::assemble_reference_borrow_transfer_with_fee(
+            ordered_inputs,
+            &ordered_states,
+            &ordered_next_states,
+            token_output_kas_values,
+            family_id,
+            change_script,
+            fee_rate_sompi_per_gram,
+            params,
+        )
+    } else {
+        crate::kcc20::assemble_reference_transfer_with_fee(
+            ordered_inputs,
+            &ordered_states,
+            &ordered_next_states,
+            token_output_kas_values,
+            family_id,
+            change_script,
+            fee_rate_sompi_per_gram,
+            params,
+        )
+    };
+    let (transaction, entries, fee, mass) = assembled
+        .map_err(|error| format!("Node-selected KCC-20 transaction construction failed: {error:?}"))?;
 
     if entries.len() != transaction.inputs.len()
         || entries.iter().take(authenticated.len()).any(|entry| entry.covenant_id != Some(family_id))
