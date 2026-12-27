@@ -144,6 +144,26 @@ mod rest_transaction_tests {
     }
 
     #[test]
+    fn normalizes_rest_script_public_key_object_for_consensus_deserializer() {
+        use super::normalize_rest_utxo_entry;
+        use kaspa_consensus_client::UtxoEntry as RestUtxoEntry;
+        let mut entry = json!({
+            "amount": "500000000",
+            "outpoint": {"inner": {
+                "transactionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "index": 3
+            }},
+            "scriptPublicKey": {"version": "0", "scriptPublicKey": "20abcdef"},
+            "blockDaaScore": "123",
+            "isCoinbase": false
+        });
+        normalize_rest_utxo_entry(&mut entry, 0).unwrap();
+        let decoded: RestUtxoEntry = serde_json::from_value(entry).unwrap();
+        assert_eq!(decoded.script_public_key.version(), 0);
+        assert_eq!(decoded.script_public_key.script(), &[0x20, 0xab, 0xcd, 0xef]);
+    }
+
+    #[test]
     fn rejects_invalid_or_overflowing_rest_utxo_integer_strings() {
         use super::normalize_rest_utxo_entry;
         let mut invalid = json!({"amount": "89.9"});
@@ -250,6 +270,14 @@ fn normalize_rest_utxo_entry(
     if let Some(script) = object.get_mut(script_key) {
         if let Some(script_object) = script.as_object_mut() {
             normalize_rest_utxo_integer(script_object, "version", row_index)?;
+            // Kaspa REST names the script hex field scriptPublicKey, while
+            // rusty-kaspa ScriptPublicKey's map deserializer expects script.
+            // Accept both documented REST and consensus-client spellings.
+            if !script_object.contains_key("script") {
+                if let Some(hex) = script_object.remove("scriptPublicKey") {
+                    script_object.insert("script".to_string(), hex);
+                }
+            }
         }
     }
     Ok(())
