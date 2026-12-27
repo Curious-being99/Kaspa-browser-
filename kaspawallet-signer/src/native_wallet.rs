@@ -10,7 +10,7 @@ use kaspa_rpc_core::RpcTransaction;
 use kaspa_wallet_core::{
     tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PendingTransaction},
     utxo::{
-        Maturity, NetworkParams, UtxoContext, UtxoContextBinding, UtxoEntryReference,
+        Maturity, NetworkParams, UtxoEntryReference,
         UtxoEntryReferenceExtension,
     },
 };
@@ -1350,9 +1350,9 @@ pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
 }
 
 /// Complete native prepare operation for the reference-template KCC-20 path.
-/// It consumes the builder's exact node-selected inputs and retained RPC
-/// connection, signs every token/funding input, converges fees, runs consensus
-/// scripts, and only then registers the reviewed transaction. It never broadcasts.
+/// It consumes the builder's exact REST-selected inputs, signs every token/funding
+/// input, converges fees, runs consensus scripts, and only then registers the
+/// reviewed transaction. It never broadcasts.
 /// Compatibility wrapper for callers that do not already own a discovery session.
 pub fn prepare_node_selected_kcc20_reference_transfer(
     signer: &NativeKaspaSigner,
@@ -1395,7 +1395,6 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         unsigned_tx,
         entries,
         selected_inputs,
-        client,
         network_id,
         _builder_fee,
         _builder_mass,
@@ -1436,7 +1435,6 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         ) {
             Ok(value) => value,
             Err(error) => {
-                let _ = runtime()?.block_on(client.disconnect());
                 return Err(format!("KCC-20 native signing/finalization failed: {error:?}"));
             }
         };
@@ -1445,7 +1443,6 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         signed_tx,
         entries,
         selected_inputs,
-        client.clone(),
         network_id,
         family_id,
         signer.address().clone(),
@@ -1456,10 +1453,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         final_mass,
     ) {
         Ok((prepared_id, txid)) => Ok((prepared_id, txid, final_fee, final_mass)),
-        Err(error) => {
-            let _ = runtime()?.block_on(client.disconnect());
-            Err(error)
-        }
+        Err(error) => Err(error)
     }
 }
 
