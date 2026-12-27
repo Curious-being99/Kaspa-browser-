@@ -518,11 +518,13 @@ object Kcc20ReferenceProtocol {
         )
     }
 
-    /** KCC-1 signed-magnitude little-endian threshold, clamped to zero by KCC-20. */
-    fun effectiveBorrowThreshold(guard: ByteArray): BigInteger {
+    /**
+     * Decode the first eight borrow_guard bytes using KCC-1 signed-magnitude int8.
+     * This is a decoding primitive only; it does not authorize or construct a borrow spend.
+     */
+    fun decodeBorrowThreshold(guard: ByteArray): BigInteger {
         require(guard.size == 32) { "borrow_guard must be exactly 32 bytes" }
-        val decoded = decodeInt8(guard.copyOfRange(0, 8))
-        return decoded.max(BigInteger.ZERO)
+        return decodeInt8(guard.copyOfRange(0, 8))
     }
 
     /** Delegator ABI has no path byte: push owner witness, dispatch tag, program. */
