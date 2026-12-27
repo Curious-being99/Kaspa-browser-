@@ -1,6 +1,6 @@
 //! Native ordinary-KAS transfer pipeline backed exclusively by Rusty-Kaspa v2.3.0.
-//! RPC notifications and the official UtxoProcessor own UTXO state and coinbase
-//! maturity. The official Generator owns selection, mass and fee calculation.
+//! REST snapshots supply UTXOs and DAA; Rusty-Kaspa native code owns maturity,
+//! transaction generation, signing, validation and REST submission.
 use std::{collections::HashMap, str::FromStr, sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}}, time::Duration};
 
 use kaspa_addresses::Address;
@@ -371,86 +371,7 @@ pub fn prewarm_transfer_session(network_id: &str, sender_address: &str) -> Resul
     Ok(())
 }
 
-/// This is intentionally the same session used by transaction preparation, so the
-/// prewarm call does not create a second connection or a separate UTXO cache.
-pub fn prewarm_transfer_session(network_id: &str, sender_address: &str) -> Result<(), String> {
-    let network = NetworkId::from_str(network_id)
-        .map_err(|error| format!("Invalid network id for transfer prewarm: {error}"))?;
-    let sender = Address::try_from(sender_address)
-        .map_err(|error| format!("Invalid sender address for transfer prewarm: {error}"))?;
-    runtime()?.block_on(async {
-        wallet_session(network, &sender).await.map(|_| ())
-    })
-}
 
-/// Resolve a fresh public wRPC endpoint for the selected network and connect
-/// directly to that endpoint. This avoids repeatedly asking the client to reuse
-/// a failed resolver selection while retaining the official Rusty-Kaspa RPC path.
-async fn connect_public_kaspa(
-    client: &KaspaRpcClient,
-    expected_network: NetworkId,
-    operation: &str,
-) -> Result<(), String> {
-    const ATTEMPTS: u32 = 4;
-    let mut last_error = String::from("public resolver returned no usable node");
-
-    for attempt in 1..=ATTEMPTS {
-        let endpoint = match Resolver::default()
-            .get_url(WrpcEncoding::Borsh, expected_network)
-            .await
-        {
-            Ok(url) if url.starts_with("ws://") || url.starts_with("wss://") => url,
-            Ok(url) => {
-                last_error = format!("resolver returned an unsupported wRPC URL: {url}");
-                if attempt < ATTEMPTS {
-                    tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
-                }
-                continue;
-            }
-            Err(error) => {
-                last_error = format!("Kaspa public resolver failed: {error}");
-                if attempt < ATTEMPTS {
-                    tokio::time::sleep(Duration::from_millis(400 * u64::from(attempt))).await;
-                }
-                continue;
-            }
-        };
-
-        let result = tokio::time::timeout(
-            Duration::from_secs(25),
-            client.connect(Some(ConnectOptions {
-                url: Some(endpoint.clone()),
-                block_async_connect: true,
-                connect_timeout: Some(Duration::from_secs(20)),
-                strategy: ConnectStrategy::Fallback,
-                ..Default::default()
-            })),
-        ).await;
-
-        match result {
-            Ok(Ok(_)) => {
-                match tokio::time::timeout(Duration::from_secs(15), client.get_server_info()).await {
-                    Ok(Ok(info)) if info.network_id == expected_network && info.is_synced => return Ok(()),
-                    Ok(Ok(info)) if info.network_id != expected_network => {
-                        last_error = format!("resolved node {endpoint} is on {:?}, expected {:?}", info.network_id, expected_network);
-                    }
-                    Ok(Ok(_)) => last_error = format!("resolved node {endpoint} is not synchronized"),
-                    Ok(Err(error)) => last_error = format!("wRPC receive channel failed at {endpoint}: {error}"),
-                    Err(_) => last_error = format!("server-info request timed out at {endpoint}"),
-                }
-            }
-            Ok(Err(error)) => last_error = format!("wRPC connection failed at {endpoint}: {error}"),
-            Err(_) => last_error = format!("wRPC connection timed out at {endpoint}"),
-        }
-
-        let _ = client.disconnect().await;
-        if attempt < ATTEMPTS {
-            tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt))).await;
-        }
-    }
-
-    Err(format!("{operation}: unable to connect to a synchronized public Kaspa wRPC node after {ATTEMPTS} fresh resolver selections: {last_error}"))
-}
 
 /// Create, sign and submit an ordinary KAS transfer. Returns final transaction id,
 /// total generator fees and total generator mass.
@@ -985,7 +906,7 @@ pub fn discover_kcc20_spend_inputs(
 }
 
 /// Revalidate every selected KCC-20 input against a fresh synchronized
-/// UtxoProcessor snapshot and the node's current address UTXO response.
+/// fresh REST UTXO and DAA snapshots.
 /// This must be called immediately before a prepared transaction is submitted.
 pub fn revalidate_kcc20_spend_inputs(
     signer: &NativeKaspaSigner,
@@ -1272,7 +1193,6 @@ pub fn build_node_selected_kcc20_reference_transfer(
     kaspa_consensus_core::tx::Transaction,
     Vec<UtxoEntry>,
     Vec<NativeKcc20SpendInput>,
-    Arc<KaspaRpcClient>,
     NetworkId,
     u64,
     u64,
@@ -1300,7 +1220,6 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
     kaspa_consensus_core::tx::Transaction,
     Vec<UtxoEntry>,
     Vec<NativeKcc20SpendInput>,
-    Arc<KaspaRpcClient>,
     NetworkId,
     u64,
     u64,
