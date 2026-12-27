@@ -188,6 +188,12 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativeKaspaCompressedEcdsaPublicKey(handle: Long): String
+
+    @JvmStatic
+    private external fun nativeKaspaSignEcdsaSighash(handle: Long, sighash32: ByteArray): String
+
+    @JvmStatic
     private external fun nativeKaspaSignPersonalMessage(
         handle: Long,
         messageBytes: ByteArray
@@ -1499,6 +1505,8 @@ object CryptoUtils {
         val publicKeyHex: String
         val kaspaAddress: String
         fun signSighash(sighash32: ByteArray): String
+        fun compressedEcdsaPublicKeyHex(): String
+        fun signEcdsaSighash(sighash32: ByteArray): String
         fun signPersonalMessage(messageBytes: ByteArray): String
     }
 
@@ -1629,6 +1637,19 @@ object CryptoUtils {
                     val signed = nativeKaspaSignSighash(session, sighash32)
                     if (signed.startsWith("OK:")) return signed.substring(3)
                     throw IllegalStateException(signed.removePrefix("ERR:"))
+                }
+                override fun compressedEcdsaPublicKeyHex(): String {
+                    check(!closed) { "Native signer session is closed" }
+                    val result = nativeKaspaCompressedEcdsaPublicKey(session)
+                    if (result.startsWith("OK:")) return result.substring(3)
+                    throw IllegalStateException(result.removePrefix("ERR:"))
+                }
+                override fun signEcdsaSighash(sighash32: ByteArray): String {
+                    check(!closed) { "Native signer session is closed" }
+                    require(sighash32.size == 32) { "ECDSA sighash must be exactly 32 bytes" }
+                    val result = nativeKaspaSignEcdsaSighash(session, sighash32)
+                    if (result.startsWith("OK:")) return result.substring(3)
+                    throw IllegalStateException(result.removePrefix("ERR:"))
                 }
                 override fun signPersonalMessage(messageBytes: ByteArray): String {
                     check(!closed) { "Native signer session is closed" }
