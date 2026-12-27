@@ -117,6 +117,31 @@ mod rest_transaction_tests {
     }
 
     #[test]
+    fn normalizes_rest_flat_outpoint_to_rusty_kaspa_serde_wrapper() {
+        let mut entry = json!({
+            "amount": "500000000",
+            "outpoint": {
+                "transactionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "index": 3
+            },
+            "scriptPublicKey": "000020abcdef",
+            "blockDaaScore": "123",
+            "isCoinbase": false
+        });
+        let object = entry.as_object_mut().unwrap();
+        let outpoint = object.get_mut("outpoint").unwrap();
+        let fields = outpoint.as_object().unwrap();
+        let transaction_id = fields.get("transactionId").unwrap().clone();
+        let index = fields.get("index").unwrap().clone();
+        *outpoint = json!({"inner": {"transactionId": transaction_id, "index": index}});
+        assert_eq!(entry["outpoint"]["inner"]["index"], 3);
+        assert_eq!(
+            entry["outpoint"]["inner"]["transactionId"],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+    }
+
+    #[test]
     fn rejects_invalid_or_overflowing_rest_utxo_integer_strings() {
         use super::normalize_rest_utxo_entry;
         let mut invalid = json!({"amount": "89.9"});
@@ -280,6 +305,30 @@ async fn fetch_rest_wallet_snapshot(
             let outpoint = row.get("outpoint")
                 .cloned().ok_or_else(|| format!("REST UTXO row {index} is missing outpoint"))?;
             object.insert("outpoint".to_string(), outpoint);
+        }
+        // Kaspa REST returns TransactionOutpoint as the flat public shape
+        // { transactionId, index }. Rusty-Kaspa's consensus-client serde
+        // wrapper is TransactionOutpoint { inner: { transactionId, index } }.
+        // Convert only this known wire-format boundary; never alter the
+        // transaction ID or output index.
+        if let Some(outpoint) = object.get_mut("outpoint") {
+            if let Some(fields) = outpoint.as_object_mut() {
+                if !fields.contains_key("inner") {
+                    let transaction_id = fields.get("transactionId")
+                        .or_else(|| fields.get("transaction_id")).cloned()
+                        .ok_or_else(|| format!("REST UTXO row {index} outpoint is missing transactionId"))?;
+                    let output_index = fields.get("index").cloned()
+                        .ok_or_else(|| format!("REST UTXO row {index} outpoint is missing index"))?;
+                    *outpoint = serde_json::json!({
+                        "inner": {
+                            "transactionId": transaction_id,
+                            "index": output_index
+                        }
+                    });
+                }
+            } else {
+                return Err(format!("REST UTXO row {index} outpoint is not an object"));
+            }
         }
         if !object.contains_key("address") {
             if let Some(owner) = row.get("address") {
