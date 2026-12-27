@@ -490,7 +490,7 @@ object Kcc20ReferenceProtocol {
         program: ByteArray
     ): ByteArray {
         require(nextStates.isNotEmpty()) { "transfer needs at least one next state" }
-        require(ownerWitness.isNotEmpty()) { "KCC-20 owner witness is missing" }
+        // Scheme 0x04 legitimately has an empty owner witness; path 0x00 remains present.
         val witness = KbKcc20ScriptCodec.concat(byteArrayOf(0x00), ownerWitness)
         return KbKcc20ScriptCodec.concat(
             transferArgs(nextStates),
