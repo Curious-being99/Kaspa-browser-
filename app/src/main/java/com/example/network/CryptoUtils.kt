@@ -1505,8 +1505,10 @@ object CryptoUtils {
         val publicKeyHex: String
         val kaspaAddress: String
         fun signSighash(sighash32: ByteArray): String
-        fun compressedEcdsaPublicKeyHex(): String
-        fun signEcdsaSighash(sighash32: ByteArray): String
+        fun compressedEcdsaPublicKeyHex(): String =
+            throw UnsupportedOperationException("This signer does not expose native ECDSA covenant signing")
+        fun signEcdsaSighash(sighash32: ByteArray): String =
+            throw UnsupportedOperationException("This signer does not support native ECDSA covenant sighashes")
         fun signPersonalMessage(messageBytes: ByteArray): String
     }
 
