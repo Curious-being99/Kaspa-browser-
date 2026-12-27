@@ -488,9 +488,15 @@ internal object DappPsktTransaction {
                     )
                 }
                 assembledBytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-            } else if (p2shHash != null && redeemHex != null) {
-                walletSigScriptHex + pushDataScript(redeemHex)
             } else {
+                // Do not treat an arbitrary P2SH redeem program as a wallet
+                // P2PKH spend. The P2SH commitment authenticates the program
+                // bytes, not the authorization semantics of that program.
+                // Until a fixture-backed adapter is wired into this exact
+                // signing path, every unrecognized P2SH covenant must fail closed.
+                require(p2shHash == null) {
+                    "P2SH input ${request.index} has no integrated, verified covenant adapter; refusing generic signature-plus-redeemScript construction"
+                }
                 walletSigScriptHex
             }
 
