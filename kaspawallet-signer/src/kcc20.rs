@@ -1421,34 +1421,68 @@ pub fn sign_reprice_and_validate_reference_transfer(
 
 /// Finalize a borrowed KCC-20 transfer entirely in native Rust.
 ///
-/// The transaction must already contain the final inputs, continuation outputs,
-/// funding change output (last output), and verified UTXO entries. The borrow
-/// leader input is signed from the actual transaction after outputs are fixed.
-/// If the measured final witness changes the required fee, the change output is
-/// adjusted and the leader is re-signed against the revised transaction.
-/// All other inputs must already contain their final valid unlocking scripts.
+/// Inputs are ordered with the borrowed receive cell as token input zero,
+/// remaining token cells next, and ordinary wallet funding inputs last.
+/// Every signature is regenerated after every fee/change adjustment because
+/// all authorization paths use SIGHASH_ALL. The borrowed authorization key is
+/// independent from the sender's owner/funding key.
 pub fn sign_reprice_and_validate_borrow_transfer(
     mut transaction: Transaction,
     entries: Vec<UtxoEntry>,
     signer: &crate::native_signer::NativeKaspaSigner,
-    leader_input_index: usize,
-    borrow_scheme: u8,
-    borrow_guard: &[u8; 32],
-    next_borrow_guard: Option<&[u8; 32]>,
+    borrow_signer: Option<&crate::native_signer::NativeKaspaSigner>,
+    token_input_states: &[Kcc20State],
     next_states: &[Kcc20State],
-    authenticated_program: &[u8],
+    authenticated_programs: &[Vec<u8>],
+    next_borrow_guard: Option<&[u8; 32]>,
     fee_rate_sompi_per_gram: u64,
     params: &kaspa_consensus_core::config::params::Params,
 ) -> Result<(Transaction, u64, u64)> {
+    let token_count = token_input_states.len();
     if fee_rate_sompi_per_gram == 0
+        || token_count == 0
+        || token_count > DEFAULT_MAX_TOKEN_INPUTS
+        || authenticated_programs.len() != token_count
         || entries.len() != transaction.inputs.len()
-        || leader_input_index >= transaction.inputs.len()
-        || transaction.outputs.is_empty()
-        || transaction.outputs.last().map(|output| output.value).unwrap_or(0) == 0
-        || transaction.inputs.iter().any(|input| input.signature_script.is_empty())
+        || transaction.inputs.len() <= token_count
+        || next_states.is_empty()
+        || next_states.len() > DEFAULT_MAX_TOKEN_OUTPUTS
+        || transaction.outputs.len() != next_states.len() + 1
     {
         return Err(Kcc20Error::InvalidInputCount);
     }
+
+    // Every program is independently authenticated against its own selected
+    // input. The first token input is the borrowed leader; all others delegate.
+    for (index, (state, program)) in token_input_states.iter()
+        .zip(authenticated_programs.iter()).enumerate()
+    {
+        validate_state(state)?;
+        let program_state = verify_reference_program_bytes(program)?;
+        if &program_state != state || entries[index].covenant_id.is_none() {
+            return Err(Kcc20Error::InvalidProgram);
+        }
+    }
+    let leader = &token_input_states[0];
+    if leader.borrow_scheme == 0 {
+        return Err(Kcc20Error::BorrowDisabled);
+    }
+    if !matches!(leader.borrow_scheme, 0x01..=0x03) {
+        return Err(Kcc20Error::UnsupportedBorrowScheme(leader.borrow_scheme));
+    }
+    if matches!(leader.borrow_scheme, 0x02 | 0x03) && borrow_signer.is_none() {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    if (leader.borrow_scheme == 0x03) != next_borrow_guard.is_some() {
+        return Err(Kcc20Error::InvalidWitness);
+    }
+    validate_normal_transition(
+        token_input_states,
+        next_states,
+        DEFAULT_MAX_TOKEN_INPUTS,
+        DEFAULT_MAX_TOKEN_OUTPUTS,
+    )?;
+
     let input_total = entries.iter().try_fold(0u64, |sum, entry| {
         sum.checked_add(entry.amount).ok_or(Kcc20Error::InvalidStorageMass)
     })?;
@@ -1456,65 +1490,118 @@ pub fn sign_reprice_and_validate_borrow_transfer(
         .iter().try_fold(0u64, |sum, output| {
             sum.checked_add(output.value).ok_or(Kcc20Error::InvalidStorageMass)
         })?;
+    if transaction.outputs[0].value < entries[0].amount {
+        return Err(Kcc20Error::BorrowedOutputKasReduced);
+    }
 
-    // Re-sign after every fee adjustment because SIGHASH_ALL commits to outputs.
-    for _ in 0..8 {
+    for _ in 0..12 {
+        // No old signature survives a fee iteration. All SIGHASH_ALL
+        // signatures must commit to the same final outputs.
+        for input in &mut transaction.inputs {
+            input.signature_script.clear();
+        }
+
+        let leader_signer = borrow_signer.unwrap_or(signer);
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
-            &transaction,
-            entries.clone(),
+            &transaction, entries.clone()
         );
-        let (unlocking_script, borrow_witness) = signer
+        let (leader_script, borrow_witness) = leader_signer
             .sign_kcc20_borrow_input(
                 &populated,
-                leader_input_index,
-                borrow_scheme,
-                borrow_guard,
+                0,
+                leader.borrow_scheme,
+                &leader.borrow_guard,
                 next_borrow_guard,
                 next_states,
-                authenticated_program,
+                &authenticated_programs[0],
             )
             .map_err(|_| Kcc20Error::InvalidWitness)?;
-        let leader_state = verify_reference_program_bytes(authenticated_program)?;
-        if next_states.len() != 1 || transaction.outputs.len() < 2 {
-            return Err(Kcc20Error::InvalidOutputCount);
-        }
         validate_borrowed_receive(
-            &leader_state,
+            leader,
             &next_states[0],
             &borrow_witness,
             transaction.outputs[0].value,
-            entries[leader_input_index].amount,
+            entries[0].amount,
         )?;
-        transaction.inputs[leader_input_index].signature_script = unlocking_script;
+        transaction.inputs[0].signature_script = leader_script;
+
+        // Verify the borrow authorization cryptographically against the
+        // exact populated transaction, independently of later VM execution.
+        if leader.borrow_scheme == 0x02 {
+            verify_kcc20_sighash_all(
+                &kaspa_consensus_core::tx::PopulatedTransaction::new(
+                    &transaction, entries.clone()
+                ),
+                0,
+                &leader.borrow_guard,
+                &borrow_witness[1..66],
+            )?;
+        } else if leader.borrow_scheme == 0x03 {
+            let one_time_pubkey: [u8; 32] = borrow_witness[33..65]
+                .try_into().map_err(|_| Kcc20Error::InvalidWitness)?;
+            verify_kcc20_sighash_all(
+                &kaspa_consensus_core::tx::PopulatedTransaction::new(
+                    &transaction, entries.clone()
+                ),
+                0,
+                &one_time_pubkey,
+                &borrow_witness[65..130],
+            )?;
+        }
+
+        // Every remaining token input still proves its own owner authorization.
+        for index in 1..token_count {
+            let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction, entries.clone()
+            );
+            let script = signer.sign_kcc20_reference_delegator_input(
+                &populated,
+                index,
+                token_input_states[index].owner_scheme,
+                &token_input_states[index].owner,
+                &authenticated_programs[index],
+            ).map_err(|_| Kcc20Error::InvalidWitness)?;
+            transaction.inputs[index].signature_script = script;
+        }
+
+        // Ordinary funding inputs are signed by the sender's wallet key.
+        for index in token_count..transaction.inputs.len() {
+            let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+                &transaction, entries.clone()
+            );
+            let script = signer.sign_kcc20_funding_input(&populated, index)
+                .map_err(|_| Kcc20Error::InvalidWitness)?;
+            transaction.inputs[index].signature_script = script;
+        }
 
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
-            &transaction,
-            entries.clone(),
+            &transaction, entries.clone()
         );
         let (mass, _compute_mass, storage_mass, relay_fee) =
             calculate_kcc20_consensus_mass_and_fee(&transaction, &populated, params)?;
-        let required_fee = mass
-            .checked_mul(fee_rate_sompi_per_gram)
-            .ok_or(Kcc20Error::InvalidStorageMass)?
-            .max(relay_fee);
-        let current_fee = input_total
-            .checked_sub(fixed_output_total)
-            .and_then(|value| value.checked_sub(transaction.outputs.last().unwrap().value))
+        let required_fee = mass.checked_mul(fee_rate_sompi_per_gram)
+            .ok_or(Kcc20Error::InvalidStorageMass)?.max(relay_fee);
+        let current_fee = input_total.checked_sub(fixed_output_total)
+            .and_then(|value| value.checked_sub(transaction.outputs.last()?.value))
             .ok_or(Kcc20Error::InvalidStorageMass)?;
 
         if current_fee != required_fee {
-            // The other inputs are already signed by the caller. Changing the
-            // change output here would invalidate their SIGHASH_ALL signatures.
-            // Require the caller to rebuild/re-sign the complete transaction
-            // with the converged fee rather than silently leaving stale scripts.
-            return Err(Kcc20Error::InvalidStorageMass);
+            let change = input_total.checked_sub(fixed_output_total)
+                .and_then(|value| value.checked_sub(required_fee))
+                .filter(|value| *value > 0)
+                .ok_or(Kcc20Error::InvalidStorageMass)?;
+            transaction.outputs.last_mut()
+                .ok_or(Kcc20Error::InvalidStorageMass)?.value = change;
+            continue;
         }
+
         transaction.set_storage_mass(storage_mass);
         transaction.finalize();
         let final_populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
-            &transaction,
-            entries,
+            &transaction, entries.clone()
         );
+        // Rusty-Kaspa's script engine executes every token, covenant and funding
+        // input using the exact node-derived previous-output entries.
         execute_kcc20_transaction_scripts(&final_populated)?;
         return Ok((transaction, required_fee, mass));
     }
