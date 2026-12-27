@@ -41,6 +41,7 @@ pub enum Kcc20Error {
     AmountNotConserved,
     InvalidWitness,
     BorrowDisabled,
+    UnsupportedExtensionCommitment,
     BorrowThresholdNotExceeded,
     BorrowedStateChanged,
     BorrowGuardMismatch,
@@ -298,9 +299,16 @@ pub fn validate_normal_transition(
 ) -> Result<()> {
     validate_family_counts(inputs.len(), outputs.len(), max_inputs, max_outputs)?;
     for state in inputs.iter().chain(outputs.iter()) { validate_state(state)?; }
-    let commitment = inputs[0].extension_commitment;
-    if inputs.iter().chain(outputs.iter()).any(|s| s.extension_commitment != commitment) {
-        return Err(Kcc20Error::ExtensionMismatch);
+    // This is the normal (non-borrow) transfer path. Borrow schemes require
+    // their own witness, transition rules and native prepare/review/submit
+    // integration; never route them through ordinary owner authorization.
+    if inputs.iter().chain(outputs.iter()).any(|state| state.borrow_scheme != 0) {
+        return Err(Kcc20Error::BorrowDisabled);
+    }
+    // The wallet has no extension-specific executor yet. Equality/preservation
+    // alone is not authorization to spend a token with an active extension.
+    if inputs.iter().chain(outputs.iter()).any(|state| state.extension_commitment != [0u8; 32]) {
+        return Err(Kcc20Error::UnsupportedExtensionCommitment);
     }
     let input_total = inputs.iter().try_fold(0u64, |sum, s| sum.checked_add(s.amount))
         .ok_or(Kcc20Error::InvalidAmount)?;
@@ -522,6 +530,29 @@ mod tests {
         let inputs = [state(1000, 1)];
         let outputs = [state(1001, 2)];
         assert_eq!(validate_normal_transition(&inputs, &outputs, 3, 3), Err(Kcc20Error::AmountNotConserved));
+    }
+
+    #[test]
+    fn normal_transfer_rejects_borrow_schemes_without_borrow_path() {
+        let mut input = state(1000, 1);
+        input.borrow_scheme = 0x01;
+        let output = state(1000, 2);
+        assert_eq!(
+            validate_normal_transition(&[input], &[output], 3, 3),
+            Err(Kcc20Error::BorrowDisabled)
+        );
+    }
+
+    #[test]
+    fn normal_transfer_rejects_active_extension_without_executor() {
+        let mut input = state(1000, 1);
+        input.extension_commitment = [0x42; 32];
+        let mut output = state(1000, 2);
+        output.extension_commitment = [0x42; 32];
+        assert_eq!(
+            validate_normal_transition(&[input], &[output], 3, 3),
+            Err(Kcc20Error::UnsupportedExtensionCommitment)
+        );
     }
 
     #[test]
