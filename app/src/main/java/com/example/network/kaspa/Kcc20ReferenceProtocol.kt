@@ -501,24 +501,6 @@ object Kcc20ReferenceProtocol {
     }
 
     /**
-     * Borrowed-receive leader ABI. The witness is exactly path byte 0x01 followed
-     * by the KCC-20 borrow-scheme witness; no owner signature is inserted here.
-     */
-    fun leaderScriptWithBorrowWitness(
-        nextStates: List<CellState>,
-        borrowWitness: ByteArray,
-        program: ByteArray
-    ): ByteArray {
-        require(nextStates.isNotEmpty()) { "borrowed receive needs next_states[0]" }
-        return KbKcc20ScriptCodec.concat(
-            transferArgs(nextStates),
-            pushMinimal(KbKcc20ScriptCodec.concat(byteArrayOf(0x01), borrowWitness)),
-            KbKcc20ScriptCodec.hexToBytes("04$TAG_TRANSFER"),
-            pushMinimal(program)
-        )
-    }
-
-    /**
      * Decode the first eight borrow_guard bytes using KCC-1 signed-magnitude int8.
      * This is a decoding primitive only; it does not authorize or construct a borrow spend.
      */
