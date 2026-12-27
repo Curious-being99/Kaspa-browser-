@@ -10,10 +10,10 @@ registered.
 |---|---|---|
 | State decode/encode (145-byte layout) | Implemented in `Kcc20ReferenceProtocol`; must remain covered by guide vectors | Keep round-trip and byte-exact vectors |
 | Normal transfer, owner 0x00, borrow 0x00 | Restricted implementation exists | Enable only with Rusty-Kaspa consensus-engine fixture pass |
-| Owner 0x01 P2PKH Schnorr | Witness branch exists, but guide §10 explicitly says spending is not established | Do not enable until reference-contract vectors prove key hashing, sighash, witness and failure cases |
-| Owner 0x02 P2PKH ECDSA | Witness branch exists, but guide §10 explicitly says spending is not established | Do not enable until exact ECDSA sighash/DER-or-compact encoding and engine fixtures pass |
-| Owner 0x03 P2SH | Co-spend index branch exists, but guide §10 explicitly says spending is not established | Do not enable until per-input redeem-script and covenant-engine fixtures pass |
-| Owner 0x04 covenant ID | Co-spend presence branch exists | Do not treat presence alone as proof that the owning covenant authorizes the transaction; require owning-program execution fixtures |
+| Owner 0x01 P2PKH Schnorr | Not enabled; prior speculative witness branch removed | Requires pinned reference-contract vectors for key hashing, sighash, witness and failure cases |
+| Owner 0x02 P2PKH ECDSA | Not enabled; prior speculative witness branch removed | Requires exact ECDSA sighash/DER-or-compact encoding and engine fixtures |
+| Owner 0x03 P2SH | Not enabled; prior speculative co-spend branch removed | Requires per-input redeem-script and covenant-engine fixtures |
+| Owner 0x04 covenant ID | Not enabled; co-spend presence alone is insufficient authorization | Requires owning-program execution fixtures proving the co-spend authorizes this exact transaction |
 | Borrow path 0x01; borrow schemes 0x01–0x03 | Not implemented/verified | Reject before signing; no inferred threshold, key, or hash-chain semantics |
 | Non-zero extension commitment | Family-equality checks exist; extension execution semantics are not established | Reject until the extension program, commitment provenance, and execution fixtures are supplied |
 | Mint/TokenSeed/PublicMint and other KCC-20 entries | Not established by the current guide | Unsupported; no generic transfer adapter may claim them |
@@ -21,8 +21,7 @@ registered.
 The repository guide's §10 explicitly lists borrow-path spending, owner-scheme
 spending 0x01–0x03, non-zero extension commitments, PublicMint/TokenSeed and
 minter programs as not established. The wallet must remain fail-closed for those
-paths. The existence of partial Kotlin witness branches is not evidence of
-consensus-valid spending.
+paths. Partial witness construction is not evidence of consensus-valid spending. The dApp structured signing path now rejects owner schemes 0x01–0x04 until their protocol-specific fixtures and consensus-engine execution exist.
 
 ## Other covenant protocols
 
