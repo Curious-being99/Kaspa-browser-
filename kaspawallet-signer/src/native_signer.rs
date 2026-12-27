@@ -45,11 +45,12 @@ impl SignerT for NativeKaspaSigner {
 
 
 impl NativeKaspaSigner {
-    /// KCC-20's keyed PublicKeyHash domain: ASCII `PublicKeyHash` followed by 19 zero bytes.
+    /// KCC-20 reference-contract P2PKH: plain BLAKE3(public_key).
+    ///
+    /// Do not use BLAKE3 keyed mode or a domain prefix here: the deployed
+    /// reference contract's `p2pkh_hash` is exactly `blake3(public_key)`.
     fn kcc20_public_key_hash(public_key: &[u8]) -> [u8; 32] {
-        let mut domain = [0u8; 32];
-        domain[..13].copy_from_slice(b"PublicKeyHash");
-        *blake3::keyed_hash(&domain, public_key).as_bytes()
+        *blake3::hash(public_key).as_bytes()
     }
 
     /// Build the owner authorization required by KCC-20's five owner schemes.
