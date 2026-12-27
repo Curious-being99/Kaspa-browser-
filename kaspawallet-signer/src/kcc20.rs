@@ -346,6 +346,7 @@ pub fn validate_borrowed_token_transition(
         || successor.owner_scheme != leader.owner_scheme
         || successor.borrow_scheme != leader.borrow_scheme
         || successor.extension_commitment != leader.extension_commitment
+        || (leader.borrow_scheme != 0x03 && successor.borrow_guard != leader.borrow_guard)
     {
         return Err(Kcc20Error::BorrowedStateChanged);
     }
@@ -357,6 +358,9 @@ pub fn validate_borrowed_token_transition(
     let delta = successor.amount.checked_sub(leader.amount)
         .filter(|delta| *delta > 0)
         .ok_or(Kcc20Error::BorrowThresholdNotExceeded)?;
+    if leader.borrow_scheme == 0x01 && delta <= effective_threshold(&leader.borrow_guard) {
+        return Err(Kcc20Error::BorrowThresholdNotExceeded);
+    }
     let input_total = inputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
         .ok_or(Kcc20Error::InvalidAmount)?;
     let output_total = outputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
