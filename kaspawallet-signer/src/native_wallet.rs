@@ -870,44 +870,34 @@ pub fn fetch_authenticated_kcc20_reference_cell_from_node(
     if program.is_empty() || transaction_id_text.trim().is_empty() {
         return Err("KCC-20 reference program and outpoint are required".into());
     }
+    let transaction_id = transaction_id_text.trim().to_ascii_lowercase();
 
     runtime()?.block_on(async move {
-        let client = Arc::new(KaspaRpcClient::new(
-            WrpcEncoding::Borsh, None, Some(Resolver::default()), Some(network_id), None,
-        ).map_err(|error| format!("Unable to create reference-cell wRPC client: {error}"))?);
-        connect_public_kaspa(&client, network_id, "KCC-20 reference-cell authentication").await?;
+        // The candidate outpoint is only a locator. Its UTXO metadata and
+        // covenant binding are always taken from the selected network's REST API.
+        let (_daa_score, entries) = fetch_rest_wallet_snapshot(network_id, &token_address).await?;
+        let candidate = entries.into_iter().find(|entry| {
+            entry.utxo.outpoint.transaction_id().to_string().eq_ignore_ascii_case(&transaction_id)
+                && entry.utxo.outpoint.index() == output_index
+                && entry.utxo.address.as_ref() == Some(&token_address)
+        }).ok_or_else(|| {
+            "Reference-cell outpoint is not currently unspent at the supplied address according to Kaspa REST".to_string()
+        })?;
 
-        let result = async {
-            let info = client.get_server_info().await
-                .map_err(|error| format!("Unable to verify reference-cell node: {error}"))?;
-            if !info.is_synced || info.network_id != network_id {
-                return Err("Reference-cell node is unsynchronized or on the wrong network".into());
-            }
-            let entries = client.rpc_api().get_utxos_by_addresses(vec![token_address.clone()]).await
-                .map_err(|error| format!("Node reference-cell UTXO lookup failed: {error}"))?;
-            let candidate = entries.into_iter().find(|utxo| {
-                utxo.outpoint.transaction_id.to_string().eq_ignore_ascii_case(transaction_id_text.trim())
-                    && utxo.outpoint.index == output_index
-                    && utxo.address.as_ref() == Some(&token_address)
-            }).ok_or_else(|| "Reference-cell outpoint is not currently unspent at the supplied address".to_string())?;
-
-            let node_entry = UtxoEntry::new(
-                candidate.utxo_entry.amount,
-                candidate.utxo_entry.script_public_key.clone(),
-                candidate.utxo_entry.block_daa_score,
-                candidate.utxo_entry.is_coinbase,
-                candidate.utxo_entry.covenant_id.map(Into::into),
-            );
-            let state = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_id)
-                .map_err(|error| format!("Node-authenticated KCC-20 reference-cell check failed: {error:?}"))?;
-            Ok(crate::kcc20::AuthenticatedKcc20Cell {
-                outpoint: candidate.outpoint.clone().into(),
-                state,
-                program,
-            })
-        }.await;
-        let _ = client.disconnect().await;
-        result
+        let node_entry = UtxoEntry::new(
+            candidate.utxo.amount,
+            candidate.utxo.script_public_key.clone(),
+            candidate.utxo.block_daa_score,
+            candidate.utxo.is_coinbase,
+            candidate.utxo.covenant_id,
+        );
+        let state = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_id)
+            .map_err(|error| format!("REST-authenticated KCC-20 reference-cell check failed: {error:?}"))?;
+        Ok(crate::kcc20::AuthenticatedKcc20Cell {
+            outpoint: candidate.utxo.outpoint.clone().into(),
+            state,
+            program,
+        })
     })
 }
 
