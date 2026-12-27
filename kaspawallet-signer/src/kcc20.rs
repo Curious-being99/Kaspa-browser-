@@ -319,6 +319,54 @@ pub fn validate_normal_transition(
     Ok(())
 }
 
+/// Validate the token-side accounting for a borrowed receive. The leader
+/// successor is output zero and must retain the borrower's identity/policy.
+/// The only permitted net token increase is the leader's borrowed delta;
+/// every other token input/output is covered by aggregate conservation and
+/// the covenant VM's per-output transition checks.
+pub fn validate_borrowed_token_transition(
+    inputs: &[Kcc20State],
+    outputs: &[Kcc20State],
+) -> Result<u64> {
+    if inputs.is_empty() || inputs.len() > DEFAULT_MAX_TOKEN_INPUTS {
+        return Err(Kcc20Error::InvalidInputCount);
+    }
+    if outputs.is_empty() || outputs.len() > DEFAULT_MAX_TOKEN_OUTPUTS {
+        return Err(Kcc20Error::InvalidOutputCount);
+    }
+    for state in inputs.iter().chain(outputs.iter()) {
+        validate_state(state)?;
+    }
+    let leader = &inputs[0];
+    let successor = &outputs[0];
+    if leader.borrow_scheme == 0 {
+        return Err(Kcc20Error::BorrowDisabled);
+    }
+    if successor.owner != leader.owner
+        || successor.owner_scheme != leader.owner_scheme
+        || successor.borrow_scheme != leader.borrow_scheme
+        || successor.extension_commitment != leader.extension_commitment
+    {
+        return Err(Kcc20Error::BorrowedStateChanged);
+    }
+    if inputs.iter().chain(outputs.iter())
+        .any(|state| state.extension_commitment != leader.extension_commitment)
+    {
+        return Err(Kcc20Error::ExtensionMismatch);
+    }
+    let delta = successor.amount.checked_sub(leader.amount)
+        .filter(|delta| *delta > 0)
+        .ok_or(Kcc20Error::BorrowThresholdNotExceeded)?;
+    let input_total = inputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
+        .ok_or(Kcc20Error::InvalidAmount)?;
+    let output_total = outputs.iter().try_fold(0u64, |sum, state| sum.checked_add(state.amount))
+        .ok_or(Kcc20Error::InvalidAmount)?;
+    if output_total.checked_sub(input_total) != Some(delta) {
+        return Err(Kcc20Error::AmountNotConserved);
+    }
+    Ok(delta)
+}
+
 fn effective_threshold(guard: &[u8; 32]) -> u64 {
     let mut raw: [u8; 8] = guard[..8].try_into().expect("fixed eight-byte slice");
     let negative = raw[7] & 0x80 != 0;
@@ -1476,12 +1524,7 @@ pub fn sign_reprice_and_validate_borrow_transfer(
     if (leader.borrow_scheme == 0x03) != next_borrow_guard.is_some() {
         return Err(Kcc20Error::InvalidWitness);
     }
-    validate_normal_transition(
-        token_input_states,
-        next_states,
-        DEFAULT_MAX_TOKEN_INPUTS,
-        DEFAULT_MAX_TOKEN_OUTPUTS,
-    )?;
+    validate_borrowed_token_transition(token_input_states, next_states)?;
 
     let input_total = entries.iter().try_fold(0u64, |sum, entry| {
         sum.checked_add(entry.amount).ok_or(Kcc20Error::InvalidStorageMass)
