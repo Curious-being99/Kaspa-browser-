@@ -123,6 +123,7 @@ internal data class Kcc20TokenDisplayMeta(
     val shortCov: String,
     val isVerified: Boolean,
     val decimalsVerified: Boolean,
+    val decimalsAvailable: Boolean,
     val effectiveDecimals: Int,
     val displayName: String,
     val ticker: String,
@@ -136,7 +137,8 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
     val shortCov = cleanCov.take(8).ifBlank { "covenant" }
     val isVerified = token.isKnownToken
     val decimalsVerified = token.decimalsVerified
-    val effectiveDecimals = if (decimalsVerified) token.decimals.coerceIn(0, 18) else 0
+    val decimalsAvailable = token.decimalsAvailable && token.decimals in 0..18
+    val effectiveDecimals = if (decimalsAvailable) token.decimals.coerceIn(0, 18) else 0
     val cleanTicker = token.ticker.trim()
     val cleanName = token.name.trim()
     val displayName = when {
@@ -146,18 +148,19 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         else -> "Unknown token $shortCov"
     }
     val unitLabel = cleanTicker.ifBlank { if (isVerified) displayName else "units" }
-    val formattedBalance = if (decimalsVerified) formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals) else "—"
+    val formattedBalance = if (decimalsAvailable) formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals) else "—"
     return Kcc20TokenDisplayMeta(
         cleanCov = cleanCov,
         shortCov = shortCov,
         isVerified = isVerified,
         decimalsVerified = decimalsVerified,
+        decimalsAvailable = decimalsAvailable,
         effectiveDecimals = effectiveDecimals,
         displayName = displayName,
         ticker = cleanTicker,
         unitLabel = unitLabel,
         formattedBalance = formattedBalance,
-        formattedAmountWithUnit = if (decimalsVerified) "$formattedBalance $unitLabel" else "Precision unavailable"
+        formattedAmountWithUnit = if (decimalsAvailable) "$formattedBalance $unitLabel" else "Precision unavailable"
     )
 }
 
@@ -415,13 +418,13 @@ internal fun Kcc20SendTabContent(
                         ) {
                             Kcc20TokenAvatar(
                                 covenantId = token.contractId,
-                                explicitImageUrl = if (meta.isVerified) token.imageUrl else null,
+                                explicitImageUrl = token.imageUrl,
                                 isMainnet = isMainnet,
                                 badgeText = badgeText,
                                 contentDescription = "${meta.displayName} icon",
                                 size = 36.dp,
                                 fontSize = 12.sp,
-                                isVerified = meta.isVerified
+                                isVerified = true
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -445,9 +448,11 @@ internal fun Kcc20SendTabContent(
                                     Kcc20UnverifiedBadge(shortCov = meta.shortCov)
                                 }
                                 Text(
-                                    if (meta.decimalsVerified) "L1 KCC-20 Covenant • $effectiveDecimals decimals"
-                                    else "L1 KCC-20 Covenant • precision unavailable",
-                                    color = if (meta.decimalsVerified) TextSecondary else AmberCentral,
+                                    if (meta.decimalsAvailable) {
+                                        "L1 KCC-20 Covenant • $effectiveDecimals decimals" +
+                                            if (meta.decimalsVerified) " • verified" else " • indexer metadata"
+                                    } else "L1 KCC-20 Covenant • precision unavailable",
+                                    color = if (meta.decimalsAvailable) TextSecondary else AmberCentral,
                                     fontSize = 11.sp
                                 )
                             }
