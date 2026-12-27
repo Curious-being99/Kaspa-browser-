@@ -480,6 +480,39 @@ object Kcc20ReferenceProtocol {
         )
     }
 
+    /**
+     * Protocol-owned witness serialization. The caller supplies the owner authorization
+     * bytes exactly as defined by KCC-20 §1.2; this layer only applies the transfer ABI.
+     */
+    fun leaderScriptWithOwnerWitness(
+        nextStates: List<CellState>,
+        ownerWitness: ByteArray,
+        program: ByteArray
+    ): ByteArray {
+        require(nextStates.isNotEmpty()) { "transfer needs at least one next state" }
+        require(ownerWitness.isNotEmpty()) { "KCC-20 owner witness is missing" }
+        val witness = KbKcc20ScriptCodec.concat(byteArrayOf(0x00), ownerWitness)
+        return KbKcc20ScriptCodec.concat(
+            transferArgs(nextStates),
+            pushMinimal(witness),
+            KbKcc20ScriptCodec.hexToBytes("04$TAG_TRANSFER"),
+            pushMinimal(program)
+        )
+    }
+
+    /** Delegator ABI has no path byte: push owner witness, dispatch tag, program. */
+    fun delegatorScriptWithOwnerWitness(
+        ownerWitness: ByteArray,
+        program: ByteArray
+    ): ByteArray {
+        require(ownerWitness.isNotEmpty()) { "KCC-20 owner witness is missing" }
+        return KbKcc20ScriptCodec.concat(
+            pushMinimal(ownerWitness),
+            KbKcc20ScriptCodec.hexToBytes("04$TAG_DELEGATOR"),
+            pushMinimal(program)
+        )
+    }
+
     /** Guide A.3 `lastPushes`: push-only script parser returning all pushes (or tail). */
     fun parseAllPushes(sigScriptHex: String): List<ByteArray> {
         val b = KbKcc20ScriptCodec.hexToBytes(sigScriptHex)
