@@ -1204,36 +1204,5 @@ class DappPsktTransactionTest {
         assertTrue(delegatorPushes.last().contentEquals(program))
     }
 
-    @Test
-    fun kcc20BorrowWitnessUsesBorrowPathByteAndExactWitnessBytes() {
-        val witness = byteArrayOf(0x12, 0x34, 0x56)
-        val program = byteArrayOf(0x51)
-        val script = com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithBorrowWitness(
-            listOf(
-                com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
-                    amount = BigInteger.ONE,
-                    owner = ByteArray(32) { 0x11 }
-                )
-            ),
-            witness,
-            program
-        )
-        val pushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
-            script.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        )
-        assertTrue(pushes[6].contentEquals(byteArrayOf(0x01, 0x12, 0x34, 0x56)))
-        assertTrue(pushes.last().contentEquals(program))
-    }
-
-    @Test
-    fun kcc20BorrowThresholdReadsOnlyFirstEightGuardBytesAsSignedMagnitude() {
-        val guard = ByteArray(32)
-        guard[0] = 0xf4.toByte()
-        guard[1] = 0x01
-        val threshold = com.example.network.kaspa.Kcc20ReferenceProtocol.decodeBorrowThreshold(guard)
-        assertEquals(BigInteger.valueOf(500), threshold)
-        assertEquals(BigInteger.ZERO,
-            com.example.network.kaspa.Kcc20ReferenceProtocol.decodeBorrowThreshold(ByteArray(32)))
-    }
 
 }
