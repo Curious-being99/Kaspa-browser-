@@ -1,0 +1,59 @@
+# Covenant signing support: verified status
+
+This file is the release gate for covenant signing. A feature is not supported merely
+because its state can be decoded, a witness can be serialized, or an adapter can be
+registered.
+
+## KCC-20
+
+| Capability | Current status | Release rule |
+|---|---|---|
+| State decode/encode (145-byte layout) | Implemented in `Kcc20ReferenceProtocol`; must remain covered by guide vectors | Keep round-trip and byte-exact vectors |
+| Normal transfer, owner 0x00, borrow 0x00 | Restricted implementation exists | Enable only with Rusty-Kaspa consensus-engine fixture pass |
+| Owner 0x01 P2PKH Schnorr | Witness branch exists, but guide §10 explicitly says spending is not established | Do not enable until reference-contract vectors prove key hashing, sighash, witness and failure cases |
+| Owner 0x02 P2PKH ECDSA | Witness branch exists, but guide §10 explicitly says spending is not established | Do not enable until exact ECDSA sighash/DER-or-compact encoding and engine fixtures pass |
+| Owner 0x03 P2SH | Co-spend index branch exists, but guide §10 explicitly says spending is not established | Do not enable until per-input redeem-script and covenant-engine fixtures pass |
+| Owner 0x04 covenant ID | Co-spend presence branch exists | Do not treat presence alone as proof that the owning covenant authorizes the transaction; require owning-program execution fixtures |
+| Borrow path 0x01; borrow schemes 0x01–0x03 | Not implemented/verified | Reject before signing; no inferred threshold, key, or hash-chain semantics |
+| Non-zero extension commitment | Family-equality checks exist; extension execution semantics are not established | Reject until the extension program, commitment provenance, and execution fixtures are supplied |
+| Mint/TokenSeed/PublicMint and other KCC-20 entries | Not established by the current guide | Unsupported; no generic transfer adapter may claim them |
+
+The repository guide's §10 explicitly lists borrow-path spending, owner-scheme
+spending 0x01–0x03, non-zero extension commitments, PublicMint/TokenSeed and
+minter programs as not established. The wallet must remain fail-closed for those
+paths. The existence of partial Kotlin witness branches is not evidence of
+consensus-valid spending.
+
+## Other covenant protocols
+
+No universal witness format exists. Each protocol requires its own adapter, pinned
+specification/deployment provenance, state decoder, authorization verifier,
+per-input redeem-script authentication, continuation/output validator, and
+positive plus negative consensus fixtures. Pool, curve, escrow, staking, bridge,
+and other covenant programs must not be treated as KCC-20 variants.
+
+The adapter registry is infrastructure only. An adapter without real, checked-in
+fixtures and a consensus-engine test harness is not production-ready. Placeholder
+adapters are prohibited.
+
+## Mandatory admission and release gates
+
+1. Pin the exact source specification, deployed program/template hash, network and
+   version. Record provenance and source revision in the adapter.
+2. Decode and authenticate each input's own previous output, covenant ID, program,
+   and redeem script. Never borrow a script or metadata from another input.
+3. Verify every authorization mode, including multi-input role ordering and
+   protocol-specific co-spends.
+4. Validate all authorized outputs, continuations, change, state transitions,
+   conservation rules, payloads, and extension commitments.
+5. Construct exact witness bytes using the protocol's specified push encoding.
+6. Execute the fully assembled transaction against the matching Rusty-Kaspa
+   consensus script engine with authentic previous-output data.
+7. Include valid and invalid fixtures: wrong key, wrong script hash, missing
+   co-spend, wrong input order, altered output/state, wrong extension, malformed
+   witness, and boundary values.
+8. Revalidate the UTXO snapshot and protocol state immediately before submission.
+9. Pass Kotlin unit tests, Rust tests, Android ABI builds, and CI before enabling
+   the feature flag.
+
+A missing specification or fixture is a hard blocker, not permission to guess.
