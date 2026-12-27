@@ -565,8 +565,12 @@ object Kcc20IndexerClient {
             val metadataSources = listOfNotNull(
                 obj.optJSONObject("token"),
                 obj.optJSONObject("metadata"),
+                obj.optJSONObject("token_info"),
+                obj.optJSONObject("tokenInfo"),
                 obj.optJSONObject("token_metadata"),
                 obj.optJSONObject("tokenMetadata"),
+                obj.optJSONObject("token_details"),
+                obj.optJSONObject("tokenDetails"),
                 obj
             )
             if (bucket.name == null) {
@@ -769,7 +773,10 @@ object Kcc20IndexerClient {
                 ?: ""
             // Indexer precision is a claim, not trusted token metadata.
             val decimalsVerified = trustedListEntry != null
-            val displayDecimals = trustedListEntry?.decimals?.coerceIn(0, 18) ?: 0
+            val decimalsAvailable = trustedListEntry != null || bucket.decimals in 0..18
+            val displayDecimals = trustedListEntry?.decimals?.coerceIn(0, 18)
+                ?: bucket.decimals.takeIf { it in 0..18 }
+                ?: 0
 
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
@@ -791,6 +798,7 @@ object Kcc20IndexerClient {
                 balanceRaw = totalBaseUnits.toString(),
                 decimals = displayDecimals,
                 decimalsVerified = decimalsVerified,
+                decimalsAvailable = decimalsAvailable,
                 holderCount = if (bucket.cellCount > 0) bucket.cellCount.toLong() else null,
                 validationStatus = if (isKnown) "indexed_listed" else "indexed_unlisted",
                 marketPriceKas = null,
