@@ -581,6 +581,92 @@ mod tests {
         s.borrow_scheme = 4;
         assert_eq!(validate_state(&s), Err(Kcc20Error::UnsupportedBorrowScheme(4)));
     }
+
+    fn borrowed_state(amount: u64, scheme: u8, guard: [u8; 32]) -> Kcc20State {
+        Kcc20State {
+            amount,
+            owner: [0x31; 32],
+            owner_scheme: 1,
+            borrow_scheme: scheme,
+            borrow_guard: guard,
+            extension_commitment: [0x77; 32],
+        }
+    }
+
+    #[test]
+    fn borrow_threshold_requires_strict_increase_and_preserves_guard() {
+        let mut guard = [0u8; 32];
+        guard[..8].copy_from_slice(&5u64.to_le_bytes());
+        let leader = borrowed_state(100, 1, guard);
+        let successor = borrowed_state(106, 1, guard);
+        assert_eq!(validate_borrowed_receive(&leader, &successor, &[1], 10, 10), Ok(()));
+
+        let equal_threshold = borrowed_state(105, 1, guard);
+        assert_eq!(
+            validate_borrowed_receive(&leader, &equal_threshold, &[1], 10, 10),
+            Err(Kcc20Error::BorrowThresholdNotExceeded)
+        );
+        let changed_guard = borrowed_state(106, 1, [0x55; 32]);
+        assert_eq!(
+            validate_borrowed_receive(&leader, &changed_guard, &[1], 10, 10),
+            Err(Kcc20Error::BorrowGuardMismatch)
+        );
+    }
+
+    #[test]
+    fn borrow_schnorr_requires_65_byte_signature_payload_and_preserves_guard() {
+        let guard = [0x42; 32];
+        let leader = borrowed_state(100, 2, guard);
+        let successor = borrowed_state(101, 2, guard);
+        let mut witness = vec![1];
+        witness.extend_from_slice(&[0x33; 65]);
+        assert_eq!(validate_borrowed_receive(&leader, &successor, &witness, 20, 20), Ok(()));
+        witness.pop();
+        assert_eq!(
+            validate_borrowed_receive(&leader, &successor, &witness, 20, 20),
+            Err(Kcc20Error::InvalidWitness)
+        );
+    }
+
+    #[test]
+    fn borrow_hash_chain_requires_matching_next_guard_and_successor_guard() {
+        let next_guard = [0x19; 32];
+        let one_time_key = [0x28; 32];
+        let mut preimage = Vec::with_capacity(64);
+        preimage.extend_from_slice(&next_guard);
+        preimage.extend_from_slice(&one_time_key);
+        let current_guard = *blake3::hash(&preimage).as_bytes();
+        let leader = borrowed_state(100, 3, current_guard);
+        let successor = borrowed_state(101, 3, next_guard);
+        let mut witness = vec![1];
+        witness.extend_from_slice(&next_guard);
+        witness.extend_from_slice(&one_time_key);
+        witness.extend_from_slice(&[0x44; 65]);
+        assert_eq!(validate_borrowed_receive(&leader, &successor, &witness, 20, 20), Ok(()));
+
+        let wrong_successor = borrowed_state(101, 3, [0x55; 32]);
+        assert_eq!(
+            validate_borrowed_receive(&leader, &wrong_successor, &witness, 20, 20),
+            Err(Kcc20Error::BorrowGuardMismatch)
+        );
+    }
+
+    #[test]
+    fn borrow_rejects_changed_owner_or_reduced_kas_value() {
+        let guard = [0x42; 32];
+        let leader = borrowed_state(100, 1, guard);
+        let mut changed_owner = borrowed_state(101, 1, guard);
+        changed_owner.owner[0] ^= 1;
+        assert_eq!(
+            validate_borrowed_receive(&leader, &changed_owner, &[1], 20, 20),
+            Err(Kcc20Error::BorrowedStateChanged)
+        );
+        let successor = borrowed_state(101, 1, guard);
+        assert_eq!(
+            validate_borrowed_receive(&leader, &successor, &[1], 19, 20),
+            Err(Kcc20Error::BorrowedOutputKasReduced)
+        );
+    }
 }
 
 
