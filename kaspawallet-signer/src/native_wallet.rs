@@ -217,7 +217,12 @@ fn normalize_rest_utxo_entry(
     normalize_rest_utxo_integer(object, "amount", row_index)?;
     normalize_rest_utxo_integer(object, "blockDaaScore", row_index)?;
     normalize_rest_utxo_integer(object, "block_daa_score", row_index)?;
-    if let Some(script) = object.get_mut("scriptPublicKey").or_else(|| object.get_mut("script_public_key")) {
+    let script_key = if object.contains_key("scriptPublicKey") {
+        "scriptPublicKey"
+    } else {
+        "script_public_key"
+    };
+    if let Some(script) = object.get_mut(script_key) {
         if let Some(script_object) = script.as_object_mut() {
             normalize_rest_utxo_integer(script_object, "version", row_index)?;
         }
