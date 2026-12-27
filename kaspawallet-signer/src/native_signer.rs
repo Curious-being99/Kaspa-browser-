@@ -324,18 +324,18 @@ mod kcc20_authorization_tests {
     use super::NativeKaspaSigner;
 
     #[test]
-    fn public_key_hash_uses_contract_domain_key() {
-        let mut key = [0u8; 32];
-        key[..13].copy_from_slice(b"PublicKeyHash");
+    fn public_key_hash_matches_reference_contract_for_schnorr_key() {
         let public_key = [0x42u8; 32];
-        let expected = *blake3::keyed_hash(&key, &public_key).as_bytes();
-        assert_eq!(NativeKaspaSigner::kcc20_public_key_hash(&public_key), expected);
+        assert_eq!(
+            NativeKaspaSigner::kcc20_public_key_hash(&public_key),
+            *blake3::hash(&public_key).as_bytes()
+        );
     }
 
     #[test]
-    fn public_key_hash_is_not_plain_blake3() {
+    fn public_key_hash_matches_reference_contract_for_compressed_ecdsa_key() {
         let public_key = [0x24u8; 33];
-        assert_ne!(
+        assert_eq!(
             NativeKaspaSigner::kcc20_public_key_hash(&public_key),
             *blake3::hash(&public_key).as_bytes()
         );
