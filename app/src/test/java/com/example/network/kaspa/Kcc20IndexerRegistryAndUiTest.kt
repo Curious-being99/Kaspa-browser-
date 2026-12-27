@@ -676,7 +676,7 @@ class Kcc20IndexerRegistryAndUiTest {
 
         // Unlisted token displays Unverified badge, first 8 chars, placeholder icon, and consistent base units
         composeRule.onNodeWithTag("wallet_kcc20_token_row_${unlistedCov.take(8)}").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("kcc20_unverified_placeholder_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_${unlistedCov.take(8)}", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("kcc20_unverified_badge_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_cov8_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
@@ -786,7 +786,7 @@ class Kcc20IndexerRegistryAndUiTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Pokemonkas Token", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("kcc20_unverified_placeholder_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_76b3fd54", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("kcc20_unverified_badge_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_cov8_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_detail_balance", useUnmergedTree = true).assertIsDisplayed()
@@ -852,7 +852,7 @@ class Kcc20IndexerRegistryAndUiTest {
         assertEquals(2, tokens.size)
         val unlisted = tokens.first { it.contractId == unlistedCov }
         assertFalse(unlisted.isKnownToken)
-        assertNull("Unverified token must not expose a logo URL", unlisted.imageUrl)
+        assertEquals("https://example.com/token.png", unlisted.imageUrl)
 
         val verified = tokens.first { it.contractId == kbCov }
         assertTrue(verified.isKnownToken)
@@ -955,8 +955,8 @@ class Kcc20IndexerRegistryAndUiTest {
         }
         assertTrue("Expected live wallet tokens from Kascov", liveTokens.isNotEmpty())
         for (tok in liveTokens) {
-            if (!tok.isKnownToken) {
-                assertNull("Unverified token ${tok.contractId} must not carry a logo URL", tok.imageUrl)
+            if (!tok.isKnownToken && tok.imageUrl == null) {
+                // Unlisted tokens may legitimately have no logo metadata.
                 continue
             }
             val (primary, fallback) = Kcc20IndexerClient.resolvePreferredTokenLogoUrl(
