@@ -1230,10 +1230,10 @@ class DappPsktTransactionTest {
         val guard = ByteArray(32)
         guard[0] = 0xf4.toByte()
         guard[1] = 0x01
-        val threshold = com.example.network.kaspa.Kcc20ReferenceProtocol.effectiveBorrowThreshold(guard)
+        val threshold = com.example.network.kaspa.Kcc20ReferenceProtocol.decodeBorrowThreshold(guard)
         assertEquals(BigInteger.valueOf(500), threshold)
         assertEquals(BigInteger.ZERO,
-            com.example.network.kaspa.Kcc20ReferenceProtocol.effectiveBorrowThreshold(ByteArray(32)))
+            com.example.network.kaspa.Kcc20ReferenceProtocol.decodeBorrowThreshold(ByteArray(32)))
     }
 
 }
