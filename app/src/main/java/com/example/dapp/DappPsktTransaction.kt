@@ -132,32 +132,13 @@ internal object DappPsktTransaction {
                     require(cellState.amount.signum() >= 0) {
                         "KCC-20 input ${request.index} has negative token amount"
                     }
-                    require(cellState.ownerScheme in 0x00..0x04) {
-                        "KCC-20 input ${request.index} has unsupported owner_scheme ${cellState.ownerScheme}"
-                    }
-                    // The published KCC-20 guide explicitly marks borrow paths 0x01..0x03
-                    // as unverified. Do not construct a borrow witness until protocol
-                    // conformance vectors exist for its threshold/key/hash-chain rules.
-                    require(cellState.borrowScheme == 0x00) {
-                        "KCC-20 input ${request.index} borrow_scheme ${cellState.borrowScheme} is not verified for spending"
-                    }
-                    require(cellState.extensionCommitment.all { it == 0.toByte() }) {
-                        "KCC-20 input ${request.index} has an extension commitment without a verified spend adapter"
-                    }
+                    // Fail closed until schemes 0x01..0x04 have complete witness builders,
+                    // signature verification, and protocol conformance fixtures.
                     val stateOwnerHex = cellState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                    when (cellState.ownerScheme) {
-                        0x00 -> stateOwnerHex == pubHex
-                        0x01 -> com.example.network.Blake3.hash(hexToBytes(pubHex)).contentEquals(cellState.owner)
-                        0x02 -> true // compressed-key hash is checked by the native signer at witness construction
-                        0x03 -> prepared.utxoEntries.any {
-                            it.scriptPublicKey.version == 0 &&
-                                it.scriptPublicKey.script.replace(" ", "").equals("aa20$stateOwnerHex87", ignoreCase = true)
-                        }
-                        0x04 -> prepared.utxoEntries.any {
-                            it.covenantId?.trim()?.lowercase()?.removePrefix("0x") == stateOwnerHex
-                        }
-                        else -> false
-                    }
+                    cellState.ownerScheme == 0x00 &&
+                        cellState.borrowScheme == 0x00 &&
+                        cellState.extensionCommitment.all { it == 0.toByte() } &&
+                        stateOwnerHex == pubHex
                 } else {
                     false
                 }
