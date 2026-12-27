@@ -102,19 +102,10 @@ internal object DappPsktTransaction {
             val p2shHash = Regex("aa20([0-9a-f]{64})87").matchEntire(utxoScript)?.groupValues?.get(1)
             if (utxo.scriptPublicKey.version == 0 && p2shHash != null) {
                 var redeem = request.redeemScript.takeIf { it.isNotBlank() }
-                    ?: prepared.redeemScript.takeIf { it.isNotBlank() }
 
                 if (redeem.isNullOrBlank()) {
                     val prevOut = prepared.transaction.inputs.getOrNull(request.index)?.previousOutpoint
                     redeem = Kcc20NoteScanner.findRedeemScript(prevOut?.transactionId, prevOut?.index, p2shHash)
-                }
-
-                if (redeem.isNullOrBlank()) {
-                    val expectedP2shHash = CryptoUtils.blake2b256(hexToBytes(expectedScript))
-                        .joinToString("") { "%02x".format(it) }
-                    if (expectedP2shHash.equals(p2shHash, ignoreCase = true)) {
-                        redeem = expectedScript
-                    }
                 }
 
                 val finalRedeem = redeem?.takeIf { it.isNotBlank() }
@@ -258,7 +249,6 @@ internal object DappPsktTransaction {
                 val prevOut = input.previousOutpoint
                 val p2shHash = Regex("aa20([0-9a-f]{64})87").matchEntire(lockingScript)?.groupValues?.get(1)
                 val redeemScript = request.redeemScript.takeIf { it.isNotBlank() }
-                    ?: prepared.redeemScript.takeIf { it.isNotBlank() }
                     ?: Kcc20NoteScanner.findRedeemScript(prevOut.transactionId, prevOut.index, p2shHash)
                     ?: throw IllegalArgumentException("P2SH redeemScript is required for input ${request.index}")
                 pushDataScript(redeemScript.lowercase())
@@ -332,7 +322,6 @@ internal object DappPsktTransaction {
             val signatureScript = if (p2shHash != null) {
                 val prevOut = input.previousOutpoint
                 val redeemHex = (request.redeemScript.takeIf { it.isNotBlank() }
-                    ?: prepared.redeemScript.takeIf { it.isNotBlank() }
                     ?: Kcc20NoteScanner.findRedeemScript(prevOut.transactionId, prevOut.index, p2shHash)
                     ?: throw IllegalArgumentException("P2SH redeemScript is required for input ${request.index}"))
                     .lowercase()
@@ -587,14 +576,10 @@ internal object DappPsktTransaction {
                 ?: root.optJSONArray("redeemScripts")?.optString(index, "")?.takeIf { it.isNotBlank() }
                 ?: txRoot.optJSONObject("redeemScripts")?.optString(index.toString(), "")?.takeIf { it.isNotBlank() }
                 ?: root.optJSONObject("redeemScripts")?.optString(index.toString(), "")?.takeIf { it.isNotBlank() }
-                ?: sequenceOf("redeemScript", "redeem_script", "redeem", "redeemScriptHex", "redeem_script_hex")
-                    .mapNotNull { key ->
-                        txRoot.optString(key, "").takeIf { it.isNotBlank() }
-                            ?: root.optString(key, "").takeIf { it.isNotBlank() }
-                    }.firstOrNull().orEmpty().ifBlank {
-                        val p2shMatch = Regex("aa20([0-9a-f]{64})87").matchEntire(utxo.scriptPublicKey.script.replace(" ", "").lowercase())?.groupValues?.get(1)
-                        Kcc20NoteScanner.findRedeemScript(txId, outIndex, p2shMatch) ?: ""
-                    }
+                ?: run {
+                    val p2shMatch = Regex("aa20([0-9a-f]{64})87").matchEntire(utxo.scriptPublicKey.script.replace(" ", "").lowercase())?.groupValues?.get(1)
+                    Kcc20NoteScanner.findRedeemScript(txId, outIndex, p2shMatch) ?: ""
+                }
             inputRedeemScripts += inputRedeemScript
             require(utxo.amount > 0L) { "Input $index has an invalid UTXO amount" }
             require(utxo.scriptPublicKey.script.matches(Regex("(?i)([0-9a-f]{2})+"))) {
