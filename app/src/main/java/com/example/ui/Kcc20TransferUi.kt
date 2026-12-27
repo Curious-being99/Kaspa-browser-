@@ -122,6 +122,7 @@ internal data class Kcc20TokenDisplayMeta(
     val cleanCov: String,
     val shortCov: String,
     val isVerified: Boolean,
+    val decimalsVerified: Boolean,
     val effectiveDecimals: Int,
     val displayName: String,
     val ticker: String,
@@ -134,7 +135,8 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
     val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
     val shortCov = cleanCov.take(8).ifBlank { "covenant" }
     val isVerified = token.isKnownToken
-    val effectiveDecimals = token.decimals.coerceIn(0, 18)
+    val decimalsVerified = token.decimalsVerified
+    val effectiveDecimals = if (decimalsVerified) token.decimals.coerceIn(0, 18) else 0
     val cleanTicker = token.ticker.trim()
     val cleanName = token.name.trim()
     val displayName = when {
@@ -144,17 +146,18 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         else -> "Unknown token $shortCov"
     }
     val unitLabel = cleanTicker.ifBlank { if (isVerified) displayName else "units" }
-    val formattedBalance = formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
+    val formattedBalance = if (decimalsVerified) formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals) else "—"
     return Kcc20TokenDisplayMeta(
         cleanCov = cleanCov,
         shortCov = shortCov,
         isVerified = isVerified,
+        decimalsVerified = decimalsVerified,
         effectiveDecimals = effectiveDecimals,
         displayName = displayName,
         ticker = cleanTicker,
         unitLabel = unitLabel,
         formattedBalance = formattedBalance,
-        formattedAmountWithUnit = "$formattedBalance $unitLabel"
+        formattedAmountWithUnit = if (decimalsVerified) "$formattedBalance $unitLabel" else "Precision unavailable"
     )
 }
 
@@ -374,7 +377,8 @@ internal fun Kcc20SendTabContent(
     }
     val isAmountError = amountInput.isNotBlank() && amountErr != Kcc20AmountValidationError.NONE
     val lowPlainGasWarning = gasBalanceKas < 0.21
-    val canSend = !isSending && isAddressSuccess && parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
+    val canSend = meta.decimalsVerified && !isSending && isAddressSuccess &&
+        parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
 
     val badgeText = if (meta.isVerified) meta.ticker.ifBlank { meta.displayName }.take(2).uppercase() else "?"
 
@@ -440,7 +444,12 @@ internal fun Kcc20SendTabContent(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Kcc20UnverifiedBadge(shortCov = meta.shortCov)
                                 }
-                                Text("L1 KCC-20 Covenant • $effectiveDecimals decimals", color = TextSecondary, fontSize = 11.sp)
+                                Text(
+                                    if (meta.decimalsVerified) "L1 KCC-20 Covenant • $effectiveDecimals decimals"
+                                    else "L1 KCC-20 Covenant • precision unavailable",
+                                    color = if (meta.decimalsVerified) TextSecondary else AmberCentral,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -492,6 +501,15 @@ internal fun Kcc20SendTabContent(
                 enabled = !isSending
             )
 
+            if (!meta.decimalsVerified) {
+                Text(
+                    "This token is not in the trusted covenant registry. Its decimal precision cannot be verified, so balance conversion and transfers are disabled.",
+                    color = AmberCentral,
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("kcc20_unverified_decimals_warning")
+                )
+            }
+
             OutlinedTextField(
                 value = amountInput,
                 onValueChange = onAmountChange,
@@ -501,7 +519,7 @@ internal fun Kcc20SendTabContent(
                 trailingIcon = {
                     Surface(
                         onClick = { onAmountChange(availableDisplay) },
-                        enabled = !isSending,
+                        enabled = !isSending && meta.decimalsVerified,
                         shape = RoundedCornerShape(6.dp),
                         color = SurfaceDark,
                         border = BorderStroke(1.dp, SurfaceCardBorder),
