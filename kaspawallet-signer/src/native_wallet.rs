@@ -1513,21 +1513,9 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
     fee_rate_sompi_per_gram: u64,
     params: &kaspa_consensus_core::config::params::Params,
 ) -> Result<(u64, String, u64, u64), String> {
-    // This entrypoint implements the normal owner-transfer path only. Borrow
-    // authorization has a different witness ABI and transaction-wide signing
-    // requirements; never let a borrowed cell fall through to the owner signer.
-    for cell in authenticated_cells {
-        if cell.state.borrow_scheme != 0 {
-            return Err(format!(
-                "KCC-20 borrowed-receive scheme 0x{:02x} is not enabled in the native prepare/review flow",
-                cell.state.borrow_scheme
-            ));
-        }
-        if cell.state.extension_commitment != [0u8; 32] {
-            return Err("KCC-20 extension commitments are not enabled in the native prepare/review flow".into());
-        }
-    }
-
+    // A normal owner-authorized transfer may preserve or replace the borrow
+    // policy. Borrowed receive is selected explicitly through the dedicated
+    // native borrow-prepare entrypoint below.
     let (
         unsigned_tx,
         entries,
@@ -1593,5 +1581,96 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         Err(error) => Err(error)
     }
 }
+
+/// Native borrowed-receive prepare path. The first authenticated token input is
+/// the borrowed leader; remaining token inputs are owner-authorized delegators.
+/// A separate borrow signer may be supplied for schemes 0x02 and 0x03.
+pub fn prepare_node_selected_kcc20_borrow_transfer_from_discovery(
+    signer: &NativeKaspaSigner,
+    borrow_signer: Option<&NativeKaspaSigner>,
+    token_cell_addresses_text: &str,
+    family_id: kaspa_hashes::Hash,
+    minimum_funding_sompi: u64,
+    discovery: NativeKcc20Discovery,
+    authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
+    next_states: &[crate::kcc20::Kcc20State],
+    token_output_kas_values: &[u64],
+    next_borrow_guard: Option<[u8; 32]>,
+    change_script: kaspa_consensus_core::tx::ScriptPublicKey,
+    fee_rate_sompi_per_gram: u64,
+    params: &kaspa_consensus_core::config::params::Params,
+) -> Result<(u64, String, u64, u64), String> {
+    if authenticated_cells.is_empty() {
+        return Err("KCC-20 borrowed receive requires an authenticated leader cell".into());
+    }
+    let mut ordered_cells = authenticated_cells.to_vec();
+    ordered_cells.sort_by(|a, b| {
+        (a.outpoint.transaction_id, a.outpoint.index)
+            .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
+    });
+    let leader_scheme = ordered_cells[0].state.borrow_scheme;
+    if !matches!(leader_scheme, 0x01..=0x03) {
+        return Err(format!("KCC-20 leader does not permit borrowed receive (scheme 0x{leader_scheme:02x})"));
+    }
+    if matches!(leader_scheme, 0x02 | 0x03) && borrow_signer.is_none() {
+        return Err("KCC-20 borrow scheme requires its dedicated native authorization-key session".into());
+    }
+    if (leader_scheme == 0x03) != next_borrow_guard.is_some() {
+        return Err("Only hash-chain borrowed receive accepts a next-guard preimage".into());
+    }
+
+    let (
+        unsigned_tx,
+        entries,
+        selected_inputs,
+        network_id,
+        _builder_fee,
+        _builder_mass,
+    ) = build_node_selected_kcc20_reference_transfer_from_discovery(
+        discovery,
+        &ordered_cells,
+        next_states,
+        token_output_kas_values,
+        family_id,
+        minimum_funding_sompi,
+        change_script,
+        fee_rate_sompi_per_gram,
+        params,
+    )?;
+
+    let token_states: Vec<_> = ordered_cells.iter().map(|cell| cell.state.clone()).collect();
+    let programs: Vec<_> = ordered_cells.iter().map(|cell| cell.program.clone()).collect();
+    let (signed_tx, final_fee, final_mass) =
+        crate::kcc20::sign_reprice_and_validate_borrow_transfer(
+            unsigned_tx,
+            entries.clone(),
+            signer,
+            borrow_signer,
+            &token_states,
+            next_states,
+            &programs,
+            next_borrow_guard.as_ref(),
+            fee_rate_sompi_per_gram,
+            params,
+        ).map_err(|error| format!("KCC-20 native borrowed-receive validation failed: {error:?}"))?;
+
+    let token_cell_addresses = token_cell_addresses_text.split(',')
+        .map(str::trim).filter(|value| !value.is_empty())
+        .map(|value| Address::try_from(value)
+            .map_err(|error| format!("Invalid KCC-20 token-cell address for prepared session: {error}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    register_prepared_kcc20(
+        signed_tx,
+        entries,
+        selected_inputs,
+        network_id,
+        family_id,
+        signer.address().clone(),
+        token_cell_addresses,
+        final_fee,
+        final_mass,
+    ).map(|(prepared_id, txid)| (prepared_id, txid, final_fee, final_mass))
+}
+
 
 
