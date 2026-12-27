@@ -599,7 +599,15 @@ object Kcc20IndexerClient {
                             else source.opt(key)?.toString()?.trim()?.toIntOrNull()?.takeIf { d -> d in 0..18 }
                         }.firstOrNull()
                 }.firstOrNull()
-                if (hDecimals != null && hDecimals >= 0) bucket.decimals = hDecimals.coerceIn(0, 18)
+                if (hDecimals != null) bucket.decimals = hDecimals
+            }
+            if (bucket.imageUrl == null) {
+                bucket.imageUrl = metadataSources.asSequence().flatMap { source ->
+                    sequenceOf("listed_image", "listedImage", "claimed_image", "claimedImage",
+                        "image", "image_url", "imageUrl", "icon", "icon_url", "iconUrl",
+                        "logo", "logo_url", "logoUrl")
+                        .mapNotNull { key -> normalizeKcc20ImageUrl(source.optString(key, "")) }
+                }.firstOrNull()
             }
         }
 
@@ -781,15 +789,12 @@ object Kcc20IndexerClient {
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
 
-            // Rule 2: Do not show a logo for unverified (unlisted) tokens; only verified tokens load/display logos.
-            val resolvedImage = if (isKnown) {
-                listEntry?.imageUrl
-                    ?: bucket.imageUrl
-                    ?: catalogImages["$kascovNet:$covId"]
-                    ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
-            } else {
-                null
-            }
+            // Token logos are presentation metadata only. Showing an unverified logo
+            // does not promote the token to trusted status or authorize signing.
+            val resolvedImage = trustedListEntry?.imageUrl
+                ?: bucket.imageUrl
+                ?: catalogImages["$kascovNet:$covId"]
+                ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
 
             Kcc20WalletToken(
                 contractId = covId,
