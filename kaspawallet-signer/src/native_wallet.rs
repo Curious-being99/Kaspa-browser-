@@ -8,15 +8,13 @@ use kaspa_consensus_core::network::NetworkId;
 use kaspa_consensus_core::utxo::utxo_entry::UtxoEntry;
 use kaspa_rpc_core::RpcTransaction;
 use kaspa_wallet_core::{
-    rpc::{Rpc, RpcApi},
     tx::{Fees, Generator, GeneratorSettings, PaymentDestination, PaymentOutput, PendingTransaction},
     utxo::{
         Maturity, NetworkParams, UtxoContext, UtxoContextBinding, UtxoEntryReference,
-        UtxoEntryReferenceExtension, UtxoProcessor,
+        UtxoEntryReferenceExtension,
     },
 };
 use kaspa_consensus_client::{UtxoEntry as RestUtxoEntry, UtxoEntryReference as RestUtxoEntryReference};
-use kaspa_wrpc_client::{client::{ConnectOptions, ConnectStrategy, KaspaRpcClient}, Resolver, WrpcEncoding};
 
 use crate::native_signer::NativeKaspaSigner;
 
@@ -349,79 +347,6 @@ async fn submit_signed_transaction_rest(
 }
 
 
-struct NativeWalletSession {
-    // Keep the RPC client alive for the processor's underlying transport.
-    // The session does not call the client directly.
-    _client: Arc<KaspaRpcClient>,
-    processor: UtxoProcessor,
-}
-
-// Keep one synchronized node/UTXO session per network + sender address. A fresh
-// wRPC resolver, websocket handshake and UtxoProcessor startup on every send was
-// the dominant avoidable delay visible in the device recording. Address-scoped
-// contexts prevent one wallet account from ever selecting another account's UTXOs.
-static WALLET_SESSIONS: OnceLock<
-    tokio::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<NativeWalletSession>>>>
-> = OnceLock::new();
-
-async fn wallet_session(
-    network_id: NetworkId,
-    sender: &Address,
-) -> Result<Arc<tokio::sync::Mutex<NativeWalletSession>>, String> {
-    let key = format!("{}:{}", network_id, sender);
-    let sessions = WALLET_SESSIONS.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()));
-    let mut sessions = sessions.lock().await;
-
-    if let Some(existing) = sessions.get(&key).cloned() {
-        let healthy = existing.lock().await.processor.is_synced();
-        if healthy {
-            return Ok(existing);
-        }
-        // Drop a disconnected/stale session and establish a fresh synchronized
-        // session. Never reuse its stale UTXO snapshot.
-        sessions.remove(&key);
-    }
-
-    let client = Arc::new(
-        KaspaRpcClient::new(
-            WrpcEncoding::Borsh,
-            None,
-            Some(Resolver::default()),
-            Some(network_id),
-            None,
-        )
-        .map_err(|error| format!("Unable to create native wRPC client: {error}"))?,
-    );
-    connect_public_kaspa(&client, network_id, "ordinary KAS transfer").await?;
-
-    let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
-    let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
-    processor.start().await
-        .map_err(|error| format!("Unable to start official UtxoProcessor: {error}"))?;
-    let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            if let Some(score) = processor.current_daa_score() {
-                if processor.is_synced() {
-                    break score;
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await
-    .map_err(|_| "Timed out waiting for the official UtxoProcessor to connect and synchronize".to_string())?;
-
-    let context = UtxoContext::new(&processor, UtxoContextBinding::default());
-    context.scan_and_register_addresses(vec![sender.clone()], Some(daa_score)).await
-        .map_err(|error| format!("Official UTXO scan/maturity initialization failed: {error}"))?;
-
-    let session = Arc::new(tokio::sync::Mutex::new(NativeWalletSession {
-        _client: client,
-        processor,
-    }));
-    sessions.insert(key, session.clone());
-    Ok(session)
-}
 
 fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     if let Some(runtime) = RUNTIME.get() {
@@ -438,7 +363,14 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
 }
 
 
-/// Warm the synchronized native transfer session before the user confirms a send.
+/// Validate the sender/network before the confirmation screen.
+/// Actual UTXO snapshots are fetched at prepare time; no background connection is opened.
+pub fn prewarm_transfer_session(network_id: &str, sender_address: &str) -> Result<(), String> {
+    NetworkId::from_str(network_id).map_err(|error| format!("Invalid Kaspa network id: {error}"))?;
+    Address::try_from(sender_address).map_err(|error| format!("Invalid sender address: {error}"))?;
+    Ok(())
+}
+
 /// This is intentionally the same session used by transaction preparation, so the
 /// prewarm call does not create a second connection or a separate UTXO cache.
 pub fn prewarm_transfer_session(network_id: &str, sender_address: &str) -> Result<(), String> {
