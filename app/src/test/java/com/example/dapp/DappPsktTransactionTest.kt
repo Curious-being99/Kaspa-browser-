@@ -1153,4 +1153,55 @@ class DappPsktTransactionTest {
             kpRecipient.wipe()
         }
     }
+    @Test
+    fun kcc20OwnerWitnessAbiPreservesLeaderPathAndOwnerBytes() {
+        val ownerWitness = byteArrayOf(0x11, 0x22, 0x33)
+        val program = byteArrayOf(0x51)
+        val script = com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithOwnerWitness(
+            listOf(
+                com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+                    amount = BigInteger.ONE,
+                    owner = ByteArray(32) { 0x11 }
+                )
+            ),
+            ownerWitness,
+            program
+        )
+        val pushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            script.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertEquals(9, pushes.size)
+        assertTrue(pushes[6].contentEquals(byteArrayOf(0x00, 0x11, 0x22, 0x33)))
+        assertTrue(pushes.last().contentEquals(program))
+    }
+
+    @Test
+    fun kcc20CovenantIdOwnerAllowsEmptyLeaderAndDelegatorWitness() {
+        val program = byteArrayOf(0x51)
+        val nextState = listOf(
+            com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+                amount = BigInteger.ONE,
+                owner = ByteArray(32) { 0x22 },
+                ownerScheme = 0x04
+            )
+        )
+        val leader = com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithOwnerWitness(
+            nextState, ByteArray(0), program
+        )
+        val leaderPushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            leader.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertTrue(leaderPushes[6].contentEquals(byteArrayOf(0x00)))
+
+        val delegator = com.example.network.kaspa.Kcc20ReferenceProtocol.delegatorScriptWithOwnerWitness(
+            ByteArray(0), program
+        )
+        val delegatorPushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            delegator.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertEquals(3, delegatorPushes.size)
+        assertTrue(delegatorPushes[0].isEmpty())
+        assertTrue(delegatorPushes.last().contentEquals(program))
+    }
+
 }
