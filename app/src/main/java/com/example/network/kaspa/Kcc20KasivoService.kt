@@ -146,7 +146,9 @@ data class Kcc20WalletToken(
     val coins: List<Kcc20TokenCoin> = emptyList(),
     val isKnownToken: Boolean = true,
     /** Only true when precision is supplied by the covenant-ID keyed trusted registry. */
-    val decimalsVerified: Boolean = isKnownToken
+    val decimalsVerified: Boolean = isKnownToken,
+    /** Precision may be shown as an untrusted indexer claim, but never authorizes signing. */
+    val decimalsAvailable: Boolean = true
 ) {
     val balanceFormatted: String
         get() {
