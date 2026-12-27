@@ -2363,7 +2363,7 @@ object KaspaDappBridge {
                     ?: utxo?.optString("scriptPublicKey", utxo.optString("script_public_key", utxo.optString("script", "")))
                     ?: ""
             }.replace(" ", "").lowercase()
-            Regex("^aa20[0-9a-f]{64}87$").matches(script)
+            Regex("^(?:0000)?aa20[0-9a-f]{64}87$").matches(script)
         }
         // A transaction-wide script is applied only below when exactly one P2SH
         // input exists. With multiple P2SH inputs it is deliberately ignored;
@@ -2398,7 +2398,22 @@ object KaspaDappBridge {
                     ?: utxo.optString("scriptPublicKey", utxo.optString("script_public_key", utxo.optString("script", "")))
                     ?: ""
             }.replace(" ", "").lowercase()
-            val isP2sh = Regex("^aa20[0-9a-f]{64}87$").matches(script)
+            val isP2sh = Regex("^(?:0000)?aa20[0-9a-f]{64}87$").matches(script)
+            val p2shHash = Regex("^(?:0000)?aa20([0-9a-f]{64})87$").matchEntire(script)?.groupValues?.get(1)
+            val outpoint = input.optJSONObject("previousOutpoint")
+                ?: input.optJSONObject("previous_outpoint")
+                ?: input.optJSONObject("outpoint")
+                ?: input.optJSONObject("prevOutpoint")
+                ?: input.optJSONObject("prev_outpoint")
+            val txId = outpoint?.optString("transactionId",
+                outpoint.optString("transaction_id", outpoint.optString("txId", outpoint.optString("tx_id", ""))))
+                ?: input.optString("transactionId", input.optString("transaction_id", input.optString("txId", input.optString("txid", ""))))
+            val outIndex = outpoint?.optLong("index",
+                outpoint.optLong("outputIndex", outpoint.optLong("output_index", -1L)))
+                ?: input.optLong("index", input.optLong("outputIndex", input.optLong("output_index", -1L)))
+            val cachedRedeem = if (isP2sh && txId.matches(Regex("(?i)[0-9a-f]{64}")) && outIndex >= 0L) {
+                com.example.network.kaspa.Kcc20NoteScanner.findRedeemScript(txId, outIndex, p2shHash).orEmpty()
+            } else ""
 
             val redeem = firstRedeemString(signItem)
                 .ifBlank { indexedScript(options, index) }
@@ -2408,6 +2423,7 @@ object KaspaDappBridge {
                 .ifBlank { firstRedeemString(utxo) }
                 .ifBlank { firstRedeemString(input.optJSONObject("covenant")) }
                 .ifBlank { firstRedeemString(utxo.optJSONObject("covenant")) }
+                .ifBlank { cachedRedeem }
                 .ifBlank { if (isP2sh && p2shIndexes.size == 1) topLevelScript else "" }
 
             val request = JSONObject()
