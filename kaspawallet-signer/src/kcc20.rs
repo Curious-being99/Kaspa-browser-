@@ -299,16 +299,17 @@ pub fn validate_normal_transition(
 ) -> Result<()> {
     validate_family_counts(inputs.len(), outputs.len(), max_inputs, max_outputs)?;
     for state in inputs.iter().chain(outputs.iter()) { validate_state(state)?; }
-    // This is the normal (non-borrow) transfer path. Borrow schemes require
-    // their own witness, transition rules and native prepare/review/submit
-    // integration; never route them through ordinary owner authorization.
-    if inputs.iter().chain(outputs.iter()).any(|state| state.borrow_scheme != 0) {
-        return Err(Kcc20Error::BorrowDisabled);
-    }
-    // The wallet has no extension-specific executor yet. Equality/preservation
-    // alone is not authorization to spend a token with an active extension.
-    if inputs.iter().chain(outputs.iter()).any(|state| state.extension_commitment != [0u8; 32]) {
-        return Err(Kcc20Error::UnsupportedExtensionCommitment);
+    // Normal owner-authorized transfers may carry any assigned borrow policy;
+    // the owner can update it as part of the successor state. Extended state is
+    // opaque to KCC-20, but its commitment is part of token identity and MUST
+    // remain identical across every input and continuation output.
+    let extension_commitment = inputs.first()
+        .ok_or(Kcc20Error::InvalidInputCount)?
+        .extension_commitment;
+    if inputs.iter().chain(outputs.iter())
+        .any(|state| state.extension_commitment != extension_commitment)
+    {
+        return Err(Kcc20Error::ExtensionMismatch);
     }
     let input_total = inputs.iter().try_fold(0u64, |sum, s| sum.checked_add(s.amount))
         .ok_or(Kcc20Error::InvalidAmount)?;
