@@ -850,6 +850,69 @@ class DappPsktTransactionTest {
     }
 
     @Test
+    fun resolvesDistinctRedeemScriptsForMultipleP2shInputsWithoutCrossReuse() {
+        val first = validKcc20RedeemScript(amount = 25L)
+        val second = validKcc20RedeemScript(amount = 40L)
+        assertFalse(first.equals(second, ignoreCase = true))
+        val hash1 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(first)).joinToString("") { "%02x".format(it) }
+        val hash2 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(second)).joinToString("") { "%02x".format(it) }
+        val inputs = JSONArray()
+        listOf(hash1, hash2).forEachIndexed { index, hash ->
+            inputs.put(JSONObject()
+                .put("previousOutpoint", JSONObject().put("transactionId", (if (index == 0) "a1" else "b2").repeat(32)).put("index", index))
+                .put("signatureScript", "")
+                .put("sequence", 0)
+                .put("utxoEntry", JSONObject()
+                    .put("amount", "2500000000")
+                    .put("scriptPublicKey", "aa20" + hash + "87")))
+        }
+        val outputs = JSONArray().put(JSONObject()
+            .put("amount", "4900000000")
+            .put("scriptPublicKey", "20" + publicKeyHex + "ac"))
+        val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
+        val descriptors = JSONArray()
+            .put(JSONObject().put("index", 0).put("redeemScript", first))
+            .put(JSONObject().put("index", 1).put("redeemScript", second))
+        val (resolved, _) = KaspaDappBridge.resolveSignInputsAndRedeemScripts(
+            txJson, descriptors, null, null, "kaspatest:placeholder", publicKeyHex, "Kaspa Testnet 10"
+        )
+        assertEquals(first, resolved.getJSONObject(0).getString("redeemScript"))
+        assertEquals(second, resolved.getJSONObject(1).getString("redeemScript"))
+        val prepared = DappPsktTransaction.prepareForSigning(txJson, resolved, publicKeyHex)
+        assertEquals(first, prepared.signInputs[0].redeemScript)
+        assertEquals(second, prepared.signInputs[1].redeemScript)
+    }
+
+    @Test
+    fun rejectsWrongRedeemScriptForSpecificP2shInput() {
+        val first = validKcc20RedeemScript(amount = 25L)
+        val second = validKcc20RedeemScript(amount = 40L)
+        val hash1 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(first)).joinToString("") { "%02x".format(it) }
+        val hash2 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(second)).joinToString("") { "%02x".format(it) }
+        val inputs = JSONArray()
+            .put(JSONObject().put("previousOutpoint", JSONObject().put("transactionId", "c3".repeat(32)).put("index", 0))
+                .put("signatureScript", "").put("sequence", 0)
+                .put("utxoEntry", JSONObject().put("amount", "2500000000").put("scriptPublicKey", "aa20" + hash1 + "87")))
+            .put(JSONObject().put("previousOutpoint", JSONObject().put("transactionId", "d4".repeat(32)).put("index", 1))
+                .put("signatureScript", "").put("sequence", 0)
+                .put("utxoEntry", JSONObject().put("amount", "2500000000").put("scriptPublicKey", "aa20" + hash2 + "87")))
+        val outputs = JSONArray().put(JSONObject().put("amount", "4900000000").put("scriptPublicKey", "20" + publicKeyHex + "ac"))
+        val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
+        val descriptors = JSONArray()
+            .put(JSONObject().put("index", 0).put("redeemScript", first))
+            .put(JSONObject().put("index", 1).put("redeemScript", first))
+        val (resolved, _) = KaspaDappBridge.resolveSignInputsAndRedeemScripts(
+            txJson, descriptors, null, null, "kaspatest:placeholder", publicKeyHex, "Kaspa Testnet 10"
+        )
+        try {
+            DappPsktTransaction.prepareForSigning(txJson, resolved, publicKeyHex)
+            fail("Expected per-input P2SH commitment mismatch")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("does not match input 1"))
+        }
+    }
+
+    @Test
     fun resolvesFlatScriptPublicKeyP2shAndTopLevelRedeemScriptViaDappBridge() {
         val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
         val p2shHash = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(covenantRedeemScript))
