@@ -598,7 +598,7 @@ mod tests {
         input.extension_commitment = [0x42; 32];
         let mut output = state(1000, 2);
         output.extension_commitment = [0x42; 32];
-        assert_eq!(validate_normal_transition(&[input], &[output], 3, 3), Ok(()));
+        assert_eq!(validate_normal_transition(&[input.clone()], &[output.clone()], 3, 3), Ok(()));
         output.extension_commitment = [0x43; 32];
         assert_eq!(
             validate_normal_transition(&[input], &[output], 3, 3),
