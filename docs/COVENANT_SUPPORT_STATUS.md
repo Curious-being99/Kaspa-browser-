@@ -19,7 +19,17 @@ prepare/review/submit path and authentic positive and negative consensus fixture
 | Extension commitments | Normal transition validation checks that the commitment is unchanged across inputs and outputs | Equality/preservation only. No extension-specific execution or commitment-provenance verification is implemented. Non-zero commitments must not be described as extension support. |
 | PublicMint, TokenSeed and other KCC-20 actors | No complete production adapters established by this wallet | Unsupported until each actor has pinned deployment provenance, an adapter, and positive/negative consensus fixtures. |
 
-### Borrow-path safety requirements
+### Fail-closed enforcement in the normal transfer path
+
+The native Rust normal-transfer validator now rejects any input or successor
+state with a non-zero borrow scheme, and rejects any non-zero extension
+commitment because the normal path has no borrow authorization or extension
+executor. This prevents those states from being spent through ordinary owner
+authorization. These checks do not implement borrow schemes or extensions and
+must not be described as such. The dedicated borrow finalizer remains outside
+the native prepared-transaction flow.
+
+## Borrow-path safety requirements
 
 The borrow signer helper does not by itself authorize a spend. A complete
 implementation must derive the borrow scheme and guard from the authenticated
