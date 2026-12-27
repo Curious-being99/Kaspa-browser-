@@ -104,6 +104,30 @@ mod rest_transaction_tests {
     use serde_json::json;
 
     #[test]
+    fn normalizes_rest_utxo_amount_and_daa_scores_encoded_as_decimal_strings() {
+        use super::normalize_rest_utxo_entry;
+        let mut entry = json!({
+            "amount": "89999481000",
+            "blockDaaScore": "123456789",
+            "scriptPublicKey": {"version": "0", "scriptPublicKey": "20abcdef"},
+            "isCoinbase": false
+        });
+        normalize_rest_utxo_entry(&mut entry, 0).unwrap();
+        assert_eq!(entry["amount"].as_u64(), Some(89_999_481_000));
+        assert_eq!(entry["blockDaaScore"].as_u64(), Some(123_456_789));
+        assert_eq!(entry["scriptPublicKey"]["version"].as_u64(), Some(0));
+    }
+
+    #[test]
+    fn rejects_invalid_or_overflowing_rest_utxo_integer_strings() {
+        use super::normalize_rest_utxo_entry;
+        let mut invalid = json!({"amount": "89.9"});
+        assert!(normalize_rest_utxo_entry(&mut invalid, 4).unwrap_err().contains("invalid unsigned integer amount"));
+        let mut overflow = json!({"amount": "18446744073709551616"});
+        assert!(normalize_rest_utxo_entry(&mut overflow, 5).unwrap_err().contains("invalid unsigned integer amount"));
+    }
+
+    #[test]
     fn normalizes_flat_rpc_output_script_public_key_for_rest() {
         let mut tx = json!({
             "version": 0,
@@ -158,6 +182,47 @@ fn rest_base(network_id: NetworkId) -> Result<&'static str, String> {
         "testnet-11" => Ok("https://api-tn11.kaspa.org"),
         other => Err(format!("No official Kaspa REST endpoint is configured for {other}")),
     }
+}
+
+/// REST APIs may encode large integer amounts as decimal strings to avoid
+/// JavaScript precision loss. Rusty-Kaspa consensus structs use u64, so
+/// normalize only known integer fields before deserializing; never round or
+/// pass these values through floating point.
+fn normalize_rest_utxo_integer(
+    object: &mut serde_json::Map<String, serde_json::Value>,
+    field: &str,
+    row_index: usize,
+) -> Result<(), String> {
+    if let Some(value) = object.get(field).cloned() {
+        if let Some(decimal) = value.as_str() {
+            let parsed = decimal.parse::<u64>().map_err(|_| {
+                format!("REST UTXO row {row_index} has invalid unsigned integer {field}: {decimal}")
+            })?;
+            object.insert(field.to_string(), serde_json::Value::Number(parsed.into()));
+        } else if !value.is_u64() {
+            return Err(format!(
+                "REST UTXO row {row_index} has invalid {field}; expected an unsigned integer or decimal string"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_rest_utxo_entry(
+    entry: &mut serde_json::Value,
+    row_index: usize,
+) -> Result<(), String> {
+    let object = entry.as_object_mut()
+        .ok_or_else(|| format!("REST UTXO row {row_index} has a malformed entry"))?;
+    normalize_rest_utxo_integer(object, "amount", row_index)?;
+    normalize_rest_utxo_integer(object, "blockDaaScore", row_index)?;
+    normalize_rest_utxo_integer(object, "block_daa_score", row_index)?;
+    if let Some(script) = object.get_mut("scriptPublicKey").or_else(|| object.get_mut("script_public_key")) {
+        if let Some(script_object) = script.as_object_mut() {
+            normalize_rest_utxo_integer(script_object, "version", row_index)?;
+        }
+    }
+    Ok(())
 }
 
 /// Fetch the live virtual DAA score and address UTXOs from the selected REST API.
@@ -223,6 +288,7 @@ async fn fetch_rest_wallet_snapshot(
                 object.insert("covenantId".to_string(), covenant.clone());
             }
         }
+        normalize_rest_utxo_entry(&mut entry, index)?;
         let parsed: RestUtxoEntry = serde_json::from_value(entry)
             .map_err(|error| format!("Unable to decode REST UTXO row {index}: {error}"))?;
         entries.push(RestUtxoEntryReference::from(parsed));
