@@ -2339,10 +2339,10 @@ object KaspaDappBridge {
             }.replace(" ", "").lowercase()
             Regex("^aa20[0-9a-f]{64}87$").matches(script)
         }
-        require(topLevelScript.isBlank() || p2shIndexes.size == 1) {
-            "A top-level redeemScript is ambiguous when multiple P2SH inputs exist; provide redeemScripts keyed by input index or on each signInputs entry."
-        }
-
+        // A transaction-wide script is applied only below when exactly one P2SH
+        // input exists. With multiple P2SH inputs it is deliberately ignored;
+        // missing per-input scripts are rejected by the PSKT validator.
+        
         val resolved = JSONArray()
         for (i in 0 until rawSignInputs.length()) {
             val item = rawSignInputs.opt(i)
