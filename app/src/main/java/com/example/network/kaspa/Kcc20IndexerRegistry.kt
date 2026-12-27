@@ -570,43 +570,31 @@ object Kcc20IndexerClient {
                 obj
             )
             if (bucket.name == null) {
-                val hName = metadataSources.asSequence().flatMap { source -> sequenceOf(
-                    "listed_name", "listedName",
-                    "claimed_name", "claimedName",
-                    "token_name", "tokenName",
-                    "name", "title", "label"
-                ) }.mapNotNull { key ->
-                    source.optString(key, "").trim().takeIf {
-                        it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
-                    }
+                val hName = metadataSources.asSequence().mapNotNull { source ->
+                    sequenceOf("listed_name", "listedName", "claimed_name", "claimedName", "token_name", "tokenName", "name", "title", "label")
+                        .mapNotNull { key -> source.optString(key, "").trim().takeIf {
+                            it.isNotBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
+                        } }.firstOrNull()
                 }.firstOrNull()
                 if (hName != null) bucket.name = hName
             }
             if (bucket.ticker == null) {
-                val hTicker = metadataSources.asSequence().flatMap { source -> sequenceOf(
-                    "listed_ticker", "listedTicker",
-                    "claimed_ticker", "claimedTicker",
-                    "token_ticker", "tokenTicker",
-                    "ticker", "symbol", "tick"
-                ) }.mapNotNull { key ->
-                    source.optString(key, "").trim().takeIf {
-                        it.isNotBlank() && !it.equals("null", ignoreCase = true)
-                    }
+                val hTicker = metadataSources.asSequence().mapNotNull { source ->
+                    sequenceOf("listed_ticker", "listedTicker", "claimed_ticker", "claimedTicker", "token_ticker", "tokenTicker", "ticker", "symbol", "tick")
+                        .mapNotNull { key -> source.optString(key, "").trim().takeIf {
+                            it.isNotBlank() && !it.equals("null", ignoreCase = true)
+                        } }.firstOrNull()
                 }.firstOrNull()
                 if (hTicker != null) bucket.ticker = hTicker
             }
             if (bucket.decimals < 0) {
-                val hDecimals = metadataSources.asSequence().flatMap { source -> sequenceOf(
-                    "listed_decimals", "listedDecimals",
-                    "display_decimals", "displayDecimals",
-                    "claimed_decimals", "claimedDecimals",
-                    "decimals", "precision", "decimal"
-                ) }.firstOrNull { key -> metadataSources.any { it.has(key) && !it.isNull(key) } }
-                    ?.let { key ->
-                        metadataSources.asSequence().mapNotNull { source ->
-                            source.opt(key)?.toString()?.trim()?.toIntOrNull()?.takeIf { d -> d >= 0 }
+                val hDecimals = metadataSources.asSequence().mapNotNull { source ->
+                    sequenceOf("listed_decimals", "listedDecimals", "display_decimals", "displayDecimals", "claimed_decimals", "claimedDecimals", "decimals", "precision", "decimal")
+                        .mapNotNull { key ->
+                            if (!source.has(key) || source.isNull(key)) null
+                            else source.opt(key)?.toString()?.trim()?.toIntOrNull()?.takeIf { d -> d in 0..18 }
                         }.firstOrNull()
-                    }
+                }.firstOrNull()
                 if (hDecimals != null && hDecimals >= 0) bucket.decimals = hDecimals.coerceIn(0, 18)
             }
         }
@@ -776,7 +764,10 @@ object Kcc20IndexerClient {
             val displayTicker = listEntry?.ticker
                 ?: indexerTicker
                 ?: ""
-            val displayDecimals = (listEntry?.decimals ?: indexerDecimals ?: 0).coerceIn(0, 18)
+            // Indexer precision is a claim, not trusted token metadata.
+            val decimalsVerified = listEntry != null &&
+                (listEntry.network.isNullOrBlank() || normalizeKascovNetwork(listEntry.network) == kascovNet)
+            val displayDecimals = if (decimalsVerified) listEntry!!.decimals.coerceIn(0, 18) else 0
 
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
@@ -797,7 +788,7 @@ object Kcc20IndexerClient {
                 name = displayName,
                 balanceRaw = totalBaseUnits.toString(),
                 decimals = displayDecimals,
-                decimalsVerified = isKnown,
+                decimalsVerified = decimalsVerified,
                 holderCount = if (bucket.cellCount > 0) bucket.cellCount.toLong() else null,
                 validationStatus = if (isKnown) "indexed_listed" else "indexed_unlisted",
                 marketPriceKas = null,
