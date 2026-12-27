@@ -129,22 +129,23 @@ internal object DappPsktTransaction {
                 // redeem script is not proof of covenant semantics or signing authority.
                 val isCovenantNote = if (identifiedKcc20 != null) {
                     val cellState = com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
-                    require(cellState.borrowScheme == 0) {
-                        "KCC-20 input ${request.index} borrow_scheme ${cellState.borrowScheme} is not supported (§10)"
-                    }
-                    require(cellState.extensionCommitment.all { it == 0.toByte() }) {
-                        "KCC-20 input ${request.index} non-zero extension_commitment is not supported (§10)"
-                    }
                     require(cellState.amount.signum() >= 0) {
                         "KCC-20 input ${request.index} has negative token amount"
                     }
+                    // State decoding supports schemes 0x00..0x04 and borrow schemes
+                    // 0x00..0x03, but decoding is not authorization. Only the
+                    // independently implemented normal owner-0x00 spend path is
+                    // currently authorized to be signed by this wallet adapter.
                     val stateOwnerHex = cellState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                    cellState.ownerScheme == 0x00 && stateOwnerHex == pubHex
+                    cellState.ownerScheme == 0x00 &&
+                        cellState.borrowScheme == 0x00 &&
+                        cellState.extensionCommitment.all { it == 0.toByte() } &&
+                        stateOwnerHex == pubHex
                 } else {
                     false
                 }
                 require(isStandardP2pk || isCovenantNote) {
-                    "P2SH input ${request.index} is not a supported single-key P2PK deposit or owner-0x00 KCC-20 cell for the active wallet key"
+                    "P2SH input ${request.index} has no verified wallet authorization path; KCC-20 owner schemes 0x01..0x04, borrow schemes 0x01..0x03, and non-zero extension commitments require protocol-specific witness adapters"
                 }
                 resolvedRequests.add(request.copy(redeemScript = finalRedeem))
                 continue
