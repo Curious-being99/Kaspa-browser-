@@ -144,6 +144,34 @@ mod rest_transaction_tests {
     }
 
     #[test]
+    fn decodes_official_rest_utxo_script_shape_without_version() {
+        use super::normalize_rest_utxo_entry;
+        use kaspa_consensus_client::UtxoEntry as RestUtxoEntry;
+        let mut entry = json!({
+            "amount": "11501593788",
+            "outpoint": {"inner": {
+                "transactionId": "ef62efbc2825d3ef9ec1cf9b80506876ac077b64b11a39c8ef5e028415444dc9",
+                "index": 0
+            }},
+            "scriptPublicKey": {
+                "scriptPublicKey": "20c5629ce85f6618cd3ed1ac1c99dc6d3064ed244013555c51385d9efab0d0072fac"
+            },
+            "blockDaaScore": "18867232",
+            "isCoinbase": false
+        });
+        normalize_rest_utxo_entry(&mut entry, 0).unwrap();
+        assert_eq!(entry["scriptPublicKey"]["version"].as_u64(), Some(0));
+        assert_eq!(
+            entry["scriptPublicKey"]["script"],
+            "20c5629ce85f6618cd3ed1ac1c99dc6d3064ed244013555c51385d9efab0d0072fac"
+        );
+        let decoded: RestUtxoEntry = serde_json::from_value(entry).unwrap();
+        assert_eq!(decoded.amount, 11_501_593_788);
+        assert_eq!(decoded.script_public_key.version(), 0);
+        assert_eq!(decoded.block_daa_score, 18_867_232);
+    }
+
+    #[test]
     fn normalizes_rest_script_public_key_object_for_consensus_deserializer() {
         use super::normalize_rest_utxo_entry;
         use kaspa_consensus_client::UtxoEntry as RestUtxoEntry;
@@ -269,15 +297,28 @@ fn normalize_rest_utxo_entry(
     };
     if let Some(script) = object.get_mut(script_key) {
         if let Some(script_object) = script.as_object_mut() {
+            // Kaspa REST /addresses/{address}/utxos currently returns
+            // { "scriptPublicKey": "<hex>" } without a version member.
+            // The REST schema exposes only the current v0 script encoding;
+            // rusty-kaspa's ScriptPublicKey serde representation requires
+            // an explicit u16 version. Do not infer from script bytes or
+            // silently rewrite a supplied version.
+            if !script_object.contains_key("version") {
+                script_object.insert("version".to_string(), serde_json::Value::Number(0u64.into()));
+            }
             normalize_rest_utxo_integer(script_object, "version", row_index)?;
-            // Kaspa REST names the script hex field scriptPublicKey, while
-            // rusty-kaspa ScriptPublicKey's map deserializer expects script.
-            // Accept both documented REST and consensus-client spellings.
+            // REST calls the hex member scriptPublicKey; rusty-kaspa's
+            // consensus-client ScriptPublicKey map calls it script.
             if !script_object.contains_key("script") {
                 if let Some(hex) = script_object.remove("scriptPublicKey") {
                     script_object.insert("script".to_string(), hex);
                 }
             }
+            if !script_object.contains_key("script") {
+                return Err(format!("REST UTXO row {row_index} is missing scriptPublicKey hex"));
+            }
+        } else {
+            return Err(format!("REST UTXO row {row_index} has malformed scriptPublicKey"));
         }
     }
     Ok(())
