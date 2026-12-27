@@ -94,11 +94,10 @@ class CovenantSpendAdapterRegistry(adapters: List<CovenantSpendAdapter>) {
             }
         }
         val adapter = matches.single()
-        val witness = adapter.buildUnlockingScript(context.copy(redeemScriptHex = redeemHex.lowercase()))
-        require(witness.isNotEmpty()) {
-            "Covenant adapter ${adapter.protocolId} returned an empty witness for input ${context.inputIndex}"
-        }
-        return witness
+        // Do not impose a generic non-empty-witness rule here: witness shape and
+        // whether an empty argument is valid are protocol-defined consensus rules.
+        // The adapter must return the complete unlocking script for this input.
+        return adapter.buildUnlockingScript(context.copy(redeemScriptHex = redeemHex.lowercase()))
     }
 
     private fun decodeHex(value: String): ByteArray =
