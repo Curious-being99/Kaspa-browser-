@@ -233,6 +233,13 @@ internal object DappPsktTransaction {
         for (request in prepared.signInputs) {
             val input = prepared.transaction.inputs[request.index]
             val utxoEntry = prepared.utxoEntries[request.index]
+            val lockingScriptForSigning = utxoEntry.scriptPublicKey.script.replace(" ", "").lowercase()
+            if (isDappSigning && Regex("^(?:0000)?aa20[0-9a-f]{64}87$").matches(lockingScriptForSigning)) {
+                throw IllegalArgumentException(
+                    "P2SH covenant input ${request.index} cannot use the generic P2PK signer; " +
+                        "provide its complete protocol-built unlocking script or use a verified covenant adapter"
+                )
+            }
 
             val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
                 prepared.transaction,
