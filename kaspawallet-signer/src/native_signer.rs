@@ -192,8 +192,10 @@ impl NativeKaspaSigner {
         _witness_prefix: &[u8],
         program: &[u8],
     ) -> Result<Vec<u8>, String> {
-        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
-            return Err("KCC-20 leader redeem program is not an authenticated reference program".into());
+        let program_state = crate::kcc20::verify_reference_program_bytes(program)
+            .map_err(|_| "KCC-20 leader redeem program is not an authenticated reference program".to_string())?;
+        if program_state.owner_scheme != owner_scheme || program_state.owner != *owner {
+            return Err("KCC-20 leader owner metadata does not match the authenticated input program state".into());
         }
         let owner_witness = self.kcc20_owner_witness(transaction, input_index, owner_scheme, owner)?;
         let mut transfer_witness = Vec::with_capacity(owner_witness.len() + 1);
@@ -229,8 +231,10 @@ impl NativeKaspaSigner {
         if input_index >= transaction.inputs().len() || transaction.utxo(input_index).is_none() {
             return Err("KCC-20 borrow leader input is missing its node-verified UTXO entry".into());
         }
-        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
-            return Err("KCC-20 borrow leader program is not authenticated".into());
+        let program_state = crate::kcc20::verify_reference_program_bytes(program)
+            .map_err(|_| "KCC-20 borrow leader program is not authenticated".to_string())?;
+        if program_state.borrow_scheme != borrow_scheme || program_state.borrow_guard != *borrow_guard {
+            return Err("KCC-20 borrow policy does not match the authenticated leader program state".into());
         }
 
         let mut borrow_witness = Vec::new();
@@ -304,8 +308,10 @@ impl NativeKaspaSigner {
         owner: &[u8; 32],
         program: &[u8],
     ) -> Result<Vec<u8>, String> {
-        if crate::kcc20::verify_reference_program_bytes(program).is_err() {
-            return Err("KCC-20 delegator redeem program is not an authenticated reference program".into());
+        let program_state = crate::kcc20::verify_reference_program_bytes(program)
+            .map_err(|_| "KCC-20 delegator redeem program is not an authenticated reference program".to_string())?;
+        if program_state.owner_scheme != owner_scheme || program_state.owner != *owner {
+            return Err("KCC-20 delegator owner metadata does not match its authenticated input program state".into());
         }
         let witness = self.kcc20_owner_witness(transaction, input_index, owner_scheme, owner)?;
         let mut script = Vec::with_capacity(witness.len() + program.len() + 16);
