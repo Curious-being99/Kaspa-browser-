@@ -769,15 +769,23 @@ object KaspaDappBridge {
                             return@addWebMessageListener
                         }
                         cryptoExecutor.execute {
-                            val (signInputs, topLevelRedeemScript) = resolveSignInputsAndRedeemScripts(
-                                txJson = txJson,
-                                rawSignInputs = rawSignInputs,
-                                paramsObject = paramsObject,
-                                options = options,
-                                walletAddress = identity.kaspaAddress,
-                                walletPublicKeyHex = identity.publicKeyHex,
-                                network = network
-                            )
+                            val resolvedScripts = try {
+                                resolveSignInputsAndRedeemScripts(
+                                    txJson = txJson,
+                                    rawSignInputs = rawSignInputs,
+                                    paramsObject = paramsObject,
+                                    options = options,
+                                    walletAddress = identity.kaspaAddress,
+                                    walletPublicKeyHex = identity.publicKeyHex,
+                                    network = network
+                                )
+                            } catch (error: Throwable) {
+                                mainHandler.post {
+                                    respond(errorCode = -32602, errorMessage = error.message ?: "Invalid per-input P2SH redeem-script request")
+                                }
+                                return@execute
+                            }
+                            val (signInputs, topLevelRedeemScript) = resolvedScripts
 
                             val prepared = try {
                                 DappPsktTransaction.prepareForSigning(
@@ -949,15 +957,23 @@ object KaspaDappBridge {
 
                         cryptoExecutor.execute {
                             val prePrepared = if (isStructuredTx) {
-                                val (resolvedSignInputs, resolvedTopRedeem) = resolveSignInputsAndRedeemScripts(
-                                    txJson = rawTxJson,
-                                    rawSignInputs = rawSignInputs,
-                                    paramsObject = paramsObj,
-                                    options = options,
-                                    walletAddress = identity.kaspaAddress,
-                                    walletPublicKeyHex = identity.publicKeyHex,
-                                    network = network
-                                )
+                                val resolvedScripts = try {
+                                    resolveSignInputsAndRedeemScripts(
+                                        txJson = rawTxJson,
+                                        rawSignInputs = rawSignInputs,
+                                        paramsObject = paramsObj,
+                                        options = options,
+                                        walletAddress = identity.kaspaAddress,
+                                        walletPublicKeyHex = identity.publicKeyHex,
+                                        network = network
+                                    )
+                                } catch (error: Throwable) {
+                                    mainHandler.post {
+                                        respond(errorCode = -32602, errorMessage = error.message ?: "Invalid per-input P2SH redeem-script request")
+                                    }
+                                    return@execute
+                                }
+                                val (resolvedSignInputs, resolvedTopRedeem) = resolvedScripts
                                 try {
                                     DappPsktTransaction.prepareForSigning(
                                         rawTxJson,
@@ -1598,15 +1614,23 @@ object KaspaDappBridge {
                             for (i in 0 until signInputIndexes.length()) {
                                 rawSignInputs.put(JSONObject().put("index", signInputIndexes.optInt(i)).put("sighashType", 1))
                             }
-                            val (signInputs, resolvedRedeemScript) = resolveSignInputsAndRedeemScripts(
-                                txJson = txJson,
-                                rawSignInputs = rawSignInputs,
-                                paramsObject = paramsObject,
-                                options = options,
-                                walletAddress = identity.kaspaAddress,
-                                walletPublicKeyHex = identity.publicKeyHex,
-                                network = network
-                            )
+                            val resolvedScripts = try {
+                                resolveSignInputsAndRedeemScripts(
+                                    txJson = txJson,
+                                    rawSignInputs = rawSignInputs,
+                                    paramsObject = paramsObject,
+                                    options = options,
+                                    walletAddress = identity.kaspaAddress,
+                                    walletPublicKeyHex = identity.publicKeyHex,
+                                    network = network
+                                )
+                            } catch (error: Throwable) {
+                                mainHandler.post {
+                                    respond(errorCode = -32602, errorMessage = error.message ?: "Invalid per-input P2SH redeem-script request")
+                                }
+                                return@execute
+                            }
+                            val (signInputs, resolvedRedeemScript) = resolvedScripts
                             val prepared = try {
                                 DappPsktTransaction.prepareForSigning(txJson, signInputs, identity.publicKeyHex, isPolicy = true, redeemScript = resolvedRedeemScript)
                             } catch (error: Throwable) {
