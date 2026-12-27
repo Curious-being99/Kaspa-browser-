@@ -117,7 +117,9 @@ mod rest_transaction_tests {
     }
 
     #[test]
-    fn normalizes_rest_flat_outpoint_to_rusty_kaspa_serde_wrapper() {
+    fn normalizes_and_decodes_rest_flat_outpoint() {
+        use super::normalize_rest_utxo_entry;
+        use kaspa_consensus_client::UtxoEntry as RestUtxoEntry;
         let mut entry = json!({
             "amount": "500000000",
             "outpoint": {
@@ -134,11 +136,11 @@ mod rest_transaction_tests {
         let transaction_id = fields.get("transactionId").unwrap().clone();
         let index = fields.get("index").unwrap().clone();
         *outpoint = json!({"inner": {"transactionId": transaction_id, "index": index}});
-        assert_eq!(entry["outpoint"]["inner"]["index"], 3);
-        assert_eq!(
-            entry["outpoint"]["inner"]["transactionId"],
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-        );
+        normalize_rest_utxo_entry(&mut entry, 0).unwrap();
+        let decoded: RestUtxoEntry = serde_json::from_value(entry).unwrap();
+        assert_eq!(decoded.outpoint.index(), 3);
+        assert_eq!(decoded.amount, 500_000_000);
+        assert_eq!(decoded.block_daa_score, 123);
     }
 
     #[test]
