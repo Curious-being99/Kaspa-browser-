@@ -632,6 +632,61 @@ pub fn kaspa_sign_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'sta
     Ok(bytes_to_hex_lower(&sig_bytes))
 }
 
+/// Return the compressed SEC1 public key for the active Kaspa signing session.
+/// This is used only by KCC-2 p2pkh-ecdsa/v1 witness construction.
+pub fn kaspa_compressed_ecdsa_public_key(handle: i64) -> Result<String, &'static str> {
+    use secp256k1::{PublicKey, SecretKey};
+    let mut store = session_store().lock().map_err(|_| "Native signing store lock poisoned")?;
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => return Err(if had_handle {
+            "Ephemeral signing session has expired and been scrubbed"
+        } else {
+            "Ephemeral signing session has already been closed and scrubbed"
+        }),
+    };
+    let scalar = match &session.kind {
+        SessionKind::Kaspa { scalar, .. } => &scalar.0,
+        SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
+    };
+    let secret = SecretKey::from_slice(scalar).map_err(|_| "Invalid native ECDSA private scalar")?;
+    let public = PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
+    Ok(bytes_to_hex_lower(&public.serialize()))
+}
+
+/// Sign a 32-byte KCC-2 ECDSA transaction sighash with the active native key.
+/// Returns compact r||s (64 bytes); caller appends the KCC-2 SIGHASH_ALL byte.
+pub fn kaspa_sign_ecdsa_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'static str> {
+    use secp256k1::{Message, SecretKey};
+    if sighash32.len() != 32 {
+        return Err("ECDSA sighash must be exactly 32 bytes");
+    }
+    let mut store = session_store().lock().map_err(|_| "Native signing store lock poisoned")?;
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => return Err(if had_handle {
+            "Ephemeral signing session has expired and been scrubbed"
+        } else {
+            "Ephemeral signing session has already been closed and scrubbed"
+        }),
+    };
+    let scalar = match &session.kind {
+        SessionKind::Kaspa { scalar, .. } => &scalar.0,
+        SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
+    };
+    let secret = SecretKey::from_slice(scalar).map_err(|_| "Invalid native ECDSA private scalar")?;
+    let message = Message::from_digest_slice(sighash32).map_err(|_| "Invalid ECDSA sighash")?;
+    let signature = secp256k1::SECP256K1.sign_ecdsa(&message, &secret);
+    let compact = signature.serialize_compact();
+    let verified = secp256k1::SECP256K1.verify_ecdsa(&message, &signature, &secret.public_key(secp256k1::SECP256K1));
+    verified.map_err(|_| "Local ECDSA signature self-verification failed")?;
+    Ok(bytes_to_hex_lower(&compact))
+}
+
 pub fn kaspa_sign_personal_message(handle: i64, message: &[u8]) -> Result<String, &'static str> {
     if message.len() > 1_048_576 {
         return Err("Personal message exceeds maximum length");
@@ -823,6 +878,32 @@ pub fn close_session(handle: i64) -> bool {
         };
         let res = kaspa_sign_sighash(handle as i64, &bytes);
         jni_result_string(&mut env, res)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaCompressedEcdsaPublicKey(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jstring {
+        jni_result_string(&mut env, kaspa_compressed_ecdsa_public_key(handle as i64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignEcdsaSighash(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        sighash32: JByteArray,
+    ) -> jstring {
+        if sighash32.is_null() {
+            return jni_result_string(&mut env, Err("ECDSA sighash cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&sighash32) {
+            Ok(value) => Zeroizing::new(value),
+            Err(_) => return jni_result_string(&mut env, Err("Unable to read ECDSA sighash")),
+        };
+        jni_result_string(&mut env, kaspa_sign_ecdsa_sighash(handle as i64, &bytes))
     }
 
     #[unsafe(no_mangle)]
