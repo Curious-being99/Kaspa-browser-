@@ -1054,14 +1054,12 @@ pub fn revalidate_kcc20_spend_inputs(
     })
 }
 
-/// Native KCC-20 review session. The signed transaction and its exact UTXO
-/// context never leave Rust; the connected wRPC client is retained until the
-/// session is submitted or explicitly cancelled.
+/// Native KCC-20 review session. Signed transaction and exact selected inputs
+/// remain inside Rust; no network client or live RPC session is retained.
 pub struct PreparedKcc20Native {
     transaction: kaspa_consensus_core::tx::Transaction,
     entries: Vec<UtxoEntry>,
     selected_inputs: Vec<NativeKcc20SpendInput>,
-    client: Arc<KaspaRpcClient>,
     network_id: NetworkId,
     family_id: kaspa_hashes::Hash,
     sender_address: Address,
@@ -1079,13 +1077,11 @@ fn prepared_kcc20_sessions() -> &'static Mutex<HashMap<u64, PreparedKcc20Native>
 }
 
 /// Register a fully signed and consensus-validated transaction for explicit
-/// user review. The caller must pass the same connected client used to select
-/// its inputs; this function does not broadcast.
+/// user review. Network access is deferred until fresh REST revalidation at submit.
 pub fn register_prepared_kcc20(
     transaction: kaspa_consensus_core::tx::Transaction,
     entries: Vec<UtxoEntry>,
     selected_inputs: Vec<NativeKcc20SpendInput>,
-    client: Arc<KaspaRpcClient>,
     network_id: NetworkId,
     family_id: kaspa_hashes::Hash,
     sender_address: Address,
@@ -1127,7 +1123,6 @@ pub fn register_prepared_kcc20(
         transaction,
         entries,
         selected_inputs,
-        client,
         network_id,
         family_id,
         sender_address,
@@ -1176,9 +1171,8 @@ pub fn review_prepared_kcc20(id: u64) -> Result<String, String> {
     ))
 }
 
-/// Revalidate the retained session's exact node-selected UTXOs and submit the
-/// already-signed transaction through the same RPC client used during prepare.
-/// The session is one-shot: it is consumed whether submission succeeds or fails.
+/// Revalidate every prepared outpoint against a fresh REST snapshot, then
+/// submit the already-signed transaction using REST only. The session is one-shot.
 pub fn submit_prepared_kcc20(id: u64) -> Result<String, String> {
     let session = prepared_kcc20_sessions().lock()
         .map_err(|_| "KCC-20 prepared-session registry is unavailable".to_string())?
@@ -1186,72 +1180,75 @@ pub fn submit_prepared_kcc20(id: u64) -> Result<String, String> {
         .ok_or_else(|| "KCC-20 prepared transaction was not found, expired, or already consumed".to_string())?;
 
     runtime()?.block_on(async move {
-        let result = async {
-            if session.created_at.elapsed() > Duration::from_secs(300) {
-                return Err("KCC-20 prepared transaction expired; prepare it again".to_string());
+        if session.created_at.elapsed() > Duration::from_secs(300) {
+            return Err("KCC-20 prepared transaction expired; prepare it again".into());
+        }
+        let params_network = if session.network_id.to_string().eq_ignore_ascii_case("testnet-11") {
+            NetworkId::from_str("testnet-10").expect("valid testnet-10 network id")
+        } else { session.network_id };
+        let params = NetworkParams::from(params_network);
+        let mut addresses = vec![session.sender_address.clone()];
+        addresses.extend(session.token_cell_addresses.iter().cloned());
+        addresses.sort();
+        addresses.dedup();
+        let mut live = Vec::new();
+        let mut current_daa = None;
+        for address in &addresses {
+            let (daa, mut entries) = fetch_rest_wallet_snapshot(session.network_id, address).await?;
+            if current_daa.replace(daa).is_some_and(|prior| prior != daa) {
+                return Err("REST returned inconsistent DAA scores during KCC-20 submit; refusing broadcast".into());
             }
-            let info = session.client.get_server_info().await
-                .map_err(|error| format!("Unable to verify retained KCC-20 RPC connection: {error}"))?;
-            if !info.is_synced || info.network_id != session.network_id {
-                return Err("Retained KCC-20 node is unsynchronized or on the wrong network".into());
+            live.append(&mut entries);
+        }
+        let daa_score = current_daa.ok_or_else(|| "REST returned no DAA score during KCC-20 submit".to_string())?;
+        for selected in &session.selected_inputs {
+            let outpoint = &selected.input.outpoint;
+            let current = live.iter().find(|entry| {
+                entry.utxo.outpoint.transaction_id() == outpoint.transaction_id
+                    && entry.utxo.outpoint.index() == outpoint.index
+            }).ok_or_else(|| format!(
+                "KCC-20 input {}:{} is no longer unspent; refusing broadcast",
+                outpoint.transaction_id, outpoint.index
+            ))?;
+            let entry = &current.utxo;
+            if entry.amount != selected.input.entry.amount
+                || entry.script_public_key != selected.input.entry.script_public_key
+                || entry.block_daa_score != selected.input.entry.block_daa_score
+                || entry.is_coinbase != selected.input.entry.is_coinbase
+                || entry.covenant_id != selected.input.entry.covenant_id
+            {
+                return Err("A selected KCC-20 input changed since review; refusing broadcast".into());
             }
-
-            let mut watched_addresses = vec![session.sender_address.clone()];
-            watched_addresses.extend(session.token_cell_addresses.iter().cloned());
-            let live = session.client.rpc_api().get_utxos_by_addresses(watched_addresses).await.map_err(|error| format!("KCC-20 pre-submit UTXO recheck failed: {error}"))?;
-
-            for selected in &session.selected_inputs {
-                let outpoint = &selected.input.outpoint;
-                let current = live.iter().find(|entry| {
-                    entry.outpoint.transaction_id == outpoint.transaction_id
-                        && entry.outpoint.index == outpoint.index
-                }).ok_or_else(|| format!(
-                    "KCC-20 input {}:{} is no longer unspent; refusing broadcast",
-                    outpoint.transaction_id, outpoint.index
-                ))?;
-                let entry = &current.utxo_entry;
-                if entry.amount != selected.input.entry.amount
-                    || entry.script_public_key != selected.input.entry.script_public_key
-                    || entry.block_daa_score != selected.input.entry.block_daa_score
-                    || entry.is_coinbase != selected.input.entry.is_coinbase
-                    || entry.covenant_id.map(Into::into) != selected.input.entry.covenant_id
+            if !matches!(current.maturity(params, daa_score), Maturity::Confirmed) {
+                return Err("A selected KCC-20 input is no longer mature; refusing broadcast".into());
+            }
+            let address = entry.address.as_ref()
+                .ok_or_else(|| "REST omitted the address for a selected KCC-20 input".to_string())?;
+            if selected.is_token_cell {
+                if !session.token_cell_addresses.contains(address)
+                    || entry.covenant_id != Some(session.family_id)
                 {
-                    return Err("A selected KCC-20 input changed since review; refusing broadcast".into());
+                    return Err("Selected KCC-20 token input no longer matches its family".into());
                 }
-                let address = current.address.as_ref()
-                    .ok_or_else(|| "Node omitted the address for a selected KCC-20 input".to_string())?;
-                if selected.is_token_cell {
-                    if !session.token_cell_addresses.contains(address)
-                        || entry.covenant_id.map(Into::into) != Some(session.family_id)
-                    {
-                        return Err("Selected KCC-20 token input no longer matches its family".into());
-                    }
-                } else if address != &session.sender_address || entry.covenant_id.is_some() {
-                    return Err("Selected KCC-20 funding input is no longer a plain wallet UTXO".into());
-                }
+            } else if address != &session.sender_address || entry.covenant_id.is_some() {
+                return Err("Selected KCC-20 funding input is no longer a plain wallet UTXO".into());
             }
-
-            let expected_txid = session.transaction.id().to_string();
-            let rpc_transaction = RpcTransaction::from(&session.transaction);
-            submit_signed_transaction_rest(session.network_id, rpc_transaction, &expected_txid)
-                .await
-                .map_err(|error| format!("KCC-20 REST broadcast failed: {error}"))
-        }.await;
-        let _ = session.client.disconnect().await;
-        result
+        }
+        let expected_txid = session.transaction.id().to_string();
+        let rpc_transaction = RpcTransaction::from(&session.transaction);
+        submit_signed_transaction_rest(session.network_id, rpc_transaction, &expected_txid)
+            .await
+            .map_err(|error| format!("KCC-20 REST broadcast failed: {error}"))
     })
 }
 
-/// Cancel and destroy a prepared KCC-20 session. Cancellation never broadcasts.
+/// Cancel a prepared KCC-20 session. Cancellation never broadcasts.
 pub fn cancel_prepared_kcc20(id: u64) -> Result<(), String> {
-    let session = prepared_kcc20_sessions().lock()
+    prepared_kcc20_sessions().lock()
         .map_err(|_| "KCC-20 prepared-session registry is unavailable".to_string())?
         .remove(&id)
         .ok_or_else(|| "KCC-20 prepared transaction was not found or already consumed".to_string())?;
-    runtime()?.block_on(async move {
-        let _ = session.client.disconnect().await;
-        Ok(())
-    })
+    Ok(())
 }
 
 /// Construct a reference-template KCC-20 transfer from node-selected UTXOs.
