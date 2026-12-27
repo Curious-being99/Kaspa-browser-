@@ -1356,11 +1356,9 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
     // Sort only authenticated inputs to match node-selected input ordering;
     // preserve the caller's continuation order exactly as encoded by the
     // existing KCC-20 leader plan. Never zip output states to input cells.
-    let mut authenticated = authenticated_cells.to_vec();
-    authenticated.sort_by(|a, b| {
-        (a.outpoint.transaction_id, a.outpoint.index)
-            .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
-    });
+    // Preserve caller order: normal preparation sorts token inputs before this
+    // builder; borrowed preparation deliberately places its leader at index 0.
+    let authenticated = authenticated_cells.to_vec();
     for (index, cell) in authenticated.iter().enumerate() {
         if cell.state.amount == 0
             || authenticated[..index].iter().any(|prior| prior.outpoint == cell.outpoint)
@@ -1516,6 +1514,11 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
     // A normal owner-authorized transfer may preserve or replace the borrow
     // policy. Borrowed receive is selected explicitly through the dedicated
     // native borrow-prepare entrypoint below.
+    let mut ordered_cells = authenticated_cells.to_vec();
+    ordered_cells.sort_by(|a, b| {
+        (a.outpoint.transaction_id, a.outpoint.index)
+            .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
+    });
     let (
         unsigned_tx,
         entries,
@@ -1525,7 +1528,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         _builder_mass,
     ) = build_node_selected_kcc20_reference_transfer_from_discovery(
         discovery,
-        authenticated_cells,
+        &ordered_cells,
         next_states,
         token_output_kas_values,
         family_id,
@@ -1603,11 +1606,15 @@ pub fn prepare_node_selected_kcc20_borrow_transfer_from_discovery(
     if authenticated_cells.is_empty() {
         return Err("KCC-20 borrowed receive requires an authenticated leader cell".into());
     }
+    // The first candidate is explicitly the borrow leader. Sort only the
+    // remaining token cells to keep a deterministic leader/delegator order.
     let mut ordered_cells = authenticated_cells.to_vec();
+    let leader_cell = ordered_cells.remove(0);
     ordered_cells.sort_by(|a, b| {
         (a.outpoint.transaction_id, a.outpoint.index)
             .cmp(&(b.outpoint.transaction_id, b.outpoint.index))
     });
+    ordered_cells.insert(0, leader_cell);
     let leader_scheme = ordered_cells[0].state.borrow_scheme;
     if !matches!(leader_scheme, 0x01..=0x03) {
         return Err(format!("KCC-20 leader does not permit borrowed receive (scheme 0x{leader_scheme:02x})"));
