@@ -223,7 +223,7 @@ impl NativeKaspaSigner {
         next_borrow_guard: Option<&[u8; 32]>,
         next_states: &[crate::kcc20::Kcc20State],
         program: &[u8],
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<(Vec<u8>, Vec<u8>), String> {
         use kaspa_consensus_core::sign::sign_input;
         use kaspa_consensus_core::hashing::sighash_type::SIG_HASH_ALL;
         use secp256k1::Keypair;
@@ -296,7 +296,7 @@ impl NativeKaspaSigner {
         let mut script = arguments;
         crate::kcc20::push_minimal(&mut script, program)
             .map_err(|error| format!("Unable to append KCC-20 borrow leader program: {error:?}"))?;
-        Ok(script)
+        Ok((script, transfer_witness))
     }
 
     /// Authorize a KCC-20 delegator input under any supported owner scheme.
