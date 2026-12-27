@@ -1320,13 +1320,15 @@ pub fn build_node_selected_kcc20_reference_transfer(
         signer, network_id_text, token_cell_addresses_text, family_id, minimum_funding_sompi,
     )?;
     build_node_selected_kcc20_reference_transfer_from_discovery(
-        discovery, authenticated_cells, next_states, token_output_kas_values,
+        discovery,
+        false, authenticated_cells, next_states, token_output_kas_values,
         family_id, minimum_funding_sompi, change_script, fee_rate_sompi_per_gram, params,
     )
 }
 
 pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
     discovery: NativeKcc20Discovery,
+    borrowed_receive: bool,
     authenticated_cells: &[crate::kcc20::AuthenticatedKcc20Cell],
     next_states: &[crate::kcc20::Kcc20State],
     token_output_kas_values: &[u64],
@@ -1398,7 +1400,7 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
         return Err("Node-selected ordinary-KAS inputs do not meet the funding reserve".into());
     }
 
-    let assembled = if ordered_states.first().is_some_and(|state| state.borrow_scheme != 0) {
+    let assembled = if borrowed_receive {
         crate::kcc20::assemble_reference_borrow_transfer_with_fee(
             ordered_inputs,
             &ordered_states,
@@ -1543,6 +1545,7 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
         _builder_mass,
     ) = build_node_selected_kcc20_reference_transfer_from_discovery(
         discovery,
+        false,
         &ordered_cells,
         next_states,
         token_output_kas_values,
@@ -1650,6 +1653,7 @@ pub fn prepare_node_selected_kcc20_borrow_transfer_from_discovery(
         _builder_mass,
     ) = build_node_selected_kcc20_reference_transfer_from_discovery(
         discovery,
+        true,
         &ordered_cells,
         next_states,
         token_output_kas_values,
