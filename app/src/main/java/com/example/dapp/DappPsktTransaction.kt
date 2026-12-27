@@ -344,6 +344,19 @@ internal object DappPsktTransaction {
                 }.getOrNull()
 
                 if (identified != null) {
+                    val spendState = com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
+                    require(spendState.ownerScheme == 0x00) {
+                        "KCC-20 input ${request.index} owner_scheme ${spendState.ownerScheme} has no verified wallet signing adapter"
+                    }
+                    require(spendState.borrowScheme == 0x00) {
+                        "KCC-20 input ${request.index} borrow_scheme ${spendState.borrowScheme} is not enabled for wallet signing"
+                    }
+                    require(spendState.extensionCommitment.all { it == 0.toByte() }) {
+                        "KCC-20 input ${request.index} non-zero extension_commitment has no verified wallet signing adapter"
+                    }
+                    require(spendState.owner.contentEquals(walletPublicKey)) {
+                        "KCC-20 input ${request.index} owner does not match the active wallet key"
+                    }
                     require(prepared.transaction.version >= 1) {
                         "KCC-20 cell input ${request.index} requires transaction version 1 (sigOpCount=0, computeBudget)"
                     }
