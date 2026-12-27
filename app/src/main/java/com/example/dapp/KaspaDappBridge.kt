@@ -858,7 +858,32 @@ object KaspaDappBridge {
                                                 val signingOutcome = try {
                                                     val passphrase = resolveAuthorizedPassphrase(active)
                                                     val signed = CryptoUtils.withEphemeralKaspaSigner(active, prefix, passphrase) { signer ->
-                                                        DappPsktTransaction.signForDapp(prepared, signer)
+                                                        val hasVerifiedKcc20Input = prepared.signInputs.any { request ->
+                                                            val redeemHex = request.redeemScript.trim().removePrefix("0x")
+                                                            if (redeemHex.isBlank()) {
+                                                                false
+                                                            } else {
+                                                                runCatching {
+                                                                    com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(
+                                                                        CryptoUtils.hexToBytes(redeemHex)
+                                                                    )
+                                                                }.getOrNull() != null
+                                                            }
+                                                        }
+                                                        if (hasVerifiedKcc20Input) {
+                                                            val nextStates = DappPsktTransaction.parseNextStatesFromJson(
+                                                                paramsObject,
+                                                                options,
+                                                                prepared.originalJson
+                                                            )
+                                                            DappPsktTransaction.signKcc20StructuredTransaction(
+                                                                prepared,
+                                                                signer,
+                                                                nextStates
+                                                            )
+                                                        } else {
+                                                            DappPsktTransaction.signForDapp(prepared, signer)
+                                                        }
                                                     }
                                                     Result.success(signed)
                                                 } catch (error: Throwable) {
