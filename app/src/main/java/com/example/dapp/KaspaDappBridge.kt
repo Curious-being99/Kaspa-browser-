@@ -2291,130 +2291,106 @@ object KaspaDappBridge {
     ): Pair<JSONArray, String> {
         val txObj = try { JSONObject(txJson) } catch (_: Exception) { null }
         val txRoot = txObj?.optJSONObject("transaction") ?: txObj?.optJSONObject("tx") ?: txObj
-        val txInputsArray = txRoot?.optJSONArray("inputs")
-        val txUtxosArray = txRoot?.optJSONArray("utxoEntries")
+        val txInputs = txRoot?.optJSONArray("inputs")
+        val txUtxos = txRoot?.optJSONArray("utxoEntries")
             ?: txRoot?.optJSONArray("utxos")
             ?: txObj?.optJSONArray("utxoEntries")
             ?: txObj?.optJSONArray("utxos")
 
-        var topLevelRedeemScript = firstRedeemString(options)
+        fun indexedScript(source: JSONObject?, index: Int): String {
+            if (source == null) return ""
+            for (key in listOf("redeemScripts", "redeem_scripts", "scripts")) {
+                val values = source.opt(key)
+                val value = when (values) {
+                    is JSONArray -> values.opt(index)
+                    is JSONObject -> values.opt(index.toString())
+                    else -> null
+                }
+                val script = when (value) {
+                    is String -> value.trim().removePrefix("0x")
+                    is JSONObject -> firstRedeemString(value)
+                    else -> ""
+                }
+                if (script.isNotBlank() && script != "null") return script
+            }
+            return ""
+        }
+
+        val topLevelScript = firstRedeemString(options)
             .ifBlank { firstRedeemString(paramsObject) }
             .ifBlank { firstRedeemString(txRoot) }
             .ifBlank { firstRedeemString(txObj) }
 
-        val signInputs = JSONArray()
+        val p2shIndexes = (0 until (txInputs?.length() ?: 0)).filter { index ->
+            val input = txInputs?.optJSONObject(index)
+            val utxo = input?.optJSONObject("utxoEntry")
+                ?: input?.optJSONObject("utxo_entry")
+                ?: input?.optJSONObject("utxo")
+                ?: input?.optJSONObject("entry")
+                ?: txUtxos?.optJSONObject(index)
+                ?: input
+            val script = runCatching {
+                KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxo ?: JSONObject()).scriptPublicKey.script
+            }.getOrElse {
+                val nested = utxo?.optJSONObject("scriptPublicKey") ?: utxo?.optJSONObject("script_public_key")
+                nested?.optString("script", nested.optString("script_public_key", ""))
+                    ?: utxo?.optString("scriptPublicKey", utxo.optString("script_public_key", utxo.optString("script", "")))
+                    ?: ""
+            }.replace(" ", "").lowercase()
+            Regex("^aa20[0-9a-f]{64}87$").matches(script)
+        }
+        require(topLevelScript.isBlank() || p2shIndexes.size == 1) {
+            "A top-level redeemScript is ambiguous when multiple P2SH inputs exist; provide redeemScripts keyed by input index or on each signInputs entry."
+        }
+
+        val resolved = JSONArray()
         for (i in 0 until rawSignInputs.length()) {
             val item = rawSignInputs.opt(i)
-            val (idx, shType, reqRedeem) = when (item) {
-                is JSONObject -> Triple(
-                    item.optInt("index", item.optInt("inputIndex", -1)),
-                    if (item.has("sighashType")) item.optInt("sighashType", 1) else 1,
-                    firstRedeemString(item)
-                )
-                is Number -> Triple(item.toInt(), 1, "")
-                is String -> Triple(item.toIntOrNull() ?: -1, 1, "")
-                else -> Triple(-1, 1, "")
+            val index = when (item) {
+                is JSONObject -> item.optInt("index", item.optInt("inputIndex", -1))
+                is Number -> item.toInt()
+                is String -> item.toIntOrNull() ?: -1
+                else -> -1
             }
-
-            var finalInputRedeem = reqRedeem
-            if (finalInputRedeem.isBlank() && idx >= 0) {
-                finalInputRedeem = sequenceOf(
-                    options?.optJSONArray("redeemScripts")?.optString(idx, ""),
-                    paramsObject?.optJSONArray("redeemScripts")?.optString(idx, ""),
-                    txRoot?.optJSONArray("redeemScripts")?.optString(idx, ""),
-                    txObj?.optJSONArray("redeemScripts")?.optString(idx, ""),
-                    options?.optJSONObject("redeemScripts")?.optString(idx.toString(), ""),
-                    paramsObject?.optJSONObject("redeemScripts")?.optString(idx.toString(), ""),
-                    txRoot?.optJSONObject("redeemScripts")?.optString(idx.toString(), ""),
-                    txObj?.optJSONObject("redeemScripts")?.optString(idx.toString(), "")
-                ).filterNotNull().firstOrNull { it.isNotBlank() && it != "null" }.orEmpty()
+            require(index >= 0 && txInputs != null && index < txInputs.length()) {
+                "signInputs entry $i has an invalid transaction input index"
             }
+            val signItem = item as? JSONObject
+            val input = txInputs.optJSONObject(index)
+                ?: throw IllegalArgumentException("Transaction input $index is malformed")
+            val utxo = input.optJSONObject("utxoEntry")
+                ?: input.optJSONObject("utxo_entry")
+                ?: input.optJSONObject("utxo")
+                ?: input.optJSONObject("entry")
+                ?: txUtxos?.optJSONObject(index)
+                ?: input
+            val script = runCatching {
+                KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxo).scriptPublicKey.script
+            }.getOrElse {
+                val nested = utxo.optJSONObject("scriptPublicKey") ?: utxo.optJSONObject("script_public_key")
+                nested?.optString("script", nested.optString("script_public_key", ""))
+                    ?: utxo.optString("scriptPublicKey", utxo.optString("script_public_key", utxo.optString("script", "")))
+                    ?: ""
+            }.replace(" ", "").lowercase()
+            val isP2sh = Regex("^aa20[0-9a-f]{64}87$").matches(script)
 
-            if (finalInputRedeem.isBlank() && idx >= 0 && txInputsArray != null && idx < txInputsArray.length()) {
-                val txIn = txInputsArray.optJSONObject(idx)
-                val utxoIn = txIn?.optJSONObject("utxoEntry")
-                    ?: txIn?.optJSONObject("utxo_entry")
-                    ?: txIn?.optJSONObject("utxo")
-                    ?: txIn?.optJSONObject("entry")
-                    ?: txUtxosArray?.optJSONObject(idx)
-                    ?: txIn
+            val redeem = firstRedeemString(signItem)
+                .ifBlank { indexedScript(options, index) }
+                .ifBlank { indexedScript(paramsObject, index) }
+                .ifBlank { indexedScript(txRoot, index) }
+                .ifBlank { firstRedeemString(input) }
+                .ifBlank { firstRedeemString(utxo) }
+                .ifBlank { firstRedeemString(input.optJSONObject("covenant")) }
+                .ifBlank { firstRedeemString(utxo.optJSONObject("covenant")) }
+                .ifBlank { if (isP2sh && p2shIndexes.size == 1) topLevelScript else "" }
 
-                finalInputRedeem = firstRedeemString(txIn)
-                    .ifBlank { firstRedeemString(utxoIn) }
-                    .ifBlank { firstRedeemString(txIn?.optJSONObject("covenant")) }
-                    .ifBlank { firstRedeemString(utxoIn?.optJSONObject("covenant")) }
-
-                if (finalInputRedeem.isBlank() && utxoIn != null) {
-                    val spk = runCatching {
-                        KaspaTransactionEngine.KaspaUtxoEntry.fromJson(utxoIn).scriptPublicKey.script
-                    }.getOrElse {
-                        utxoIn.optJSONObject("scriptPublicKey")?.optString("script", "")
-                            ?: utxoIn.optJSONObject("script_public_key")?.optString("script", "")
-                            ?: utxoIn.optString("scriptPublicKey", "")
-                            ?: utxoIn.optString("script_public_key", "")
-                            ?: utxoIn.optString("script", "")
-                    }
-                    val p2shMatch = Regex("aa20([0-9a-fA-F]{64})87")
-                        .matchEntire(spk.replace(" ", "").lowercase())
-                        ?.groupValues?.get(1)
-                    if (p2shMatch != null && txIn != null) {
-                        val outpointRaw = txIn.opt("previousOutpoint")
-                            ?: txIn.opt("previous_outpoint")
-                            ?: txIn.opt("outpoint")
-                            ?: txIn.opt("prevOutpoint")
-                            ?: txIn.opt("prev_outpoint")
-                        var prevTxId = ""
-                        var prevIdx = -1
-                        if (outpointRaw is String) {
-                            val str = outpointRaw.trim()
-                            if (str.contains(":") || str.contains("/")) {
-                                val delim = if (str.contains(":")) ":" else "/"
-                                prevTxId = str.substringBefore(delim).trim()
-                                prevIdx = str.substringAfter(delim).trim().toIntOrNull() ?: -1
-                            } else if (str.matches(Regex("(?i)[0-9a-f]{64}"))) {
-                                prevTxId = str
-                            }
-                        }
-                        val outpointObj = (outpointRaw as? JSONObject) ?: txIn
-                        if (prevTxId.isBlank()) {
-                            prevTxId = listOf(
-                                "transactionId", "transaction_id", "txId", "tx_id", "txid", "hash", "tx_hash", "id"
-                            ).firstNotNullOfOrNull { key ->
-                                outpointObj.optString(key, "").takeIf { it.isNotBlank() }
-                                    ?: txIn.optString(key, "").takeIf { it.isNotBlank() }
-                            }.orEmpty()
-                        }
-                        if (prevIdx < 0) {
-                            prevIdx = listOf(
-                                "index", "outputIndex", "output_index", "outpointIndex", "outpoint_index", "vout", "n"
-                            ).firstNotNullOfOrNull { key ->
-                                outpointObj.optInt(key, -1).takeIf { it >= 0 }
-                                    ?: txIn.optInt(key, -1).takeIf { it >= 0 }
-                            } ?: 0
-                        }
-                        finalInputRedeem = kotlinx.coroutines.runBlocking {
-                            com.example.network.kaspa.Kcc20NoteScanner.resolveOrReconstructRedeemScript(
-                                txId = prevTxId,
-                                outputIndex = prevIdx,
-                                p2shScriptHash = p2shMatch,
-                                walletAddress = walletAddress,
-                                walletPublicKeyHex = walletPublicKeyHex,
-                                network = network
-                            )
-                        }.orEmpty()
-                    }
-                }
-            }
-
-            val resolvedInputObj = JSONObject()
-                .put("index", idx)
-                .put("sighashType", shType)
-            if (finalInputRedeem.isNotBlank()) {
-                resolvedInputObj.put("redeemScript", finalInputRedeem)
-            }
-            signInputs.put(resolvedInputObj)
+            val request = JSONObject()
+                .put("index", index)
+                .put("sighashType", signItem?.optInt("sighashType", 1) ?: 1)
+            if (redeem.isNotBlank()) request.put("redeemScript", redeem)
+            resolved.put(request)
         }
-        return Pair(signInputs, topLevelRedeemScript)
+        return Pair(resolved, "")
     }
 
     private fun networkId(network: String): String = when {
