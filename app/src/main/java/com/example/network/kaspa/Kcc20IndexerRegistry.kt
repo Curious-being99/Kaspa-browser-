@@ -301,7 +301,7 @@ object Kcc20IndexerClient {
                     val cov = t.contractId.lowercase()
                     val listEntry = tokenList[cov]
                     val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
-                    listEntry?.imageUrl == null && t.imageUrl == fallbackUrl
+                    trustedListEntry?.imageUrl == null && t.imageUrl == fallbackUrl
                 }
             ) {
                 refreshCatalogImageCache(kascovNet, cleanBase)
@@ -750,24 +750,26 @@ object Kcc20IndexerClient {
             if (totalBaseUnits.signum() <= 0) return@mapNotNull null
 
             val listEntry = tokenList[covId]
-            val isKnown = listEntry != null
+            val trustedListEntry = listEntry?.takeIf {
+                it.network.isNullOrBlank() || normalizeKascovNetwork(it.network) == kascovNet
+            }
+            val isKnown = trustedListEntry != null
             val indexerName = bucket.name?.trim().takeIf {
                 !it.isNullOrBlank() && !it.equals("null", ignoreCase = true) && !it.startsWith("Unknown token", ignoreCase = true)
             }
             val indexerTicker = bucket.ticker?.trim().takeIf { !it.isNullOrBlank() && !it.equals("null", ignoreCase = true) }
             val indexerDecimals = bucket.decimals.takeIf { it >= 0 }
 
-            val displayName = listEntry?.name
+            val displayName = trustedListEntry?.name
                 ?: indexerName
                 ?: indexerTicker
                 ?: "Unknown token ${covId.take(8)}"
-            val displayTicker = listEntry?.ticker
+            val displayTicker = trustedListEntry?.ticker
                 ?: indexerTicker
                 ?: ""
             // Indexer precision is a claim, not trusted token metadata.
-            val decimalsVerified = listEntry != null &&
-                (listEntry.network.isNullOrBlank() || normalizeKascovNetwork(listEntry.network) == kascovNet)
-            val displayDecimals = if (decimalsVerified) listEntry!!.decimals.coerceIn(0, 18) else 0
+            val decimalsVerified = trustedListEntry != null
+            val displayDecimals = trustedListEntry?.decimals?.coerceIn(0, 18) ?: 0
 
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
@@ -793,7 +795,7 @@ object Kcc20IndexerClient {
                 validationStatus = if (isKnown) "indexed_listed" else "indexed_unlisted",
                 marketPriceKas = null,
                 marketPriceUsd = null,
-                marketPriceSource = listEntry?.launchpad,
+                marketPriceSource = trustedListEntry?.launchpad,
                 priceUpdatedAtMs = now,
                 priceChange24hPercent = null,
                 imageUrl = resolvedImage,
