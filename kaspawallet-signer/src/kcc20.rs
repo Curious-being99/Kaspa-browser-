@@ -582,25 +582,63 @@ mod tests {
     }
 
     #[test]
-    fn normal_transfer_rejects_borrow_schemes_without_borrow_path() {
+    fn normal_transfer_preserves_borrow_policy_without_invoking_borrow_path() {
         let mut input = state(1000, 1);
         input.borrow_scheme = 0x01;
-        let output = state(1000, 2);
-        assert_eq!(
-            validate_normal_transition(&[input], &[output], 3, 3),
-            Err(Kcc20Error::BorrowDisabled)
-        );
+        input.borrow_guard = [0x55; 32];
+        let mut output = state(1000, 2);
+        output.borrow_scheme = 0x01;
+        output.borrow_guard = [0x55; 32];
+        assert_eq!(validate_normal_transition(&[input], &[output], 3, 3), Ok(()));
     }
 
     #[test]
-    fn normal_transfer_rejects_active_extension_without_executor() {
+    fn normal_transfer_preserves_opaque_extension_commitment() {
         let mut input = state(1000, 1);
         input.extension_commitment = [0x42; 32];
         let mut output = state(1000, 2);
         output.extension_commitment = [0x42; 32];
+        assert_eq!(validate_normal_transition(&[input], &[output], 3, 3), Ok(()));
+        output.extension_commitment = [0x43; 32];
         assert_eq!(
             validate_normal_transition(&[input], &[output], 3, 3),
-            Err(Kcc20Error::UnsupportedExtensionCommitment)
+            Err(Kcc20Error::ExtensionMismatch)
+        );
+    }
+
+    #[test]
+    fn borrowed_token_transition_allows_only_leader_delta() {
+        let mut leader = state(100, 1);
+        leader.borrow_scheme = 0x01;
+        leader.borrow_guard = 20u64.to_le_bytes().into_iter()
+            .chain([0u8; 24]).collect::<Vec<_>>().try_into().unwrap();
+        let mut successor = leader.clone();
+        successor.amount = 121;
+        let delta = validate_borrowed_token_transition(&[leader.clone()], &[successor.clone()]);
+        assert_eq!(delta, Ok(21));
+        successor.amount = 122;
+        assert_eq!(
+            validate_borrowed_token_transition(&[leader.clone()], &[successor]),
+            Err(Kcc20Error::AmountNotConserved)
+        );
+    }
+
+    #[test]
+    fn borrowed_token_transition_rejects_changed_guard_and_owner() {
+        let mut leader = state(100, 1);
+        leader.borrow_scheme = 0x01;
+        let mut successor = leader.clone();
+        successor.amount = 101;
+        successor.borrow_guard[0] = 1;
+        assert_eq!(
+            validate_borrowed_token_transition(&[leader.clone()], &[successor.clone()]),
+            Err(Kcc20Error::BorrowedStateChanged)
+        );
+        successor.borrow_guard = leader.borrow_guard;
+        successor.owner = [9; 32];
+        assert_eq!(
+            validate_borrowed_token_transition(&[leader], &[successor]),
+            Err(Kcc20Error::BorrowedStateChanged)
         );
     }
 
