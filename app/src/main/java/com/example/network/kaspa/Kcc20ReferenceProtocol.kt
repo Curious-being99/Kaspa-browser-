@@ -505,7 +505,7 @@ object Kcc20ReferenceProtocol {
         ownerWitness: ByteArray,
         program: ByteArray
     ): ByteArray {
-        require(ownerWitness.isNotEmpty()) { "KCC-20 owner witness is missing" }
+        // Empty witness is valid for owner_scheme 0x04 (Covenant ID).
         return KbKcc20ScriptCodec.concat(
             pushMinimal(ownerWitness),
             KbKcc20ScriptCodec.hexToBytes("04$TAG_DELEGATOR"),
