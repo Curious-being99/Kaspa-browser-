@@ -315,118 +315,221 @@ internal object DappPsktTransaction {
         for (request in prepared.signInputs) {
             val input = prepared.transaction.inputs[request.index]
             val utxoEntry = prepared.utxoEntries[request.index]
-            val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
-                prepared.transaction,
-                request.index,
-                request.sighashType,
-                utxoEntry
-            )
-            val signature = signer.signSighash(sighash)
-            require(CryptoUtils.verifySchnorrSignature(signature, sighash, walletPublicKey)) {
-                "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
-            }
-
-            val walletSigScriptHex = "41" + signature + "01"
             val lockingScript = utxoEntry.scriptPublicKey.script.replace(" ", "").lowercase()
             val p2shHash = Regex("aa20([0-9a-f]{64})87").matchEntire(lockingScript)?.groupValues?.get(1)
-
-            val signatureScript = if (p2shHash != null) {
+            val redeemHex = if (p2shHash != null) {
                 val prevOut = input.previousOutpoint
-                val redeemHex = (request.redeemScript.takeIf { it.isNotBlank() }
+                val supplied = request.redeemScript.takeIf { it.isNotBlank() }
                     ?: Kcc20NoteScanner.findRedeemScript(prevOut.transactionId, prevOut.index, p2shHash)
-                    ?: throw IllegalArgumentException("P2SH redeemScript is required for input ${request.index}"))
-                    .lowercase()
-                val redeemBytes = hexToBytes(redeemHex)
-                val identified = runCatching {
-                    com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(redeemBytes)
-                }.getOrNull()
-
-                if (identified != null) {
-                    val spendState = com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
-                    require(spendState.ownerScheme == 0x00) {
-                        "KCC-20 input ${request.index} owner_scheme ${spendState.ownerScheme} has no verified wallet signing adapter"
-                    }
-                    require(spendState.borrowScheme == 0x00) {
-                        "KCC-20 input ${request.index} borrow_scheme ${spendState.borrowScheme} is not enabled for wallet signing"
-                    }
-                    require(spendState.extensionCommitment.all { it == 0.toByte() }) {
-                        "KCC-20 input ${request.index} non-zero extension_commitment has no verified wallet signing adapter"
-                    }
-                    require(spendState.owner.contentEquals(walletPublicKey)) {
-                        "KCC-20 input ${request.index} owner does not match the active wallet key"
-                    }
-                    require(prepared.transaction.version >= 1) {
-                        "KCC-20 cell input ${request.index} requires transaction version 1 (sigOpCount=0, computeBudget)"
-                    }
-                    // Determine whether this cell input is a leader (transfer) or delegator (transfer_delegator)
-                    val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
-                    val continuationsForThisInput = prepared.transaction.outputs.withIndex().filter { (_, out) ->
-                        val cov = out.covenant ?: return@filter false
-                        cov.authorizingInput == request.index &&
-                            (inputCov.isNullOrBlank() || cov.covenantId.equals(inputCov, ignoreCase = true))
-                    }
-                    val hasEarlierSameFamilyCell = if (!inputCov.isNullOrBlank()) {
-                        (0 until request.index).any { prevIdx ->
-                            prepared.utxoEntries.getOrNull(prevIdx)?.covenantId?.equals(inputCov, ignoreCase = true) == true
-                        }
-                    } else false
-
-                    val isDelegator = hasEarlierSameFamilyCell && continuationsForThisInput.isEmpty()
-                    val assembledBytes = if (isDelegator) {
-                        com.example.network.kaspa.Kcc20ReferenceProtocol.delegatorScript(walletSigScriptHex, redeemBytes)
-                    } else {
-                        val leaderConts = if (continuationsForThisInput.isNotEmpty()) {
-                            continuationsForThisInput
-                        } else if (!inputCov.isNullOrBlank()) {
-                            prepared.transaction.outputs.withIndex().filter { (_, out) ->
-                                out.covenant?.covenantId.equals(inputCov, ignoreCase = true)
-                            }
-                        } else {
-                            prepared.transaction.outputs.withIndex().filter { (_, out) -> out.covenant != null }
-                        }
-                        require(leaderConts.isNotEmpty()) {
-                            "KCC-20 leader input ${request.index} has no bound continuation outputs"
-                        }
-                        val nextStates = if (explicitNextStates != null && explicitNextStates.size == leaderConts.size) {
-                            explicitNextStates
-                        } else {
-                            // Extract & verify each continuation state from output redeemScript if present
-                            leaderConts.map { (outIdx, out) ->
-                                val outJson = outputArray.optJSONObject(outIdx)
-                                val outRedeemHex = sequenceOf(
-                                    "redeemScript", "redeem_script", "redeemScriptHex", "redeem_script_hex", "program", "programHex", "program_hex"
-                                ).mapNotNull { k -> outJson?.optString(k, "")?.takeIf { it.isNotBlank() && it != "null" } }
-                                    .firstOrNull()
-                                    ?: throw IllegalArgumentException(
-                                        "KCC-20 leader input ${request.index} requires nextStates or output[$outIdx] redeemScript to build transfer signature script"
-                                    )
-                                val outRedeemBytes = hexToBytes(outRedeemHex)
-                                val outTemplate = com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(outRedeemBytes)
-                                    ?: throw IllegalArgumentException("Output $outIdx redeemScript does not match pinned KCC-20 template")
-                                require(outTemplate == identified) {
-                                    "Output $outIdx template (${outTemplate.id}) does not match leader template (${identified.id})"
-                                }
-                                val expectedOutSpk = com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(outRedeemBytes)
-                                require(expectedOutSpk.equals(out.scriptPublicKey.script.replace(" ", ""), ignoreCase = true)) {
-                                    "Output $outIdx scriptPublicKey does not match its KCC-20 redeemScript P2SH hash"
-                                }
-                                com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(outRedeemBytes)
-                            }
-                        }
-                        // Guide §2.3 check 3 / §8: every continuation output P2SH must equal programFor(nextStates[k], leaderProgram)
-                        leaderConts.forEachIndexed { k, (outIdx, out) ->
-                            val rebuilt = com.example.network.kaspa.Kcc20ReferenceProtocol.programFor(nextStates[k], redeemBytes)
-                            val rebuiltSpk = com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(rebuilt)
-                            require(rebuiltSpk.equals(out.scriptPublicKey.script.replace(" ", ""), ignoreCase = true)) {
-                                "Continuation output $outIdx P2SH mismatch against nextStates[$k]"
-                            }
-                        }
-                        com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScript(nextStates, walletSigScriptHex, redeemBytes)
-                    }
-                    assembledBytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                } else {
-                    walletSigScriptHex + pushDataScript(redeemHex)
+                    ?: throw IllegalArgumentException("P2SH redeemScript is required for input ${request.index}")
+                require(supplied.matches(Regex("(?i)([0-9a-f]{2})+"))) {
+                    "P2SH redeemScript for input ${request.index} is malformed"
                 }
+                val digest = CryptoUtils.blake2b256(hexToBytes(supplied))
+                    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                require(digest.equals(p2shHash, ignoreCase = true)) {
+                    "P2SH redeemScript does not match input ${request.index} locking script"
+                }
+                supplied.lowercase()
+            } else null
+            val redeemBytes = redeemHex?.let(::hexToBytes)
+            val identified = redeemBytes?.let { bytes ->
+                runCatching { com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(bytes) }.getOrNull()
+            }
+            val spendState = if (identified != null && redeemBytes != null) {
+                com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
+            } else null
+
+            val ownerWitness: ByteArray?
+            val walletSigScriptHex: String
+            if (spendState != null) {
+                require(prepared.transaction.version >= 1) {
+                    "KCC-20 cell input ${request.index} requires transaction version 1"
+                }
+                require(spendState.amount.signum() >= 0) {
+                    "KCC-20 input ${request.index} has a negative token amount"
+                }
+                require(spendState.borrowScheme == 0x00) {
+                    "KCC-20 input ${request.index} borrow_scheme ${spendState.borrowScheme} has no verified borrow-path fixture; refusing to fabricate a borrow witness"
+                }
+                val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
+                val ownerHex = spendState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+                val sighash = if (spendState.ownerScheme == 0x00 ||
+                    spendState.ownerScheme == 0x01 || spendState.ownerScheme == 0x02) {
+                    KaspaTransactionEngine.calcSchnorrSignatureHash(
+                        prepared.transaction, request.index, request.sighashType, utxoEntry
+                    )
+                } else null
+
+                ownerWitness = when (spendState.ownerScheme) {
+                    0x00 -> {
+                        require(spendState.owner.contentEquals(walletPublicKey)) {
+                            "KCC-20 input ${request.index} owner does not match active wallet x-only public key"
+                        }
+                        val sig = signer.signSighash(requireNotNull(sighash))
+                        require(CryptoUtils.verifySchnorrSignature(sig, requireNotNull(sighash), walletPublicKey)) {
+                            "KCC-20 input ${request.index} Schnorr signature failed local verification"
+                        }
+                        walletSigScriptHex = "41" + sig + "01"
+                        hexToBytes(sig + "01")
+                    }
+                    0x01 -> {
+                        val pub = signer.publicKeyBytes
+                        require(CryptoUtils.blake3(pub).contentEquals(spendState.owner)) {
+                            "KCC-20 input ${request.index} P2PKH-Schnorr owner hash does not match active wallet key"
+                        }
+                        val sig = signer.signSighash(requireNotNull(sighash))
+                        require(CryptoUtils.verifySchnorrSignature(sig, requireNotNull(sighash), pub)) {
+                            "KCC-20 input ${request.index} P2PKH-Schnorr signature failed local verification"
+                        }
+                        walletSigScriptHex = ""
+                        pub + hexToBytes(sig + "01")
+                    }
+                    0x02 -> {
+                        val compressedHex = signer.compressedEcdsaPublicKeyHex().lowercase()
+                        require(compressedHex.matches(Regex("02[0-9a-f]{64}|03[0-9a-f]{64}"))) {
+                            "Native ECDSA signer returned an invalid compressed public key"
+                        }
+                        val compressed = hexToBytes(compressedHex)
+                        require(CryptoUtils.blake3(compressed).contentEquals(spendState.owner)) {
+                            "KCC-20 input ${request.index} P2PKH-ECDSA owner hash does not match active wallet key"
+                        }
+                        val sig = signer.signEcdsaSighash(requireNotNull(sighash))
+                        require(sig.matches(Regex("[0-9a-fA-F]{128}"))) {
+                            "Native ECDSA signer returned an invalid compact signature"
+                        }
+                        walletSigScriptHex = ""
+                        compressed + hexToBytes(sig + "01")
+                    }
+                    0x03 -> {
+                        val matchingIndex = prepared.utxoEntries.indices.firstOrNull { idx ->
+                            val candidate = prepared.utxoEntries[idx]
+                            candidate.scriptPublicKey.version == 0 &&
+                                candidate.scriptPublicKey.script.replace(" ", "").equals("aa20$ownerHex" + "87", ignoreCase = true)
+                        } ?: throw IllegalArgumentException(
+                            "KCC-20 input ${request.index} owner_scheme 0x03 requires a co-spent input with P2SH(owner)"
+                        )
+                        require(matchingIndex in 0..255) {
+                            "KCC-20 input ${request.index} owner_scheme 0x03 input index exceeds one-byte witness range"
+                        }
+                        walletSigScriptHex = ""
+                        byteArrayOf(matchingIndex.toByte())
+                    }
+                    0x04 -> {
+                        require(prepared.utxoEntries.any { candidate ->
+                            candidate.covenantId?.trim()?.lowercase()?.removePrefix("0x") == ownerHex
+                        }) {
+                            "KCC-20 input ${request.index} owner_scheme 0x04 requires a co-spent input with covenant ID $ownerHex"
+                        }
+                        walletSigScriptHex = ""
+                        ByteArray(0)
+                    }
+                    else -> throw IllegalArgumentException(
+                        "KCC-20 input ${request.index} has unsupported owner_scheme ${spendState.ownerScheme}"
+                    )
+                }
+                // The extension commitment is a family invariant, not a zero-only flag.
+                // Check supplied peer cells and all continuations against the leader state.
+                if (!inputCov.isNullOrBlank()) {
+                    prepared.signInputs.filter { peer ->
+                        peer.index != request.index &&
+                            prepared.utxoEntries[peer.index].covenantId?.trim()?.lowercase()?.removePrefix("0x") == inputCov
+                    }.forEach { peer ->
+                        val peerRedeem = peer.redeemScript.takeIf { it.isNotBlank() }
+                            ?: throw IllegalArgumentException(
+                                "KCC-20 family input ${peer.index} requires its own redeemScript to validate extension_commitment"
+                            )
+                        val peerState = com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(hexToBytes(peerRedeem))
+                        require(peerState.extensionCommitment.contentEquals(spendState.extensionCommitment)) {
+                            "KCC-20 family input ${peer.index} extension_commitment differs from input ${request.index}"
+                        }
+                    }
+                }
+            } else {
+                val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
+                    prepared.transaction, request.index, request.sighashType, utxoEntry
+                )
+                val sig = signer.signSighash(sighash)
+                require(CryptoUtils.verifySchnorrSignature(sig, sighash, walletPublicKey)) {
+                    "Input ${request.index} signature failed local Schnorr verification for the active wallet key"
+                }
+                walletSigScriptHex = "41" + sig + "01"
+                ownerWitness = null
+            }
+
+            val signatureScript = if (spendState != null && redeemBytes != null) {
+                val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
+                val continuationsForThisInput = prepared.transaction.outputs.withIndex().filter { (_, out) ->
+                    val cov = out.covenant ?: return@filter false
+                    cov.authorizingInput == request.index &&
+                        (inputCov.isNullOrBlank() || cov.covenantId.equals(inputCov, ignoreCase = true))
+                }
+                val hasEarlierSameFamilyCell = !inputCov.isNullOrBlank() &&
+                    (0 until request.index).any { prevIdx ->
+                        prepared.utxoEntries.getOrNull(prevIdx)?.covenantId?.equals(inputCov, ignoreCase = true) == true
+                    }
+                val isDelegator = hasEarlierSameFamilyCell && continuationsForThisInput.isEmpty()
+                val assembledBytes = if (isDelegator) {
+                    com.example.network.kaspa.Kcc20ReferenceProtocol.delegatorScriptWithOwnerWitness(
+                        requireNotNull(ownerWitness), redeemBytes
+                    )
+                } else {
+                    val leaderConts = if (continuationsForThisInput.isNotEmpty()) {
+                        continuationsForThisInput
+                    } else if (!inputCov.isNullOrBlank()) {
+                        prepared.transaction.outputs.withIndex().filter { (_, out) ->
+                            out.covenant?.covenantId.equals(inputCov, ignoreCase = true)
+                        }
+                    } else {
+                        prepared.transaction.outputs.withIndex().filter { (_, out) -> out.covenant != null }
+                    }
+                    require(leaderConts.isNotEmpty()) {
+                        "KCC-20 leader input ${request.index} has no bound continuation outputs"
+                    }
+                    val nextStates = if (explicitNextStates != null && explicitNextStates.size == leaderConts.size) {
+                        explicitNextStates
+                    } else {
+                        leaderConts.map { (outIdx, out) ->
+                            val outJson = outputArray.optJSONObject(outIdx)
+                            val outRedeemHex = sequenceOf(
+                                "redeemScript", "redeem_script", "redeemScriptHex", "redeem_script_hex", "program", "programHex", "program_hex"
+                            ).mapNotNull { key ->
+                                outJson?.optString(key, "")?.takeIf { it.isNotBlank() && it != "null" }
+                            }.firstOrNull() ?: throw IllegalArgumentException(
+                                "KCC-20 leader input ${request.index} requires nextStates or output[$outIdx] redeemScript"
+                            )
+                            val outProgram = hexToBytes(outRedeemHex)
+                            val outTemplate = com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(outProgram)
+                            require(outTemplate == identified) {
+                                "Output $outIdx template does not match KCC-20 leader input ${request.index}"
+                            }
+                            require(com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(outProgram)
+                                .equals(out.scriptPublicKey.script.replace(" ", ""), ignoreCase = true)) {
+                                "Output $outIdx P2SH hash does not match its supplied redeemScript"
+                            }
+                            com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(outProgram)
+                        }
+                    }
+                    require(nextStates.size == leaderConts.size) {
+                        "KCC-20 nextStates count does not match continuation outputs for input ${request.index}"
+                    }
+                    require(nextStates.all { it.extensionCommitment.contentEquals(spendState.extensionCommitment) }) {
+                        "KCC-20 continuation extension_commitment must match the leader input"
+                    }
+                    leaderConts.forEachIndexed { k, (_, out) ->
+                        val rebuilt = com.example.network.kaspa.Kcc20ReferenceProtocol.programFor(nextStates[k], redeemBytes)
+                        require(com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(rebuilt)
+                            .equals(out.scriptPublicKey.script.replace(" ", ""), ignoreCase = true)) {
+                            "KCC-20 continuation output does not match nextStates[$k]"
+                        }
+                    }
+                    com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithOwnerWitness(
+                        nextStates, requireNotNull(ownerWitness), redeemBytes
+                    )
+                }
+                assembledBytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+            } else if (p2shHash != null && redeemHex != null) {
+                walletSigScriptHex + pushDataScript(redeemHex)
             } else {
                 walletSigScriptHex
             }
