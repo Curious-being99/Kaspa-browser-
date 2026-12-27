@@ -1513,6 +1513,21 @@ pub fn prepare_node_selected_kcc20_reference_transfer_from_discovery(
     fee_rate_sompi_per_gram: u64,
     params: &kaspa_consensus_core::config::params::Params,
 ) -> Result<(u64, String, u64, u64), String> {
+    // This entrypoint implements the normal owner-transfer path only. Borrow
+    // authorization has a different witness ABI and transaction-wide signing
+    // requirements; never let a borrowed cell fall through to the owner signer.
+    for cell in authenticated_cells {
+        if cell.state.borrow_scheme != 0 {
+            return Err(format!(
+                "KCC-20 borrowed-receive scheme 0x{:02x} is not enabled in the native prepare/review flow",
+                cell.state.borrow_scheme
+            ));
+        }
+        if cell.state.extension_commitment != [0u8; 32] {
+            return Err("KCC-20 extension commitments are not enabled in the native prepare/review flow".into());
+        }
+    }
+
     let (
         unsigned_tx,
         entries,
