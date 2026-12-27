@@ -291,6 +291,76 @@ object CryptoUtils {
     }
 
     @JvmStatic
+    private external fun nativePrepareKcc20Borrow(
+        handle: Long,
+        borrowHandle: Long,
+        networkId: String,
+        tokenCellAddresses: String,
+        familyId: ByteArray,
+        minimumFundingSompi: Long,
+        feeRateSompiPerGram: Long,
+        candidates: String,
+        successorOutputs: String,
+        leaderOutpoint: String,
+        nextBorrowGuardHex: String
+    ): String
+
+    /**
+     * Prepare a borrowed KCC-20 receive entirely in native Rust. The explicit
+     * leader outpoint is the recipient's borrowed token cell. Scheme 0x01 uses
+     * borrowHandle=0; schemes 0x02/0x03 require a separate native key session.
+     * No private key or signature leaves Rust. The returned opaque prepared ID
+     * must pass through reviewPreparedKcc20 before submitPreparedKcc20.
+     */
+    internal fun prepareKcc20BorrowNative(
+        handle: Long,
+        borrowHandle: Long,
+        networkId: String,
+        tokenCellAddresses: List<String>,
+        familyId: ByteArray,
+        minimumFundingSompi: Long,
+        feeRateSompiPerGram: Long,
+        candidateRows: List<String>,
+        successorOutputRows: List<String>,
+        leaderOutpoint: String,
+        nextBorrowGuardHex: String = ""
+    ): String {
+        NativeWalletSignerLibrary.requireLoaded("KCC-20 borrowed-receive native prepare")
+        require(handle > 0L && borrowHandle >= 0L) { "Invalid native signer session" }
+        require(familyId.size == 32) { "KIP-20 family ID must be exactly 32 bytes" }
+        require(minimumFundingSompi > 0L && feeRateSompiPerGram > 0L) {
+            "KCC-20 funding reserve and fee rate must be positive"
+        }
+        require(tokenCellAddresses.isNotEmpty() && tokenCellAddresses.all { it.isNotBlank() }) {
+            "At least one KCC-20 cell address is required"
+        }
+        require(candidateRows.isNotEmpty() && candidateRows.all {
+            it.isNotBlank() && it.count { ch -> ch == '|' } == 3
+        }) { "Each borrow candidate must contain txid|index|cellAddress|programHex" }
+        require(successorOutputRows.isNotEmpty() && successorOutputRows.all {
+            it.isNotBlank() && it.count { ch -> ch == '|' } == 1
+        }) { "Each successor must contain state112ByteHex|tokenOutputSompi" }
+        require(leaderOutpoint.count { it == '|' } == 1) {
+            "Borrow leader must contain txid|outputIndex"
+        }
+        require(nextBorrowGuardHex.isEmpty() ||
+            (nextBorrowGuardHex.length == 64 && nextBorrowGuardHex.all { it.digitToIntOrNull(16) != null })) {
+            "Next borrow guard must be empty or 32-byte hexadecimal"
+        }
+        val response = nativePrepareKcc20Borrow(
+            handle, borrowHandle, networkId, tokenCellAddresses.joinToString(","), familyId,
+            minimumFundingSompi, feeRateSompiPerGram, candidateRows.joinToString("\\n"),
+            successorOutputRows.joinToString("\\n"), leaderOutpoint, nextBorrowGuardHex
+        )
+        check(!response.startsWith("ERR:")) { response.removePrefix("ERR:") }
+        val fields = response.split('|')
+        check(fields.size == 4 && fields[0].toLongOrNull()?.let { it > 0L } == true) {
+            "Malformed native KCC-20 borrow prepared-session response"
+        }
+        return response
+    }
+
+    @JvmStatic
     private external fun nativeReviewPreparedKcc20(preparedId: Long): String
 
     @JvmStatic
