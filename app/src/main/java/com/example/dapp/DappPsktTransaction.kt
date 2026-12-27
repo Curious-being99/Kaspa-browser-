@@ -132,13 +132,22 @@ internal object DappPsktTransaction {
                     require(cellState.amount.signum() >= 0) {
                         "KCC-20 input ${request.index} has negative token amount"
                     }
-                    // Fail closed until schemes 0x01..0x04 have complete witness builders,
-                    // signature verification, and protocol conformance fixtures.
                     val stateOwnerHex = cellState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                    cellState.ownerScheme == 0x00 &&
-                        cellState.borrowScheme == 0x00 &&
-                        cellState.extensionCommitment.all { it == 0.toByte() } &&
-                        stateOwnerHex == pubHex
+                    val normalBorrowPath = cellState.borrowScheme == 0x00
+                    val ownerAuthorizationPresent = when (cellState.ownerScheme) {
+                        0x00 -> stateOwnerHex == pubHex
+                        0x01 -> CryptoUtils.blake3(hexToBytes(pubHex)).contentEquals(cellState.owner)
+                        0x02 -> true // exact compressed-key hash is verified inside the native ECDSA signer
+                        0x03 -> prepared.utxoEntries.any { candidate ->
+                            candidate.scriptPublicKey.version == 0 &&
+                                candidate.scriptPublicKey.script.replace(" ", "").equals("aa20$stateOwnerHex" + "87", ignoreCase = true)
+                        }
+                        0x04 -> prepared.utxoEntries.any { candidate ->
+                            candidate.covenantId?.trim()?.lowercase()?.removePrefix("0x") == stateOwnerHex
+                        }
+                        else -> false
+                    }
+                    normalBorrowPath && ownerAuthorizationPresent
                 } else {
                     false
                 }
