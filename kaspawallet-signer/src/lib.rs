@@ -1181,6 +1181,148 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
+    /// Prepare a borrowed receive. The explicit leader outpoint selects the
+    /// recipient's pre-existing token cell; borrow_handle is a native signer
+    /// session for schemes 0x02/0x03 (zero for threshold scheme 0x01).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20Borrow(
+        mut env: JNIEnv, _class: JClass, handle: jlong, borrow_handle: jlong,
+        network_id: JString, token_cell_addresses: JString, family_id: JByteArray,
+        minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
+        candidates: JString, successor_outputs: JString,
+        leader_outpoint: JString, next_borrow_guard_hex: JString,
+    ) -> jstring {
+        let read_string = |env: &JNIEnv, value: &JString, field: &'static str|
+            -> std::result::Result<String, String> {
+            env.get_string(value).map(|v| v.into())
+                .map_err(|_| format!("Invalid KCC-20 {field}"))
+        };
+        let network_id = match read_string(&env, &network_id, "network id") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let token_cell_addresses = match read_string(&env, &token_cell_addresses, "cell-address list") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let candidates = match read_string(&env, &candidates, "candidate payload") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let successor_outputs = match read_string(&env, &successor_outputs, "continuation-output payload") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let leader_outpoint = match read_string(&env, &leader_outpoint, "borrow leader outpoint") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let next_borrow_guard_hex = match read_string(&env, &next_borrow_guard_hex, "next borrow guard") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        if handle <= 0 || borrow_handle < 0 || minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 borrow signer handle, funding reserve, or fee rate"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(v) if v.len() == 32 => v,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family id")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let borrow_signer = if borrow_handle > 0 {
+            match signer_from_session(borrow_handle as i64) {
+                Ok(v) => Some(v), Err(e) => return jni_result_string(&mut env, Err(e)),
+            }
+        } else { None };
+        fn decode_hex_borrow(value: &str, field: &str) -> Result<Vec<u8>, String> {
+            if value.len() % 2 != 0 { return Err(format!("Invalid {field} hex length")); }
+            let mut out = Vec::with_capacity(value.len() / 2);
+            for i in (0..value.len()).step_by(2) {
+                out.push(u8::from_str_radix(&value[i..i + 2], 16)
+                    .map_err(|_| format!("Invalid {field} hex encoding"))?);
+            }
+            Ok(out)
+        }
+        let leader_fields: Vec<_> = leader_outpoint.split('|').collect();
+        if leader_fields.len() != 2 {
+            return jni_result_string(&mut env, Err("Borrow leader must be identified by txid|outputIndex"));
+        }
+        let leader_index = match leader_fields[1].parse::<u32>() {
+            Ok(v) => v, Err(_) => return jni_result_string(&mut env, Err("Invalid borrow leader output index")),
+        };
+        let next_guard_bytes = if next_borrow_guard_hex.is_empty() {
+            None
+        } else {
+            match decode_hex_borrow(&next_borrow_guard_hex, "next borrow guard") {
+                Ok(bytes) if bytes.len() == 32 => Some(bytes),
+                _ => return jni_result_string(&mut env, Err("Next borrow guard must be empty or exactly 32 bytes")),
+            }
+        };
+        let next_guard: Option<[u8; 32]> = next_guard_bytes.map(|v| {
+            v.as_slice().try_into().expect("validated 32-byte next guard")
+        });
+        let result = match crate::native_wallet::discover_kcc20_spend_inputs(
+            &signer, &network_id, &token_cell_addresses, family_hash,
+            minimum_funding_sompi as u64,
+        ) {
+            Err(error) => Err(error),
+            Ok(discovery) => {
+                let prepared = (|| -> Result<String, String> {
+                    let mut authenticated = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 4 {
+                            return Err("Borrow candidate row must contain txid, index, cell address and program".into());
+                        }
+                        let index = fields[1].parse::<u32>()
+                            .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
+                        if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
+                            return Err("Duplicate KCC-20 candidate outpoint".into());
+                        }
+                        let program = decode_hex_borrow(fields[3], "reference program")?;
+                        authenticated.push(discovery.authenticate_reference_cell(
+                            fields[2], fields[0], index, program, family_hash,
+                        )?);
+                    }
+                    let leader_position = authenticated.iter().position(|cell| {
+                        cell.outpoint.transaction_id.to_string().eq_ignore_ascii_case(leader_fields[0])
+                            && cell.outpoint.index == leader_index
+                    }).ok_or_else(|| "Explicit borrow leader is not among the authenticated candidate cells".to_string())?;
+                    authenticated.swap(0, leader_position);
+
+                    let mut next_states = Vec::new();
+                    let mut output_values = Vec::new();
+                    for row in successor_outputs.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 2 {
+                            return Err("Continuation row must contain state112ByteHex|tokenOutputSompi".into());
+                        }
+                        let bytes = decode_hex_borrow(fields[0], "successor state")?;
+                        next_states.push(crate::kcc20::decode_state(&bytes)
+                            .map_err(|e| format!("Invalid successor state: {e:?}"))?);
+                        output_values.push(fields[1].parse::<u64>()
+                            .map_err(|_| "Invalid token output KAS value".to_string())?);
+                    }
+                    if next_states.is_empty() || next_states.len() != output_values.len() {
+                        return Err("Borrow continuation outputs must be non-empty and complete".into());
+                    }
+                    let change_script = discovery.inputs.iter().find(|candidate| !candidate.is_token_cell)
+                        .map(|candidate| candidate.input.entry.script_public_key.clone())
+                        .ok_or_else(|| "No ordinary funding input available for change".to_string())?;
+                    let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
+                    crate::native_wallet::prepare_node_selected_kcc20_borrow_transfer_from_discovery(
+                        &signer, borrow_signer.as_ref(), &token_cell_addresses, family_hash,
+                        minimum_funding_sompi as u64, discovery, &authenticated,
+                        &next_states, &output_values, next_guard, change_script,
+                        fee_rate_sompi_per_gram as u64, &params,
+                    ).map(|(id, txid, fee, mass)| format!("{id}|{txid}|{fee}|{mass}"))
+                })();
+                prepared
+            }
+        };
+        jni_result_string(&mut env, result)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeReviewPreparedKcc20(
         mut env: JNIEnv, _class: JClass, prepared_id: jlong,
