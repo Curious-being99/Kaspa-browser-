@@ -3376,7 +3376,6 @@ dependencies = [
  "kaspa-rpc-core",
  "kaspa-txscript",
  "kaspa-wallet-core",
- "kaspa-wrpc-client",
  "pbkdf2",
  "reqwest 0.12.28",
  "rustls-platform-verifier",
