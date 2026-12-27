@@ -618,11 +618,20 @@ mod tests {
             .chain([0u8; 24]).collect::<Vec<_>>().try_into().unwrap();
         let mut successor = leader.clone();
         successor.amount = 121;
-        let delta = validate_borrowed_token_transition(&[leader.clone()], &[successor.clone()]);
+        let other_input = state(50, 3);
+        let mut other_output = other_input.clone();
+        other_output.amount = 51;
+        let delta = validate_borrowed_token_transition(
+            &[leader.clone(), other_input.clone()],
+            &[successor.clone(), other_output.clone()],
+        );
         assert_eq!(delta, Ok(21));
-        successor.amount = 122;
+        other_output.amount = 52;
         assert_eq!(
-            validate_borrowed_token_transition(&[leader.clone()], &[successor]),
+            validate_borrowed_token_transition(
+                &[leader, other_input],
+                &[successor, other_output],
+            ),
             Err(Kcc20Error::AmountNotConserved)
         );
     }
