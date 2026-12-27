@@ -398,6 +398,14 @@ internal object DappPsktTransaction {
                     }
                 }
             } else {
+                // A P2SH input is a covenant/program spend, not a P2PKH input.
+                // Never sign it with the wallet key and append an arbitrary redeem
+                // script: that bypasses protocol-specific authorization semantics.
+                // Until a concrete, fixture-backed adapter is dispatched here,
+                // unsupported P2SH inputs must fail closed.
+                require(p2shHash == null) {
+                    "P2SH input ${request.index} has no recognized, verified covenant adapter; refusing generic wallet-signature fallback"
+                }
                 val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
                     prepared.transaction, request.index, request.sighashType, utxoEntry
                 )
