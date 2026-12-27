@@ -144,7 +144,9 @@ data class Kcc20WalletToken(
     val isGraduated: Boolean = false,
     val outpoints: List<String> = emptyList(),
     val coins: List<Kcc20TokenCoin> = emptyList(),
-    val isKnownToken: Boolean = true
+    val isKnownToken: Boolean = true,
+    /** Only true when precision is supplied by the covenant-ID keyed trusted registry. */
+    val decimalsVerified: Boolean = isKnownToken
 ) {
     val balanceFormatted: String
         get() {
