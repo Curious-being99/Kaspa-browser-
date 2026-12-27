@@ -1080,7 +1080,6 @@ pub fn close_session(handle: i64) -> bool {
                 })();
                 match authenticated_result {
                     Err(error) => {
-                        let _ = discovery.disconnect();
                         Err(error)
                     }
                     Ok((authenticated, next_states, output_values, change_script, params)) => {
@@ -1385,15 +1384,14 @@ pub fn close_session(handle: i64) -> bool {
                 if candidate.input.entry.is_coinbase { 1 } else { 0 },
                 candidate.input.entry.covenant_id.map(|id| id.to_string()).unwrap_or_default()
             )).collect::<Vec<_>>().join("\n");
-            let _ = discovery.disconnect();
             encoded
         });
         jni_result_string(&mut env, result)
     }
 
 
-    /// Fetch a live reference-cell outpoint from the selected public wRPC node,
-    /// authenticate its program against the node-returned UTXO entry, and return
+    /// Fetch a live reference-cell outpoint from the selected Kaspa REST endpoint,
+    /// authenticate its program against the REST-returned UTXO entry, and return
     /// the native-decoded KCC-20 state. No caller-supplied scriptPubKey or
     /// covenant ID is accepted as evidence.
     #[unsafe(no_mangle)]
