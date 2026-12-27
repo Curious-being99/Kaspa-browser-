@@ -699,11 +699,9 @@ mod tests {
 }
 
 
-/// Verify a candidate KCC-20 reference program against the selected node's
-/// current UTXO set. The caller may obtain program bytes from an indexer or
-/// transaction scanner, but neither its claimed script nor covenant ID is
-/// trusted: the outpoint is looked up again through wRPC and the returned
-/// node UtxoEntry is what the native P2SH/covenant verifier authenticates.
+/// Verify a candidate KCC-20 reference program against the selected network's
+/// current REST UTXO set. The outpoint is resolved again through REST and the
+/// returned UTXO metadata is what the native P2SH/covenant verifier authenticates.
 /// Fetch a candidate reference outpoint from the selected synchronized node,
 /// bind its returned UTXO entry to the supplied redeem program, and return the
 /// authenticated cell with its exact outpoint. The caller never supplies UTXO
@@ -807,10 +805,9 @@ impl NativeKcc20Discovery {
     }
 }
 
-/// Query the selected network's own UTXO index and intersect the response with
-/// the synchronized wallet UtxoContext's mature set. This prevents Kotlin or an
-/// external indexer from supplying fabricated outpoints or immature coinbase
-/// outputs to the Rust KCC-20 transaction builder.
+/// Query the selected network's REST UTXO index and validate coinbase maturity
+/// against its current DAA score. Kotlin and external indexers cannot supply
+/// fabricated outpoints or immature coinbase outputs to the Rust transaction builder.
 pub fn discover_kcc20_spend_inputs(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
@@ -1176,7 +1173,7 @@ pub fn cancel_prepared_kcc20(id: u64) -> Result<(), String> {
 /// Each token state is paired by exact outpoint with a cell that has already
 /// passed authenticate_reference_cells(); caller ordering is never trusted.
 /// The funding inputs are selected by discover_kcc20_spend_inputs() from the
-/// synchronized wallet UTXO context and are appended after the token inputs.
+/// fresh REST UTXO/DAA snapshot and are appended after the token inputs.
 pub fn build_node_selected_kcc20_reference_transfer(
     signer: &NativeKaspaSigner,
     network_id_text: &str,
@@ -1307,14 +1304,12 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
                 || selected.input.entry.covenant_id != entry.covenant_id
         })
     {
-        let _ = runtime()?.block_on(discovery.client.disconnect());
         return Err("Selected KCC-20 input metadata does not match the transaction UTXO entries".into());
     }
     Ok((
         transaction,
         entries,
         selected_inputs,
-        discovery.client,
         discovery.network_id,
         fee,
         mass,
@@ -1322,7 +1317,7 @@ pub fn build_node_selected_kcc20_reference_transfer_from_discovery(
 }
 
 /// Network-bound entrypoint for KCC-20 preparation. Consensus parameters
-/// are selected in native Rust from the parsed wRPC NetworkId; callers cannot
+/// are selected in native Rust from the parsed network identifier; callers cannot
 /// supply or override consensus-sensitive parameters from Kotlin.
 pub fn prepare_node_selected_kcc20_reference_transfer_for_network(
     signer: &NativeKaspaSigner,
