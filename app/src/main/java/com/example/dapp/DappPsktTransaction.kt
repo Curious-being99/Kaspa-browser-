@@ -133,21 +133,12 @@ internal object DappPsktTransaction {
                         "KCC-20 input ${request.index} has negative token amount"
                     }
                     val stateOwnerHex = cellState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-                    val normalBorrowPath = cellState.borrowScheme == 0x00
-                    val ownerAuthorizationPresent = when (cellState.ownerScheme) {
-                        0x00 -> stateOwnerHex == pubHex
-                        0x01 -> CryptoUtils.blake3(hexToBytes(pubHex)).contentEquals(cellState.owner)
-                        0x02 -> true // exact compressed-key hash is verified inside the native ECDSA signer
-                        0x03 -> prepared.utxoEntries.any { candidate ->
-                            candidate.scriptPublicKey.version == 0 &&
-                                candidate.scriptPublicKey.script.replace(" ", "").equals("aa20$stateOwnerHex" + "87", ignoreCase = true)
-                        }
-                        0x04 -> prepared.utxoEntries.any { candidate ->
-                            candidate.covenantId?.trim()?.lowercase()?.removePrefix("0x") == stateOwnerHex
-                        }
-                        else -> false
-                    }
-                    normalBorrowPath && ownerAuthorizationPresent
+                    // Only owner 0x00 / borrow 0x00 / zero extension has verified spend coverage.
+                    // The guide explicitly leaves other owner and borrow spend paths unverified.
+                    cellState.ownerScheme == 0x00 &&
+                        cellState.borrowScheme == 0x00 &&
+                        cellState.extensionCommitment.all { it == 0.toByte() } &&
+                        stateOwnerHex == pubHex
                 } else {
                     false
                 }
@@ -359,7 +350,13 @@ internal object DappPsktTransaction {
                     "KCC-20 input ${request.index} has a negative token amount"
                 }
                 require(spendState.borrowScheme == 0x00) {
-                    "KCC-20 input ${request.index} borrow_scheme ${spendState.borrowScheme} has no verified borrow-path fixture; refusing to fabricate a borrow witness"
+                    "KCC-20 input ${request.index}: borrow_scheme ${spendState.borrowScheme} is not supported for spending; borrow paths 0x01–0x03 are unverified"
+                }
+                require(spendState.ownerScheme == 0x00) {
+                    "KCC-20 input ${request.index}: owner_scheme ${spendState.ownerScheme} is not enabled; owner schemes 0x01–0x03 lack verified spend fixtures"
+                }
+                require(spendState.extensionCommitment.all { it == 0.toByte() }) {
+                    "KCC-20 input ${request.index}: non-zero extension_commitment requires a verified covenant adapter"
                 }
                 val inputCov = utxoEntry.covenantId?.trim()?.lowercase()?.removePrefix("0x")
                 val ownerHex = spendState.owner.joinToString("") { "%02x".format(it.toInt() and 0xff) }
