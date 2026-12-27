@@ -444,28 +444,58 @@ internal object DappPsktTransaction {
         val array = objects.firstNotNullOfOrNull { obj ->
             obj?.optJSONArray("nextStates") ?: obj?.optJSONArray("next_states")
         } ?: return null
-        if (array.length() == 0) return null
-        return (0 until array.length()).mapNotNull { idx ->
-            val item = array.optJSONObject(idx) ?: return null
+        require(array.length() > 0) { "nextStates must contain at least one successor state" }
+
+        return (0 until array.length()).map { idx ->
+            val item = array.optJSONObject(idx)
+                ?: throw IllegalArgumentException("nextStates[$idx] must be an object")
             val amountStr = sequenceOf("amount", "value", "amountBaseUnits", "amount_base_units")
-                .mapNotNull { k -> if (item.has(k) && !item.isNull(k)) item.optString(k, "").trim().takeIf { it.isNotEmpty() } else null }
-                .firstOrNull() ?: return null
-            val amount = amountStr.toBigIntegerOrNull() ?: return null
+                .mapNotNull { key ->
+                    if (item.has(key) && !item.isNull(key)) item.optString(key, "").trim().takeIf { it.isNotEmpty() } else null
+                }.firstOrNull()
+                ?: throw IllegalArgumentException("nextStates[$idx].amount is required")
+            val amount = amountStr.toBigIntegerOrNull()
+                ?: throw IllegalArgumentException("nextStates[$idx].amount must be an integer")
+            require(amount.signum() >= 0) { "nextStates[$idx].amount cannot be negative" }
+
             val ownerHex = item.optString("owner", "").trim().lowercase().removePrefix("0x")
-            if (!ownerHex.matches(Regex("[0-9a-f]{64}"))) return null
-            val ownerScheme = item.optInt("ownerScheme", item.optInt("owner_scheme", 0))
-            val borrowScheme = item.optInt("borrowScheme", item.optInt("borrow_scheme", 0))
-            val borrowGuardHex = item.optString("borrowGuard", item.optString("borrow_guard", "")).trim().lowercase().removePrefix("0x")
-            val borrowGuard = if (borrowGuardHex.matches(Regex("[0-9a-f]{64}"))) hexToBytes(borrowGuardHex) else ByteArray(32)
-            val extHex = item.optString("extensionCommitment", item.optString("extension_commitment", "")).trim().lowercase().removePrefix("0x")
-            val ext = if (extHex.matches(Regex("[0-9a-f]{64}"))) hexToBytes(extHex) else ByteArray(32)
+            require(ownerHex.matches(Regex("[0-9a-f]{64}"))) {
+                "nextStates[$idx].owner must be exactly 32 bytes of hex"
+            }
+            val ownerScheme = item.optInt("ownerScheme", item.optInt("owner_scheme", -1))
+            val borrowScheme = item.optInt("borrowScheme", item.optInt("borrow_scheme", -1))
+            require(ownerScheme in 0..4) { "nextStates[$idx].ownerScheme must be in 0..4" }
+            require(borrowScheme in 0..3) { "nextStates[$idx].borrowScheme must be in 0..3" }
+
+            val borrowGuardHex = item.optString("borrowGuard", item.optString("borrow_guard", ""))
+                .trim().lowercase().removePrefix("0x")
+            val borrowGuard = if (borrowGuardHex.isBlank() && borrowScheme == 0) {
+                ByteArray(32)
+            } else {
+                require(borrowGuardHex.matches(Regex("[0-9a-f]{64}"))) {
+                    "nextStates[$idx].borrowGuard must be exactly 32 bytes for borrowScheme $borrowScheme"
+                }
+                hexToBytes(borrowGuardHex)
+            }
+
+            val extHex = item.optString("extensionCommitment", item.optString("extension_commitment", ""))
+                .trim().lowercase().removePrefix("0x")
+            val extensionCommitment = if (extHex.isBlank()) {
+                ByteArray(32)
+            } else {
+                require(extHex.matches(Regex("[0-9a-f]{64}"))) {
+                    "nextStates[$idx].extensionCommitment must be exactly 32 bytes"
+                }
+                hexToBytes(extHex)
+            }
+
             com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
                 amount = amount,
                 owner = hexToBytes(ownerHex),
                 ownerScheme = ownerScheme,
                 borrowScheme = borrowScheme,
                 borrowGuard = borrowGuard,
-                extensionCommitment = ext
+                extensionCommitment = extensionCommitment
             )
         }
     }
