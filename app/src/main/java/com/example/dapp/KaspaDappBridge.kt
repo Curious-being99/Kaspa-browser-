@@ -2333,6 +2333,8 @@ object KaspaDappBridge {
                 val script = when (value) {
                     is String -> value.trim().removePrefix("0x")
                     is JSONObject -> firstRedeemString(value)
+                        .ifBlank { value.optString("script", "").trim().removePrefix("0x") }
+                        .ifBlank { value.optString("redeem_script", "").trim().removePrefix("0x") }
                     else -> ""
                 }
                 if (script.isNotBlank() && script != "null") return script
