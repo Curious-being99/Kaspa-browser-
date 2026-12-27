@@ -1431,7 +1431,7 @@ pub fn sign_reprice_and_validate_borrow_transfer(
             &transaction,
             entries.clone(),
         );
-        let unlocking_script = signer
+        let (unlocking_script, borrow_witness) = signer
             .sign_kcc20_borrow_input(
                 &populated,
                 leader_input_index,
@@ -1442,6 +1442,17 @@ pub fn sign_reprice_and_validate_borrow_transfer(
                 authenticated_program,
             )
             .map_err(|_| Kcc20Error::InvalidWitness)?;
+        let leader_state = verify_reference_program_bytes(authenticated_program)?;
+        if next_states.len() != 1 || transaction.outputs.len() < 2 {
+            return Err(Kcc20Error::InvalidOutputCount);
+        }
+        validate_borrowed_receive(
+            &leader_state,
+            &next_states[0],
+            &borrow_witness,
+            transaction.outputs[0].value,
+            entries[leader_input_index].amount,
+        )?;
         transaction.inputs[leader_input_index].signature_script = unlocking_script;
 
         let populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
@@ -1459,23 +1470,21 @@ pub fn sign_reprice_and_validate_borrow_transfer(
             .and_then(|value| value.checked_sub(transaction.outputs.last().unwrap().value))
             .ok_or(Kcc20Error::InvalidStorageMass)?;
 
-        if current_fee == required_fee {
-            transaction.set_storage_mass(storage_mass);
-            transaction.finalize();
-            let final_populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
-                &transaction,
-                entries,
-            );
-            execute_kcc20_transaction_scripts(&final_populated)?;
-            return Ok((transaction, required_fee, mass));
+        if current_fee != required_fee {
+            // The other inputs are already signed by the caller. Changing the
+            // change output here would invalidate their SIGHASH_ALL signatures.
+            // Require the caller to rebuild/re-sign the complete transaction
+            // with the converged fee rather than silently leaving stale scripts.
+            return Err(Kcc20Error::InvalidStorageMass);
         }
-
-        let change = input_total
-            .checked_sub(fixed_output_total)
-            .and_then(|value| value.checked_sub(required_fee))
-            .filter(|value| *value > 0)
-            .ok_or(Kcc20Error::InvalidStorageMass)?;
-        transaction.outputs.last_mut().ok_or(Kcc20Error::InvalidStorageMass)?.value = change;
+        transaction.set_storage_mass(storage_mass);
+        transaction.finalize();
+        let final_populated = kaspa_consensus_core::tx::PopulatedTransaction::new(
+            &transaction,
+            entries,
+        );
+        execute_kcc20_transaction_scripts(&final_populated)?;
+        return Ok((transaction, required_fee, mass));
     }
     Err(Kcc20Error::InvalidStorageMass)
 }
