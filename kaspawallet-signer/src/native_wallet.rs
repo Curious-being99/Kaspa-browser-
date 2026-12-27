@@ -1003,83 +1003,54 @@ pub fn revalidate_kcc20_spend_inputs(
     let token_address = Address::try_from(token_cell_address_text)
         .map_err(|error| format!("Invalid KCC-20 cell address: {error}"))?;
     runtime()?.block_on(async move {
-        let client = Arc::new(KaspaRpcClient::new(
-            WrpcEncoding::Borsh, None, Some(Resolver::default()), Some(network_id), None,
-        ).map_err(|error| format!("Unable to create KCC-20 revalidation client: {error}"))?);
-        connect_public_kaspa(&client, network_id, "KCC-20 pre-submit UTXO revalidation").await?;
-        let rpc = Rpc::new(client.rpc_api(), client.rpc_ctl().clone());
-        let processor = UtxoProcessor::new(Some(rpc), Some(network_id), None, None);
-        let context = UtxoContext::new(&processor, UtxoContextBinding::default());
-        let result = async {
-            processor.start().await
-                .map_err(|error| format!("Unable to start pre-submit UTXO processor: {error}"))?;
-            let daa_score = tokio::time::timeout(Duration::from_secs(30), async {
-                loop {
-                    if let Some(score) = processor.current_daa_score() {
-                        if processor.is_synced() { break score; }
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }).await.map_err(|_| "Timed out waiting for synchronized pre-submit UTXO state".to_string())?;
-            let addresses = vec![sender.clone(), token_address.clone()];
-            context.scan_and_register_addresses(addresses.clone(), Some(daa_score)).await
-                .map_err(|error| format!("Pre-submit KCC-20 address scan failed: {error}"))?;
-            let mature = context.get_utxos(Some(addresses.clone()), None).await
-                .map_err(|error| format!("Unable to read mature pre-submit UTXOs: {error}"))?;
-            let live = client.rpc_api().get_utxos_by_addresses(addresses).await
-                .map_err(|error| format!("Live pre-submit node UTXO query failed: {error}"))?;
-
-            for selected_input in selected {
-                let outpoint = &selected_input.input.outpoint;
-                let live_entry = live.iter().find(|utxo| {
-                    utxo.outpoint.transaction_id == outpoint.transaction_id
-                        && utxo.outpoint.index == outpoint.index
-                }).ok_or_else(|| format!(
-                    "KCC-20 input {}:{} is no longer unspent; refusing broadcast",
-                    outpoint.transaction_id, outpoint.index
-                ))?;
-                let is_mature = mature.iter().any(|entry| {
-                    entry.outpoint.transaction_id() == live_entry.outpoint.transaction_id
-                        && entry.outpoint.index() == live_entry.outpoint.index
-                        && entry.amount == live_entry.utxo_entry.amount
-                        && entry.script_public_key == live_entry.utxo_entry.script_public_key
-                        && entry.block_daa_score == live_entry.utxo_entry.block_daa_score
-                        && entry.is_coinbase == live_entry.utxo_entry.is_coinbase
-                        && entry.covenant_id == live_entry.utxo_entry.covenant_id.map(Into::into)
-                });
-                if !is_mature {
-                    return Err(format!(
-                        "KCC-20 input {}:{} is no longer mature in the wallet UTXO context",
-                        outpoint.transaction_id, outpoint.index
-                    ));
-                }
-                let entry = &live_entry.utxo_entry;
-                if entry.amount != selected_input.input.entry.amount
-                    || entry.script_public_key != selected_input.input.entry.script_public_key
-                    || entry.block_daa_score != selected_input.input.entry.block_daa_score
-                    || entry.is_coinbase != selected_input.input.entry.is_coinbase
-                    || entry.covenant_id.map(Into::into) != selected_input.input.entry.covenant_id
-                {
-                    return Err("A selected KCC-20 input changed since transaction preparation; refusing broadcast".into());
-                }
-                let address = live_entry.address.as_ref()
-                    .ok_or_else(|| "Node omitted the address for a selected KCC-20 input".to_string())?;
-                if selected_input.is_token_cell {
-                    if address != &token_address
-                        || entry.covenant_id.map(Into::into) != Some(family_id)
-                    {
-                        return Err("Selected token input no longer matches its KIP-20 covenant family".into());
-                    }
-                } else if address != &sender || entry.covenant_id.is_some() {
-                    return Err("Selected funding input is no longer a plain wallet UTXO".into());
-                }
+        let params_network = if network_id.to_string().eq_ignore_ascii_case("testnet-11") {
+            NetworkId::from_str("testnet-10").expect("valid testnet-10 network id")
+        } else { network_id };
+        let params = NetworkParams::from(params_network);
+        let mut addresses = vec![sender.clone()];
+        addresses.push(token_address.clone());
+        let mut live = Vec::new();
+        let mut current_daa = None;
+        for address in &addresses {
+            let (daa, mut entries) = fetch_rest_wallet_snapshot(network_id, address).await?;
+            if current_daa.replace(daa).is_some_and(|prior| prior != daa) {
+                return Err("Kaspa REST returned inconsistent DAA scores during KCC-20 pre-submit revalidation; refusing broadcast".into());
             }
-            Ok(())
-        }.await;
-        let _ = processor.stop().await;
-        let _ = context.clear().await;
-        let _ = client.disconnect().await;
-        result
+            live.append(&mut entries);
+        }
+        let daa_score = current_daa.ok_or_else(|| "REST did not return a DAA score for pre-submit revalidation".to_string())?;
+        for selected_input in selected {
+            let outpoint = &selected_input.input.outpoint;
+            let current = live.iter().find(|entry| {
+                entry.utxo.outpoint.transaction_id() == outpoint.transaction_id
+                    && entry.utxo.outpoint.index() == outpoint.index
+            }).ok_or_else(|| format!(
+                "KCC-20 input {}:{} is no longer unspent; refusing broadcast",
+                outpoint.transaction_id, outpoint.index
+            ))?;
+            let entry = &current.utxo;
+            if entry.amount != selected_input.input.entry.amount
+                || entry.script_public_key != selected_input.input.entry.script_public_key
+                || entry.block_daa_score != selected_input.input.entry.block_daa_score
+                || entry.is_coinbase != selected_input.input.entry.is_coinbase
+                || entry.covenant_id != selected_input.input.entry.covenant_id
+            {
+                return Err("A selected KCC-20 input changed since transaction preparation; refusing broadcast".into());
+            }
+            if !matches!(current.maturity(params, daa_score), Maturity::Confirmed) {
+                return Err("A selected KCC-20 input is no longer mature at the latest REST DAA score; refusing broadcast".into());
+            }
+            let address = entry.address.as_ref()
+                .ok_or_else(|| "REST omitted the address for a selected KCC-20 input".to_string())?;
+            if selected_input.is_token_cell {
+                if address != &token_address || entry.covenant_id != Some(family_id) {
+                    return Err("Selected token input no longer matches its KIP-20 covenant family".into());
+                }
+            } else if address != &sender || entry.covenant_id.is_some() {
+                return Err("Selected funding input is no longer a plain wallet UTXO".into());
+            }
+        }
+        Ok(())
     })
 }
 
