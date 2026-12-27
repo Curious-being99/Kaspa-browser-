@@ -1192,27 +1192,27 @@ pub fn close_session(handle: i64) -> bool {
         candidates: JString, successor_outputs: JString,
         leader_outpoint: JString, next_borrow_guard_hex: JString,
     ) -> jstring {
-        let read_string = |env: &JNIEnv, value: &JString, field: &'static str|
+        let read_string = |env: &mut JNIEnv, value: &JString, field: &'static str|
             -> std::result::Result<String, String> {
             env.get_string(value).map(|v| v.into())
                 .map_err(|_| format!("Invalid KCC-20 {field}"))
         };
-        let network_id = match read_string(&env, &network_id, "network id") {
+        let network_id = match read_string(&mut env, &network_id, "network id") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let token_cell_addresses = match read_string(&env, &token_cell_addresses, "cell-address list") {
+        let token_cell_addresses = match read_string(&mut env, &token_cell_addresses, "cell-address list") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let candidates = match read_string(&env, &candidates, "candidate payload") {
+        let candidates = match read_string(&mut env, &candidates, "candidate payload") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let successor_outputs = match read_string(&env, &successor_outputs, "continuation-output payload") {
+        let successor_outputs = match read_string(&mut env, &successor_outputs, "continuation-output payload") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let leader_outpoint = match read_string(&env, &leader_outpoint, "borrow leader outpoint") {
+        let leader_outpoint = match read_string(&mut env, &leader_outpoint, "borrow leader outpoint") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
-        let next_borrow_guard_hex = match read_string(&env, &next_borrow_guard_hex, "next borrow guard") {
+        let next_borrow_guard_hex = match read_string(&mut env, &next_borrow_guard_hex, "next borrow guard") {
             Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
         };
         if handle <= 0 || borrow_handle < 0 || minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
