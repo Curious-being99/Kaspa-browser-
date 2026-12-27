@@ -236,8 +236,13 @@ internal object DappPsktTransaction {
             val lockingScriptForSigning = utxoEntry.scriptPublicKey.script.replace(" ", "").lowercase()
             if (isDappSigning && Regex("^(?:0000)?aa20[0-9a-f]{64}87$").matches(lockingScriptForSigning)) {
                 throw IllegalArgumentException(
-                    "P2SH covenant input ${request.index} cannot use the generic P2PK signer; " +
+                    "P2SH covenant input " + request.index + " cannot use the generic P2PK signer; " +
                         "provide its complete protocol-built unlocking script or use a verified covenant adapter"
+                )
+            }
+            if (isDappSigning && !Regex("^20[0-9a-f]{64}ac$").matches(lockingScriptForSigning)) {
+                throw IllegalArgumentException(
+                    "Input " + request.index + " is not a wallet-owned standard P2PK input; generic dApp signing is not authorized"
                 )
             }
 
