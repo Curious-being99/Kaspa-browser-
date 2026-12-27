@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use hmac::{Hmac, Mac};
+use kaspa_hashes::{Hasher, TransactionSigningHashECDSA};
 use crate::native_signer::NativeKaspaSigner;
 use kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee;
 use jni::objects::{JByteArray, JClass, JString};
@@ -679,7 +680,10 @@ pub fn kaspa_sign_ecdsa_sighash(handle: i64, sighash32: &[u8]) -> Result<String,
         SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
     };
     let secret = SecretKey::from_slice(scalar).map_err(|_| "Invalid native ECDSA private scalar")?;
-    let message = Message::from_digest_slice(sighash32).map_err(|_| "Invalid ECDSA sighash")?;
+    // Rusty-Kaspa ECDSA signing hashes are domain-separated from Schnorr:
+    // TransactionSigningHashECDSA(SchnorrTransactionSigningHash).
+    let ecdsa_digest: [u8; 32] = TransactionSigningHashECDSA::hash(sighash32).into();
+    let message = Message::from_digest_slice(&ecdsa_digest).map_err(|_| "Invalid ECDSA sighash")?;
     let signature = secp256k1::SECP256K1.sign_ecdsa(&message, &secret);
     let compact = signature.serialize_compact();
     let verified = secp256k1::SECP256K1.verify_ecdsa(&message, &signature, &secret.public_key(secp256k1::SECP256K1));
