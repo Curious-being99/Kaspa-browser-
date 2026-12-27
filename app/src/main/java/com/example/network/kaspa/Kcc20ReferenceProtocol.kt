@@ -500,6 +500,31 @@ object Kcc20ReferenceProtocol {
         )
     }
 
+    /**
+     * Borrowed-receive leader ABI. The witness is exactly path byte 0x01 followed
+     * by the KCC-20 borrow-scheme witness; no owner signature is inserted here.
+     */
+    fun leaderScriptWithBorrowWitness(
+        nextStates: List<CellState>,
+        borrowWitness: ByteArray,
+        program: ByteArray
+    ): ByteArray {
+        require(nextStates.isNotEmpty()) { "borrowed receive needs next_states[0]" }
+        return KbKcc20ScriptCodec.concat(
+            transferArgs(nextStates),
+            pushMinimal(KbKcc20ScriptCodec.concat(byteArrayOf(0x01), borrowWitness)),
+            KbKcc20ScriptCodec.hexToBytes("04$TAG_TRANSFER"),
+            pushMinimal(program)
+        )
+    }
+
+    /** KCC-1 signed-magnitude little-endian threshold, clamped to zero by KCC-20. */
+    fun effectiveBorrowThreshold(guard: ByteArray): BigInteger {
+        require(guard.size == 32) { "borrow_guard must be exactly 32 bytes" }
+        val decoded = decodeInt8(guard.copyOfRange(0, 8))
+        return decoded.max(BigInteger.ZERO)
+    }
+
     /** Delegator ABI has no path byte: push owner witness, dispatch tag, program. */
     fun delegatorScriptWithOwnerWitness(
         ownerWitness: ByteArray,
