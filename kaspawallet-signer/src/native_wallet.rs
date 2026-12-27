@@ -350,9 +350,10 @@ async fn submit_signed_transaction_rest(
 
 
 struct NativeWalletSession {
-    client: Arc<KaspaRpcClient>,
+    // Keep the RPC client alive for the processor's underlying transport.
+    // The session does not call the client directly.
+    _client: Arc<KaspaRpcClient>,
     processor: UtxoProcessor,
-    context: UtxoContext,
 }
 
 // Keep one synchronized node/UTXO session per network + sender address. A fresh
@@ -415,9 +416,8 @@ async fn wallet_session(
         .map_err(|error| format!("Official UTXO scan/maturity initialization failed: {error}"))?;
 
     let session = Arc::new(tokio::sync::Mutex::new(NativeWalletSession {
-        client,
+        _client: client,
         processor,
-        context,
     }));
     sessions.insert(key, session.clone());
     Ok(session)
