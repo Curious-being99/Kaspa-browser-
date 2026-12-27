@@ -126,7 +126,9 @@ mod rest_transaction_tests {
                 "transactionId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "index": 3
             },
-            "scriptPublicKey": "000020abcdef",
+            // Match the real Kaspa REST response: the script object
+            // contains a scriptPublicKey hex member and omits version.
+            "scriptPublicKey": {"scriptPublicKey": "20abcdef"},
             "blockDaaScore": "123",
             "isCoinbase": false
         });
