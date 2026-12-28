@@ -415,11 +415,17 @@ mod tests {
     #[test]
     fn kaa_range_splits_match_draft_boundaries_and_full_width_values() {
         let range = KaaRange { start: [0u8; 32], end: [50u8; 32] };
+        // Big-endian 256-bit arithmetic: decrementing [30; 32] changes
+        // only the least-significant byte, not every byte in the array.
+        let mut slot_minus_one = [30u8; 32];
+        slot_minus_one[31] = 29;
+        let mut slot_plus_one = [30u8; 32];
+        slot_plus_one[31] = 31;
         assert_eq!(
             split_free_range(range, [30u8; 32]).unwrap(),
             vec![
-                KaaRange { start: [0u8; 32], end: [29u8; 32] },
-                KaaRange { start: [31u8; 32], end: [50u8; 32] },
+                KaaRange { start: [0u8; 32], end: slot_minus_one },
+                KaaRange { start: slot_plus_one, end: [50u8; 32] },
             ]
         );
         assert_eq!(
