@@ -789,12 +789,12 @@ object Kcc20IndexerClient {
             val coinsList = bucket.coins.values.toList()
             val allOutpoints = (coinsList.map { it.outpoint } + bucket.extraOutpoints).distinct()
 
-            // Token logos are presentation metadata only. Showing an unverified logo
-            // does not promote the token to trusted status or authorize signing.
+            // Only covenant IDs present in the trusted, network-matched token list
+            // may resolve to a logo. Indexer-claimed images are untrusted metadata.
             val resolvedImage = trustedListEntry?.imageUrl
-                ?: bucket.imageUrl
-                ?: catalogImages["$kascovNet:$covId"]
-                ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
+                ?: if (isKnown) catalogImages["$kascovNet:$covId"]
+                    ?: "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$covId"
+                else null
 
             Kcc20WalletToken(
                 contractId = covId,
