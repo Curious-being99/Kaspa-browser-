@@ -276,7 +276,7 @@ object Kcc20IndexerClient {
         connectMs: Int = 8000,
         readMs: Int = 12000
     ): Pair<Int, String?> {
-        var lastResponse = 0 to null
+        var lastResponse: Pair<Int, String?> = 0 to null
         repeat(attempts.coerceAtLeast(1)) { attempt ->
             lastResponse = httpGetString(urlStr, connectMs, readMs)
             val transient = lastResponse.first == 429 ||
