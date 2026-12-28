@@ -970,7 +970,7 @@ class Kcc20IndexerRegistryAndUiTest {
             val failureMessage = result.exceptionOrNull()?.message.orEmpty()
             org.junit.Assume.assumeFalse(
                 "Kascov holdings endpoint temporarily unavailable: $failureMessage",
-                Regex("""HTTP 5\\d{2}""").containsMatchIn(failureMessage)
+                Regex("""HTTP 5\d{2}""").containsMatchIn(failureMessage)
             )
             result.getOrThrow()
         }
