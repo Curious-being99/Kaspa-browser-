@@ -56,13 +56,39 @@ jobs:
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses || true
+
+          # Install the smaller SDK components separately from the NDK archive.
           sdkmanager --channel=3 --install \
             "platforms;android-37.0" \
             "build-tools;37.0.0" \
-            "platform-tools" \
-            "ndk;28.2.13676358"
+            "platform-tools"
+
+          # SDK downloads can be truncated on shared runners. Remove only the
+          # incomplete NDK install/cache and retry the pinned package download.
+          NDK_VERSION="28.2.13676358"
+          NDK_DIR="${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}"
+          installed=false
+          for attempt in 1 2 3 4; do
+            echo "Installing Android NDK ${NDK_VERSION} (attempt ${attempt}/4)"
+            rm -rf "$NDK_DIR" "${ANDROID_SDK_ROOT}/.temp" "$HOME/.android/cache"
+            if sdkmanager --channel=3 --install "ndk;${NDK_VERSION}" \
+              && test -s "$NDK_DIR/source.properties" \
+              && test -x "$NDK_DIR/ndk-build"; then
+              installed=true
+              break
+            fi
+            if [ "$attempt" -lt 4 ]; then
+              delay=$((15 * (2 ** (attempt - 1))))
+              echo "::warning::NDK download/install failed or was incomplete; retrying in ${delay}s."
+              sleep "$delay"
+            fi
+          done
+          if [ "$installed" != true ]; then
+            echo "::error::Could not install a valid Android NDK ${NDK_VERSION} after 4 attempts."
+            exit 1
+          fi
+
           test -f "${ANDROID_SDK_ROOT}/platforms/android-37.0/android.jar"
-          test -d "${ANDROID_SDK_ROOT}/ndk/28.2.13676358"
           test -x "${ANDROID_SDK_ROOT}/build-tools/37.0.0/aapt"
 
       - name: Export Android NDK 28.2
