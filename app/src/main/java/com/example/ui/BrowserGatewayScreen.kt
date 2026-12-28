@@ -2756,7 +2756,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     if (e1 == null) return false
                                     val deltaX = e2.x - e1.x
                                     val deltaY = e2.y - e1.y
-                                    val viewWidth = this@apply.width
+                                    val viewWidth = webView.width
                                     val fromLeftEdge = e1.x <= edgeThresholdPx
                                     val fromRightEdge = viewWidth > 0 && e1.x >= (viewWidth - edgeThresholdPx)
                                     if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 150 && Math.abs(velocityX) > 150) {
