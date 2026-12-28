@@ -702,7 +702,7 @@ class Kcc20IndexerRegistryAndUiTest {
 
         // Unlisted token displays Unverified badge, first 8 chars, placeholder icon, and consistent base units
         composeRule.onNodeWithTag("wallet_kcc20_token_row_${unlistedCov.take(8)}").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("kcc20_unverified_placeholder_${unlistedCov.take(8)}", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_badge_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_cov8_${unlistedCov.take(8)}", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText("Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
