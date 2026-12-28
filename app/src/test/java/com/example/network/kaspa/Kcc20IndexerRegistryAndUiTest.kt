@@ -495,6 +495,16 @@ class Kcc20IndexerRegistryAndUiTest {
                 walletAddress = realMainnetHolder,
                 network = "mainnet"
             )
+            if (result.isFailure) {
+                val failureMessage = result.exceptionOrNull()?.message.orEmpty()
+                val bothEndpointsUnavailable = Regex(
+                    """addr HTTP 5\\d{2}, transfers HTTP 5\\d{2}"""
+                ).containsMatchIn(failureMessage)
+                org.junit.Assume.assumeFalse(
+                    "Live Kascov smoke test skipped because both public history endpoints are unavailable: $failureMessage",
+                    bothEndpointsUnavailable
+                )
+            }
             assertTrue("Expected live Kascov history fetch to succeed: $result", result.isSuccess)
             val items = result.getOrThrow()
             assertTrue("Expected live address to have recorded KCC-20 trades or transfers", items.isNotEmpty())
