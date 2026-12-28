@@ -231,7 +231,26 @@ jobs:
             export KEY_PASSWORD="$KEY_PASSWORD"
 
             echo "=== Building Release APK ==="
-            $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
+            # Maven Central may throttle shared CI runners (HTTP 429). Retry the
+            # complete Gradle invocation so plugin and runtime dependency resolution
+            # is re-attempted; deterministic build errors still fail after 4 attempts.
+            build_status=0
+            for attempt in 1 2 3 4; do
+              echo "Building signed release APK (attempt $attempt/4)"
+              if $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace; then
+                build_status=0
+                break
+              else
+                build_status=$?
+              fi
+              if [ "$attempt" -eq 4 ]; then
+                echo "::error::Release APK build failed after 4 attempts."
+                exit "$build_status"
+              fi
+              delay=$((15 * (2 ** (attempt - 1))))
+              echo "::warning::Gradle release build failed (exit $build_status); retrying in $delay seconds."
+              sleep "$delay"
+            done
 
             RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             if [ -z "$RAW_APK" ]; then
