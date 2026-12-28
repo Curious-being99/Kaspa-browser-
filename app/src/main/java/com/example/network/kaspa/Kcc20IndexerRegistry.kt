@@ -464,7 +464,7 @@ object Kcc20IndexerClient {
 
             val tokenEvents = JSONArray()
             for (tokenId in tokenIds) {
-                val tokenUrl = "${baseUrl.trimEnd('/')}/data/$kascovNet/token/$tokenId"
+                val tokenUrl = "${baseUrl.trimEnd('/')}/data/$kascovNet/token/$tokenId/events?limit=200&order=desc"
                 val tokenResponse = runCatching { httpGetString(tokenUrl) }.getOrNull() ?: continue
                 if (tokenResponse.first != HttpURLConnection.HTTP_OK || tokenResponse.second.isNullOrBlank()) continue
                 val tokenRoot = runCatching { JSONObject(tokenResponse.second!!) }.getOrNull() ?: continue
@@ -1066,7 +1066,7 @@ object Kcc20IndexerClient {
                 processMovementList(deltas)
             }
 
-            val kind = ev.optString("kind", ev.optString("op", "transfer")).trim().uppercase().ifBlank { "TRANSFER" }
+            val kind = ev.optString("token_kind", ev.optString("kind", ev.optString("op", "transfer"))).trim().uppercase().ifBlank { "TRANSFER" }
             val (op, netAmountBi, fromAddr, toAddr) = when {
                 mktSide == "buy" -> Quad(
                     "BUY",
@@ -1107,8 +1107,8 @@ object Kcc20IndexerClient {
                         ?.let { ev.opt(it)?.toString()?.trim()?.toBigIntegerOrNull() }
                         ?: BigInteger.ZERO
                     if (rawFallback <= BigInteger.ZERO) return
-                    val fFrom = ev.optString("fromAddress", ev.optString("from", "")).trim()
-                    val fTo = ev.optString("toAddress", ev.optString("to", "")).trim()
+                    val fFrom = ev.optString("owner_from", ev.optString("fromAddress", ev.optString("from", ""))).trim()
+                    val fTo = ev.optString("owner_to", ev.optString("toAddress", ev.optString("to", ""))).trim()
                     val fOp = when {
                         matchesOwner(fFrom) && !matchesOwner(fTo) -> "SEND"
                         matchesOwner(fTo) && !matchesOwner(fFrom) -> "RECEIVE"
