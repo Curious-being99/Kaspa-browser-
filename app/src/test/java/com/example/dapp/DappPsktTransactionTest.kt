@@ -529,7 +529,7 @@ class DappPsktTransactionTest {
     }
 
     @Test
-    fun braidSwapKcc20SwapAutoResolvesRedeemScriptFromCacheAndSignsSuccessfully() {
+    fun braidSwapKcc20SwapAutoResolvesRedeemScriptFromCacheAndRejectsGenericP2shSigning() {
         // Use a cryptographically valid, pinned KCC-20 reference program with this wallet as owner.
         val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
 
@@ -585,24 +585,22 @@ class DappPsktTransactionTest {
         // Verify that redeemScript was automatically resolved
         assertEquals(covenantRedeemScript, prepared.signInputs[0].redeemScript)
 
-        // Sign the prepared transaction with the wallet's private key
-        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
-        val signedTxJson = JSONObject(result)
-        val signedInput0 = signedTxJson.getJSONArray("inputs").getJSONObject(0)
-        val sigScript = signedInput0.getString("signatureScript")
-
-        // For Braid Router / dApp compatibility, signForDapp MUST return a plain SIGHASH_ALL Schnorr signature:
-        // 0x41 (OP_DATA_65) + 64-byte Schnorr + 0x01 (SIGHASH_ALL), exactly 132 hex characters without trailing redeem bytecode.
-        assertTrue("Signature script must not be empty", sigScript.isNotBlank())
-        assertEquals("Signature script must be exactly 132 hex characters (66 bytes)", 132, sigScript.length)
-        assertTrue("Signature script must match Braid SDK's plain SIGHASH_ALL Schnorr regex", sigScript.matches(Regex("(?i)^41[0-9a-f]{128}01$")))
-
-        // Verify cryptographic Schnorr signature
-        val schnorrSigHex = sigScript.substring(2, 130)
-        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
-            prepared.transaction, 0, KaspaTransactionEngine.SIGHASH_ALL, prepared.utxoEntries[0]
+        // A cached redeem script proves the P2SH program identity, not that a
+        // generic dApp SIGHASH_ALL signature is a valid covenant unlocking witness.
+        // This fixture has no protocol-built successor output or KCC-20 transition,
+        // so the generic dApp signer must fail closed instead of emitting an invalid spend.
+        val error = try {
+            DappPsktTransaction.signForDapp(prepared, privateKey)
+            null
+        } catch (e: IllegalArgumentException) {
+            e
+        }
+        assertNotNull("Generic dApp signing must reject a KCC-20 P2SH input", error)
+        assertTrue(
+            "Rejection should identify the missing verified covenant adapter",
+            error!!.message.orEmpty().contains("P2SH covenant input") ||
+                error.message.orEmpty().contains("not a wallet-owned standard P2PK input")
         )
-        assertTrue(CryptoUtils.verifySchnorrSignature(schnorrSigHex, sighash, CryptoUtils.hexToBytes(publicKeyHex)))
     }
 
     @Test
