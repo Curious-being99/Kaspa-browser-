@@ -270,6 +270,26 @@ object Kcc20IndexerClient {
         return "$cleanBase/data/$kascovNet/transfers?owner=$encodedOwner&limit=${limit.coerceIn(1, 200)}"
     }
 
+    private fun httpGetStringWithRetry(
+        urlStr: String,
+        attempts: Int = 3,
+        connectMs: Int = 8000,
+        readMs: Int = 12000
+    ): Pair<Int, String?> {
+        var lastResponse = 0 to null
+        repeat(attempts.coerceAtLeast(1)) { attempt ->
+            lastResponse = httpGetString(urlStr, connectMs, readMs)
+            val transient = lastResponse.first == 429 ||
+                lastResponse.first == 500 ||
+                lastResponse.first == 502 ||
+                lastResponse.first == 503 ||
+                lastResponse.first == 504
+            if (!transient || attempt == attempts - 1) return lastResponse
+            Thread.sleep(400L * (attempt + 1))
+        }
+        return lastResponse
+    }
+
     private fun httpGetString(urlStr: String, connectMs: Int = 8000, readMs: Int = 12000): Pair<Int, String?> {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
@@ -301,7 +321,7 @@ object Kcc20IndexerClient {
         try {
             val kascovNet = normalizeKascovNetwork(network) ?: "mainnet"
             val urlStr = buildAddressHoldingsUrl(walletAddress, network, baseUrl)
-            val (code, body) = httpGetString(urlStr)
+            val (code, body) = httpGetStringWithRetry(urlStr)
             if (code != HttpURLConnection.HTTP_OK || body == null) {
                 return@withContext Result.failure(
                     IOException("KCC-20 indexer returned HTTP $code")
