@@ -63,6 +63,21 @@ class Kcc20IndexerRegistryAndUiTest {
     }
 
     @Test
+    fun tokenEventsUrlUsesDocumentedKascovRouteWithoutPlaceholders() {
+        val covenantId = "a".repeat(64)
+        assertEquals(
+            "https://kascov.io/data/mainnet/token/$covenantId/events?limit=200&order=desc",
+            Kcc20IndexerClient.buildTokenEventsUrl(covenantId, "mainnet")
+        )
+        assertEquals(
+            "https://kascov.io/data/testnet-10/token/$covenantId/events?limit=50&order=asc",
+            Kcc20IndexerClient.buildTokenEventsUrl(
+                covenantId, "testnet-10", limit = 50, order = "asc"
+            )
+        )
+    }
+
+    @Test
     fun localHttpIndexerStoresCovenantAmountOutpointsAndIgnoresSpoofedIndexerNames() {
         runBlocking {
             val tx1 = "1111111111111111111111111111111111111111111111111111111111111111"
