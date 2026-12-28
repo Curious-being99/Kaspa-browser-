@@ -428,9 +428,13 @@ mod tests {
                 KaaRange { start: slot_plus_one, end: [50u8; 32] },
             ]
         );
+        // Incrementing a big-endian 256-bit value changes the least-
+        // significant byte first; [20; 32] + 1 is [..., 20, 21].
+        let mut start_plus_one = [20u8; 32];
+        start_plus_one[31] = 21;
         assert_eq!(
             split_free_range(KaaRange { start: [20u8; 32], end: [50u8; 32] }, [20u8; 32]).unwrap(),
-            vec![KaaRange { start: [21u8; 32], end: [50u8; 32] }]
+            vec![KaaRange { start: start_plus_one, end: [50u8; 32] }]
         );
         assert!(split_free_range(range, [51u8; 32]).is_err());
         assert_eq!(
