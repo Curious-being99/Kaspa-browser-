@@ -984,6 +984,11 @@ class DappPsktTransactionTest {
         )
         val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
 
+        // The redeem script is resolved from the authenticated note cache, not
+        // guessed from the wallet key or synthesized by the generic PSKT parser.
+        Kcc20NoteScanner.registerRedeemScript(
+            "8f".repeat(32), 0, p2shHash, expectedP2pkRedeem
+        )
         val prepared = DappPsktTransaction.prepareForSigning(
             txJson,
             JSONArray().put(JSONObject().put("index", 0)),
