@@ -224,8 +224,11 @@ object Kcc20IndexerClient {
         require(cleanBase.startsWith("http://") || cleanBase.startsWith("https://")) {
             "Invalid KCC-20 indexer base URL: $baseUrl"
         }
-        val encodedAddr = URLEncoder.encode(cleanAddress, Charsets.UTF_8.name())
-        return "$cleanBase/data/$kascovNet/addr/$encodedAddr.json"
+        // Kascov's documented address route takes the literal Kaspa address as
+        // one path segment: /data/{network}/addr/{address}.json. Do not form-query
+        // encode the colon in the address; some edge proxies route the encoded
+        // segment differently from the documented canonical path.
+        return "$cleanBase/data/$kascovNet/addr/$cleanAddress.json"
     }
 
     fun buildOwnerTransfersUrl(
