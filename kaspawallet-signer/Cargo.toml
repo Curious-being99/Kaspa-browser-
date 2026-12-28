@@ -48,7 +48,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "macros"]
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json = "1"
 
-# rustls-platform-verifier's Android context initializer uses the JNI 0.22 API.
-# Keep this dependency available to Cargo's target-resolution graph while the
-# JNI 0.21 API remains the library's primary exported JNI surface.
+[target.'cfg(target_os = "android")'.dependencies]
+# rustls-platform-verifier's Android context initializer uses JNI 0.22;
+# keep it Android-only because the JNI 0.21 API is the primary library surface.
 jni22 = { package = "jni", version = "=0.22.5" }
