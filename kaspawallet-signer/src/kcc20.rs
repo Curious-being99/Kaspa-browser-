@@ -619,18 +619,18 @@ mod tests {
         let mut successor = leader.clone();
         successor.amount = 121;
         let other_input = state(50, 3);
-        let mut other_output = other_input.clone();
-        other_output.amount = 51;
+        let other_output = other_input.clone();
         let delta = validate_borrowed_token_transition(
             &[leader.clone(), other_input.clone()],
             &[successor.clone(), other_output.clone()],
         );
         assert_eq!(delta, Ok(21));
-        other_output.amount = 52;
+        let mut invalid_other_output = other_output.clone();
+        invalid_other_output.amount = 52;
         assert_eq!(
             validate_borrowed_token_transition(
                 &[leader, other_input],
-                &[successor, other_output],
+                &[successor, invalid_other_output],
             ),
             Err(Kcc20Error::AmountNotConserved)
         );
