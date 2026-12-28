@@ -178,7 +178,7 @@ class KaspaDomainRegistry(
                                         domain = domainName,
                                         txId = txIdVal,
                                         registeredAt = registeredAt,
-                                        targetCid = card.optJSONObject("records")?.optString("url")?.ifEmpty { null }
+                                        targetCid = card?.optJSONObject("records")?.optString("url")?.ifEmpty { null }
                                     )
                                 } else {
                                     DomainAvailability.ClaimedByOther(
