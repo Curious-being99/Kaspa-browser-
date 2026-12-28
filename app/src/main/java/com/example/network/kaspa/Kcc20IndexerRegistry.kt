@@ -231,6 +231,25 @@ object Kcc20IndexerClient {
         return "$cleanBase/data/$kascovNet/addr/$cleanAddress.json"
     }
 
+    fun buildTokenEventsUrl(
+        covenantId: String,
+        network: String,
+        limit: Int = 200,
+        order: String = "desc",
+        baseUrl: String = Kcc20IndexerConfig.INDEXER_BASE_URL
+    ): String {
+        val kascovNet = normalizeKascovNetwork(network)
+            ?: throw IllegalArgumentException("Unsupported KCC-20 network: $network")
+        val cleanId = covenantId.trim().lowercase().removePrefix("0x")
+        require(cleanId.matches(HEX_64)) { "Invalid KCC-20 covenant ID" }
+        require(order == "asc" || order == "desc") { "Invalid KCC-20 event order: $order" }
+        val cleanBase = baseUrl.trim().trimEnd('/')
+        require(cleanBase.startsWith("http://") || cleanBase.startsWith("https://")) {
+            "Invalid KCC-20 indexer base URL: $baseUrl"
+        }
+        return "$cleanBase/data/$kascovNet/token/$cleanId/events?limit=${limit.coerceIn(1, 5000)}&order=$order"
+    }
+
     fun buildOwnerTransfersUrl(
         ownerKey: String,
         network: String,
@@ -464,7 +483,7 @@ object Kcc20IndexerClient {
 
             val tokenEvents = JSONArray()
             for (tokenId in tokenIds) {
-                val tokenUrl = "${baseUrl.trimEnd('/')}/data/$kascovNet/token/$tokenId/events?limit=200&order=desc"
+                val tokenUrl = buildTokenEventsUrl(tokenId, kascovNet, limit = 200, order = "desc", baseUrl = baseUrl)
                 val tokenResponse = runCatching { httpGetString(tokenUrl) }.getOrNull() ?: continue
                 if (tokenResponse.first != HttpURLConnection.HTTP_OK || tokenResponse.second.isNullOrBlank()) continue
                 val tokenRoot = runCatching { JSONObject(tokenResponse.second!!) }.getOrNull() ?: continue
