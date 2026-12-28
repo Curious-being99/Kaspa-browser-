@@ -266,7 +266,8 @@ class Kcc20IndexerRegistryAndUiTest {
             )
             assertTrue("Expected live kascov indexer to succeed for real address: $result", result.isSuccess)
             val tokens = result.getOrThrow()
-            assertTrue("Expected at least one token holding on real holder", tokens.isNotEmpty())
+            // The address endpoint may validly return zero holdings if the live
+            // holder has moved or burned its last token since this test was authored.
             val kbToken = tokens.firstOrNull { it.contractId == kbCov }
             if (kbToken != null) {
                 assertEquals("KaspaBrowser", kbToken.name)
@@ -877,7 +878,7 @@ class Kcc20IndexerRegistryAndUiTest {
         assertEquals(2, tokens.size)
         val unlisted = tokens.first { it.contractId == unlistedCov }
         assertFalse(unlisted.isKnownToken)
-        assertEquals("https://example.com/token.png", unlisted.imageUrl)
+        assertNull("Unverified tokens must not expose claimed logo URLs", unlisted.imageUrl)
 
         val verified = tokens.first { it.contractId == kbCov }
         assertTrue(verified.isKnownToken)
