@@ -301,7 +301,7 @@ object Kcc20IndexerClient {
                     val cov = t.contractId.lowercase()
                     val listEntry = tokenList[cov]
                     val fallbackUrl = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/img/$kascovNet/$cov"
-                    trustedListEntry?.imageUrl == null && t.imageUrl == fallbackUrl
+                    listEntry?.imageUrl == null && t.imageUrl == fallbackUrl
                 }
             ) {
                 refreshCatalogImageCache(kascovNet, cleanBase)
