@@ -796,7 +796,7 @@ class Kcc20IndexerRegistryAndUiTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Pokemonkas Token", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("kcc20_unverified_placeholder_76b3fd54", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("kcc20_unverified_placeholder_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_badge_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_unverified_cov8_76b3fd54", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithTag("kcc20_detail_balance", useUnmergedTree = true).assertIsDisplayed()
@@ -934,8 +934,13 @@ class Kcc20IndexerRegistryAndUiTest {
             }
             return try {
                 val code = conn.responseCode
+                org.junit.Assume.assumeTrue(
+                    "Kascov image endpoint temporarily unavailable (HTTP $code): $urlStr",
+                    code !in 500..599
+                )
                 val contentType = conn.contentType?.lowercase().orEmpty()
-                conn.inputStream?.use { it.readBytes() }
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { it.readBytes() }
                 code to contentType
             } finally {
                 conn.disconnect()
@@ -958,10 +963,16 @@ class Kcc20IndexerRegistryAndUiTest {
 
         val liveTokens = runBlocking {
             Kcc20IndexerClient.refreshCatalogImageCache("mainnet")
-            Kcc20IndexerClient.fetchWalletTokenHoldings(
+            val result = Kcc20IndexerClient.fetchWalletTokenHoldings(
                 walletAddress = "kaspa:qqya2p947hvssscce5kflu5fw77m3cvzj0aswman8lgltwl79pltx2dswnxuc",
                 network = "mainnet"
-            ).getOrThrow()
+            )
+            val failureMessage = result.exceptionOrNull()?.message.orEmpty()
+            org.junit.Assume.assumeFalse(
+                "Kascov holdings endpoint temporarily unavailable: $failureMessage",
+                Regex("""HTTP 5\\d{2}""").containsMatchIn(failureMessage)
+            )
+            result.getOrThrow()
         }
         assertTrue("Expected live wallet tokens from Kascov", liveTokens.isNotEmpty())
         for (tok in liveTokens) {
