@@ -498,7 +498,7 @@ class Kcc20IndexerRegistryAndUiTest {
             if (result.isFailure) {
                 val failureMessage = result.exceptionOrNull()?.message.orEmpty()
                 val bothEndpointsUnavailable = Regex(
-                    """addr HTTP 5\\d{2}, transfers HTTP 5\\d{2}"""
+                    """addr HTTP 5\d{2}, transfers HTTP 5\d{2}"""
                 ).containsMatchIn(failureMessage)
                 org.junit.Assume.assumeFalse(
                     "Live Kascov smoke test skipped because both public history endpoints are unavailable: $failureMessage",
