@@ -431,12 +431,80 @@ object Kcc20IndexerClient {
                 )
             }
 
+            // Kascov's global /transfers feed is intentionally limited to tokens
+            // bound to verified markets. Wallet history must also include ordinary
+            // KCC-20 covenant activity, so fetch each token's documented event page
+            // for covenant IDs actually returned by this address lookup.
+            val tokenIds = linkedSetOf<String>()
+            addrRoot?.optJSONArray("covenants")?.let { rows ->
+                for (i in 0 until rows.length()) {
+                    val row = rows.optJSONObject(i) ?: continue
+                    val id = sequenceOf("covenant_id", "covenantId", "token_id", "tokenId")
+                        .mapNotNull { key ->
+                            row.optString(key, "").trim().lowercase().removePrefix("0x")
+                                .takeIf { it.matches(HEX_64) }
+                        }.firstOrNull()
+                    if (id != null) tokenIds += id
+                }
+            }
+            addrRoot?.let { root ->
+                for (arrayKey in listOf("token_holdings", "tokens", "holdings", "balances")) {
+                    val rows = root.optJSONArray(arrayKey) ?: continue
+                    for (i in 0 until rows.length()) {
+                        val row = rows.optJSONObject(i) ?: continue
+                        val id = sequenceOf("covenant_id", "covenantId", "token_id", "tokenId", "contractId")
+                            .mapNotNull { key ->
+                                row.optString(key, "").trim().lowercase().removePrefix("0x")
+                                    .takeIf { it.matches(HEX_64) }
+                            }.firstOrNull()
+                        if (id != null) tokenIds += id
+                    }
+                }
+            }
+
+            val tokenEvents = JSONArray()
+            for (tokenId in tokenIds) {
+                val tokenUrl = "${baseUrl.trimEnd('/')}/data/$kascovNet/token/$tokenId"
+                val tokenResponse = runCatching { httpGetString(tokenUrl) }.getOrNull() ?: continue
+                if (tokenResponse.first != HttpURLConnection.HTTP_OK || tokenResponse.second.isNullOrBlank()) continue
+                val tokenRoot = runCatching { JSONObject(tokenResponse.second!!) }.getOrNull() ?: continue
+                val events = tokenRoot.optJSONArray("events") ?: continue
+                for (i in 0 until events.length()) {
+                    val source = events.optJSONObject(i) ?: continue
+                    val event = JSONObject(source.toString())
+                    if (!event.has("token_id")) event.put("token_id", tokenId)
+                    if (!event.has("kind") && event.has("token_kind")) {
+                        event.put("kind", event.optString("token_kind"))
+                    }
+                    tokenEvents.put(event)
+                }
+            }
+
+            val combinedTransfers = JSONArray()
+            transfersBody?.let { body ->
+                runCatching {
+                    val root = JSONObject(body)
+                    val rows = root.optJSONArray("transfers") ?: root.optJSONArray("items")
+                        ?: root.optJSONArray("events") ?: root.optJSONArray("result")
+                    if (rows != null) for (i in 0 until rows.length()) rows.optJSONObject(i)?.let(combinedTransfers::put)
+                }.onFailure {
+                    runCatching {
+                        val rows = JSONArray(body)
+                        for (i in 0 until rows.length()) rows.optJSONObject(i)?.let(combinedTransfers::put)
+                    }
+                }
+            }
+            for (i in 0 until tokenEvents.length()) combinedTransfers.put(tokenEvents.getJSONObject(i))
+            val combinedTransfersBody = if (combinedTransfers.length() > 0) {
+                JSONObject().put("events", combinedTransfers).toString()
+            } else transfersBody
+
             val tokenList = tokenListOverride ?: Kcc20TokenListRepository.loadTokenList(context)
             val history = parseAddressHistoryResponses(
                 walletAddress = cleanAddress,
                 ownerPubKeyHex = decodedPubKey,
                 addrResponseBody = addrBody,
-                transfersResponseBody = transfersBody,
+                transfersResponseBody = combinedTransfersBody,
                 tokenList = tokenList
             )
             Result.success(history)
