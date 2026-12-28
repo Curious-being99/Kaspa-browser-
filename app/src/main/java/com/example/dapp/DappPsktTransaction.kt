@@ -336,7 +336,7 @@ internal object DappPsktTransaction {
             val identified = redeemBytes?.let { bytes ->
                 runCatching { com.example.network.kaspa.Kcc20ReferenceProtocol.identifyTemplate(bytes) }.getOrNull()
             }
-            val spendState = if (identified != null && redeemBytes != null) {
+            val spendState = if (identified != null) {
                 com.example.network.kaspa.Kcc20ReferenceProtocol.stateOf(redeemBytes)
             } else null
 
