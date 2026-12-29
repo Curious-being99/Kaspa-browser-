@@ -912,6 +912,12 @@ class SecurityFixesVerificationTest {
     }
 
     @Test
+    fun desktopViewportDoesNotShrinkDesktopPagesToFitPhoneWidth() {
+        assertFalse(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = true))
+        assertTrue(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = false))
+    }
+
+    @Test
     fun customKaspaRestEndpointValidationAndDefaultsWorkSafely() {
         assertEquals("https://api.kaspa.org", com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT)
         assertEquals("", com.example.network.KaspaWalletService.validateCustomEndpoint("   ").getOrThrow())
