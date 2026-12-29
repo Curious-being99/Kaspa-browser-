@@ -2450,7 +2450,7 @@ object KaspaDappBridge {
                 com.example.network.kaspa.Kcc20NoteScanner.findRedeemScript(txId, outIndex, p2shHash).orEmpty()
             } else ""
 
-            val redeem = firstRedeemString(signItem)
+            val suppliedRedeem = firstRedeemString(signItem)
                 .ifBlank { indexedScript(options, index) }
                 .ifBlank { indexedScript(paramsObject, index) }
                 .ifBlank { indexedScript(txRoot, index) }
@@ -2460,6 +2460,30 @@ object KaspaDappBridge {
                 .ifBlank { firstRedeemString(utxo.optJSONObject("covenant")) }
                 .ifBlank { cachedRedeem }
                 .ifBlank { if (isP2sh && p2shIndexes.size == 1) topLevelScript else "" }
+
+            // Cold-start recovery: resolve the exact previous output's redeem script
+            // from its creating transaction / authenticated covenant data. The scanner
+            // verifies BLAKE2b-256(redeemScript) against this input's P2SH hash before
+            // returning it. Never infer or synthesize a covenant script from its label.
+            val redeem = suppliedRedeem.ifBlank {
+                if (isP2sh && p2shHash != null &&
+                    txId.matches(Regex("(?i)[0-9a-f]{64}")) &&
+                    outIndex in 0L..Int.MAX_VALUE.toLong()
+                ) {
+                    runCatching {
+                        kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                            com.example.network.kaspa.Kcc20NoteScanner.resolveRedeemScript(
+                                txId = txId,
+                                outputIndex = outIndex.toInt(),
+                                p2shScriptHash = p2shHash,
+                                walletAddress = walletAddress,
+                                walletPublicKeyHex = walletPublicKeyHex,
+                                network = network
+                            )
+                        }
+                    }.getOrNull().orEmpty()
+                } else ""
+            }
 
             val request = JSONObject()
                 .put("index", index)
