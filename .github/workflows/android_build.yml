@@ -349,7 +349,6 @@ jobs:
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
           fi
-          fi
 
       - name: Generate and verify APK SHA-256 checksums
         run: |
