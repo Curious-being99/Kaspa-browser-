@@ -211,6 +211,24 @@ jobs:
         with:
           tool: cargo-audit
 
+      - name: Reject unmaintained atty dependency
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t lockfiles < <(find . -name Cargo.lock -not -path './target/*' -not -path './.git/*' -print)
+          for lockfile in "${lockfiles[@]}"; do
+            if grep -Eq '^name = "atty"
+ "$lockfile"; then
+              echo "::error::Unmaintained atty dependency found in $lockfile"
+              exit 1
+            fi
+          done
+          if grep -RInE '(^|[[:space:]])atty[[:space:]]*=' --include='Cargo.toml' --exclude-dir=target .; then
+            echo "::error::Direct atty dependency found in a Cargo manifest"
+            exit 1
+          fi
+          echo "Verified: no atty package or direct Cargo dependency."
+
       - name: Audit Rust dependencies when Cargo.lock exists
         shell: bash
         run: |
