@@ -160,23 +160,17 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Verify pinned Cargo.lock from Rusty-Kaspa baseline
+      - name: Verify locked Rust dependency graph
         shell: bash
         run: |
           set -euo pipefail
-          expected_lock_sha="dc86e7d749f51876b54da8b24eefb5c65c64192e"
-          actual_lock_sha="$(git hash-object Cargo.lock)"
-          if [ "$actual_lock_sha" != "$expected_lock_sha" ]; then
-            echo "::error::Cargo.lock must be restored from commit 3b1e3cb5 (expected $expected_lock_sha, got $actual_lock_sha)."
-            exit 1
-          fi
+          # Cargo.lock is intentionally regenerated for the workspace manifests and
+          # local hexplay patch by regenerate-rust-lock.yml. Do not pin its Git blob
+          # to an older baseline: that causes valid bot-generated lockfiles to fail.
           grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
-          # Resolve the local patched hexplay crate against the restored baseline lockfile.
-          # Cargo must be allowed to update path-source metadata once; all subsequent
-          # build/test commands remain --locked against this resolved CI lockfile.
-          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --format-version 1 > /dev/null
+          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --locked --format-version 1 > /dev/null
           if cargo tree --manifest-path kaspawallet-signer/Cargo.toml --locked --target all | grep -Eq '(^| )atty v'; then
-            echo "::error::The Rust dependency graph still contains unmaintained atty."
+            echo "::error::The locked Rust dependency graph still contains unmaintained atty."
             exit 1
           fi
 
