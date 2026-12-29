@@ -967,6 +967,25 @@ object Kcc20IndexerClient {
                     )
                 }.getOrDefault("")
             }
+
+            // Kascov owner fields also encode P2PK owners as either p2pk:<x-only-key>,
+            // 00<x-only-key>, or a bare x-only public key. This path is intentionally
+            // limited to owner_from/owner_to values; token/contract IDs are never passed
+            // through this resolver.
+            val p2pkHex = when {
+                owner.startsWith("p2pk:") -> owner.removePrefix("p2pk:").removePrefix("0x")
+                owner.startsWith("00") && owner.length == 66 -> owner.substring(2)
+                owner.matches(HEX_64) -> owner
+                else -> ""
+            }
+            if (p2pkHex.matches(HEX_64)) {
+                return runCatching {
+                    CryptoUtils.encodeRealKaspaAddress(
+                        CryptoUtils.hexToBytes(p2pkHex),
+                        prefix = networkPrefix
+                    )
+                }.getOrDefault("")
+            }
             return ""
         }
 
