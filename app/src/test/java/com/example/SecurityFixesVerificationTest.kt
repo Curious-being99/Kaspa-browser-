@@ -809,6 +809,22 @@ class SecurityFixesVerificationTest {
             assertTrue("KeyGenParameterSpec must require user authentication", authSpec!!.isUserAuthenticationRequired)
             assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(optInCipher))
 
+            // Startup identity repair must retain the exact authenticated ciphertext
+            // instead of creating a new key or silently migrating the wallet.
+            val repairedAuthBoundAccount = CryptoUtils.deriveDecentralizedAccount(
+                customHandle = "Repaired Auth-Bound Wallet",
+                seedMnemonic = optInCipher,
+                networkPrefix = "kaspa",
+                preserveExistingSeedCiphertext = true
+            )
+            assertEquals(
+                "Startup repair must preserve the original authenticated ciphertext byte-for-byte",
+                optInCipher,
+                repairedAuthBoundAccount.seedPhrase
+            )
+            assertTrue(CryptoUtils.isAuthBoundKeystoreCiphertext(repairedAuthBoundAccount.seedPhrase))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(repairedAuthBoundAccount.seedPhrase))
+
             // Simulate switching back to normal hw2:
             val backToNormalCipher = CryptoUtils.reencryptSeedWithKeystore(
                 existingStoredSeed = optInCipher,
