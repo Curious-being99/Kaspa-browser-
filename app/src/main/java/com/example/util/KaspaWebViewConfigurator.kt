@@ -18,8 +18,8 @@ import com.example.engine.BrowserEngineManager
 import com.example.network.KaspaPrivacyEngine
 
 object KaspaWebViewConfigurator {
-    /** Desktop pages must retain their 980px layout viewport at normal scale. */
-    fun shouldUseOverviewMode(isDesktop: Boolean): Boolean = !isDesktop
+    /** Desktop pages keep their wide layout viewport and are initially fitted to the screen. */
+    fun shouldUseOverviewMode(isDesktop: Boolean): Boolean = isDesktop
 
     fun applyViewportMode(settings: WebSettings, isDesktop: Boolean) {
         settings.useWideViewPort = true
