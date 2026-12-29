@@ -18,6 +18,14 @@ import com.example.engine.BrowserEngineManager
 import com.example.network.KaspaPrivacyEngine
 
 object KaspaWebViewConfigurator {
+    /** Desktop pages must retain their 980px layout viewport at normal scale. */
+    fun shouldUseOverviewMode(isDesktop: Boolean): Boolean = !isDesktop
+
+    fun applyViewportMode(settings: WebSettings, isDesktop: Boolean) {
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = shouldUseOverviewMode(isDesktop)
+    }
+
     private val appliedWebAuthState = java.util.Collections.synchronizedMap(java.util.WeakHashMap<WebSettings, Boolean>())
     private val appliedWebAuthLevel = java.util.Collections.synchronizedMap(java.util.WeakHashMap<WebSettings, Int>())
 
@@ -262,8 +270,7 @@ object KaspaWebViewConfigurator {
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = 100
-            useWideViewPort = true
-            loadWithOverviewMode = true
+            applyViewportMode(this, isDesktop)
             cacheMode = WebSettings.LOAD_DEFAULT
             layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             loadsImagesAutomatically = true
