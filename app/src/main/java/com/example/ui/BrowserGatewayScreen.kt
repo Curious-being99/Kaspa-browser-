@@ -1193,6 +1193,14 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     fun applyDesktopModeAndReload(newMode: Boolean) {
         viewModel.toggleDesktopMode(newMode)
         webViewInstance?.let { wv ->
+            // Replace the document-start script before reloading so the next document
+            // cannot inherit a script compiled with the previous desktop/mobile setting.
+            KaspaPrivacyEngine.installPrivacyShieldAtDocumentStart(
+                webView = wv,
+                isDesktop = newMode,
+                baseUa = defaultDeviceUa,
+                safeGpuMode = !KaspaPrivacyEngine.isDrmRendernodeAvailable || rendererCrashCount > 0
+            )
             val rawUrl = KaspaPrivacyEngine.resolveUrlForDesktopToggle(
                 webViewUrl = wv.url,
                 urlInput = urlInput,
@@ -2678,20 +2686,13 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 KaspaPrivacyEngine.applyUserAgentAndMetadata(this, desktopModeEnabled, defaultDeviceUa)
                             }
 
-                            // Early document-start JavaScript injection for WebGL stability, privacy shield, and Web3 wallet bridge
-                            if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT)) {
-                                try {
-                                    androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-                                        this,
-                                        KaspaPrivacyEngine.getPrivacyShieldScript(
-                                            safeGpuMode = !KaspaPrivacyEngine.isDrmRendernodeAvailable || rendererCrashCount > 0,
-                                            isDesktop = viewModel.desktopModeEnabled.value,
-                                            baseUa = defaultDeviceUa
-                                        ),
-                                        setOf("*")
-                                    )
-                                } catch (_: Throwable) {}
-                            }
+                            // Install a replaceable document-start script tied to the persisted mode.
+                            KaspaPrivacyEngine.installPrivacyShieldAtDocumentStart(
+                                webView = this,
+                                isDesktop = viewModel.desktopModeEnabled.value,
+                                baseUa = defaultDeviceUa,
+                                safeGpuMode = !KaspaPrivacyEngine.isDrmRendernodeAvailable || rendererCrashCount > 0
+                            )
 
                             com.example.dapp.EvmDappBridge.install(
                                 context = ctx,
