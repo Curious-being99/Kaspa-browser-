@@ -217,8 +217,14 @@ class SecurityFixesVerificationTest {
 
         val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true, baseUa = baseUa)
         assertTrue("Desktop viewport script must skip subframes (e.g., CAPTCHA iframes)", viewportScript.contains("window.top !== window.self"))
-        assertTrue("Desktop viewport script must compute isDesktopMode dynamically from navigator.userAgent", viewportScript.contains("ua.indexOf('Android') === -1"))
+        assertTrue("Desktop viewport script must use the explicit saved desktop-mode toggle", viewportScript.contains("var isDesktopMode = true;") && !viewportScript.contains("ua.indexOf('Android') === -1"))
         assertTrue("Desktop viewport script must not contain frozen true || condition", !viewportScript.contains("true ||"))
+        assertTrue(
+            "Desktop mode changes must replace the document-start privacy script before reload",
+            com.example.network.KaspaPrivacyEngine::class.java.declaredMethods.any {
+                it.name == "installPrivacyShieldAtDocumentStart"
+            }
+        )
         assertTrue("Desktop viewport script must not spoof navigator.userAgentData or Win32 platform", !viewportScript.contains("userAgentData") && !viewportScript.contains("Win32"))
     }
 
