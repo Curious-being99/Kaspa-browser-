@@ -564,6 +564,46 @@ object KaspaPrivacyEngine {
     @Volatile
     private var defaultMobileMetadata: androidx.webkit.UserAgentMetadata? = null
 
+    private val documentStartScripts = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<android.webkit.WebView, androidx.webkit.ScriptHandler>()
+    )
+
+    /**
+     * Replace the document-start script whenever the persisted desktop toggle changes.
+     * A script captured when the WebView was first created must not keep applying the
+     * old mode after a user toggles desktop/mobile and the page reloads.
+     */
+    fun installPrivacyShieldAtDocumentStart(
+        webView: android.webkit.WebView,
+        isDesktop: Boolean,
+        baseUa: String? = null,
+        safeGpuMode: Boolean = !isDrmRendernodeAvailable
+    ): Boolean {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) return false
+
+        return try {
+            synchronized(documentStartScripts) {
+                documentStartScripts.remove(webView)?.remove()
+                val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    getPrivacyShieldScript(
+                        safeGpuMode = safeGpuMode,
+                        isDesktop = isDesktop,
+                        baseUa = baseUa
+                    ),
+                    setOf("*")
+                )
+                documentStartScripts[webView] = handler
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private val appliedUaSettingsMode = java.util.Collections.synchronizedMap(
         java.util.WeakHashMap<android.webkit.WebSettings, Pair<Boolean, String>>()
     )
