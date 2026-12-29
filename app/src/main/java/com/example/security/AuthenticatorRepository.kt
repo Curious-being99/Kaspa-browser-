@@ -65,11 +65,11 @@ class AuthenticatorRepository(
         dao.getAllSecrets().map { rows -> rows.map { it.toDomain() } }
 
     init {
-        repoScope.launch {
+        // Finish the initial Room snapshot before the repository is exposed to callers.
+        // An asynchronous first read can otherwise publish an older snapshot after a
+        // caller has already inserted or deleted an account.
+        runBlocking(Dispatchers.IO) {
             migrateLegacyPrefsIfNeeded()
-            // StateFlow is updated explicitly after repository mutations. Do not also
-            // collect Room emissions here: a delayed pre-delete emission can race a
-            // synchronous delete and republish rows that no longer exist.
             refreshAccountsSnapshot()
         }
     }
