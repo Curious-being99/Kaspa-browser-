@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -54,6 +56,7 @@ class AuthenticatorRepository(
 
     private val appContext: Context? = context?.applicationContext
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val accountsRefreshMutex = Mutex()
 
     private val _accounts = MutableStateFlow<List<AuthenticatorAccount>>(emptyList())
     val accounts: StateFlow<List<AuthenticatorAccount>> = _accounts.asStateFlow()
@@ -64,8 +67,10 @@ class AuthenticatorRepository(
     init {
         repoScope.launch {
             migrateLegacyPrefsIfNeeded()
-            dao.getAllSecrets().collect { rows ->
-                _accounts.value = rows.map { it.toDomain() }
+            // Re-read the current table instead of publishing a queued Room snapshot.
+            // This prevents stale emissions from overwriting fresh writes in StateFlow.
+            dao.getAllSecrets().collect {
+                refreshAccountsSnapshot()
             }
         }
     }
@@ -77,9 +82,7 @@ class AuthenticatorRepository(
 
     suspend fun getAllAccountsSuspend(): List<AuthenticatorAccount> = withContext(Dispatchers.IO) {
         migrateLegacyPrefsIfNeeded()
-        val list = dao.getAllSecretsList().map { it.toDomain() }
-        _accounts.value = list
-        list
+        refreshAccountsSnapshot()
     }
 
     suspend fun getAccountsForSiteSuspend(siteUrlOrHost: String): List<AuthenticatorAccount> =
@@ -91,8 +94,7 @@ class AuthenticatorRepository(
     fun reload() {
         runBlocking(Dispatchers.IO) {
             migrateLegacyPrefsIfNeeded()
-            val refreshed = dao.getAllSecretsList().map { it.toDomain() }
-            _accounts.value = refreshed
+            refreshAccountsSnapshot()
         }
     }
 
@@ -169,8 +171,7 @@ class AuthenticatorRepository(
             updatedAt = now
         )
         dao.insertOrUpdate(entity)
-        val refreshed = dao.getAllSecretsList().map { it.toDomain() }
-        _accounts.value = refreshed
+        refreshAccountsSnapshot()
         entity.toDomain()
     }
 
@@ -217,8 +218,7 @@ class AuthenticatorRepository(
             val updatedRows = dao.incrementHotpCounter(id = id, updatedAt = now)
             if (updatedRows <= 0) return@withContext null
             val modified = dao.getById(id)?.toDomain()
-            val refreshed = dao.getAllSecretsList().map { it.toDomain() }
-            _accounts.value = refreshed
+            refreshAccountsSnapshot()
             modified
         }
 
@@ -228,7 +228,7 @@ class AuthenticatorRepository(
 
     suspend fun deleteAccountSuspend(id: String) = withContext(Dispatchers.IO) {
         dao.deleteById(id)
-        _accounts.value = dao.getAllSecretsList().map { it.toDomain() }
+        refreshAccountsSnapshot()
     }
 
     fun deleteAccount(id: String) {
@@ -256,6 +256,14 @@ class AuthenticatorRepository(
             counter = account.counter
         )
     }
+
+    /** Serialize StateFlow refreshes and publish only the latest Room table snapshot. */
+    private suspend fun refreshAccountsSnapshot(): List<AuthenticatorAccount> =
+        accountsRefreshMutex.withLock {
+            dao.getAllSecretsList().map { it.toDomain() }.also { latest ->
+                _accounts.value = latest
+            }
+        }
 
     private suspend fun migrateLegacyPrefsIfNeeded() {
         val ctx = appContext ?: return
