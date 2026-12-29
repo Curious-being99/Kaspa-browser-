@@ -1,5 +1,7 @@
 package com.example.network.kaspa
 
+import com.example.network.CryptoUtils
+
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -942,6 +944,32 @@ object Kcc20IndexerClient {
         tokenList: Map<String, Kcc20TokenListEntry>
     ): List<Kcc20TransactionHistoryItem> {
         val cleanAddress = walletAddress.trim().lowercase()
+        val networkPrefix = cleanAddress.substringBefore(':').takeIf { it.isNotBlank() }
+            ?: "kaspa"
+
+        // Kascov movement owners may be covenant:<script-hash>, not wallet
+        // addresses. Convert only this explicitly typed P2SH owner form using
+        // Kaspa's canonical address codec. Never display arbitrary 32-byte IDs
+        // as addresses: their script type cannot be inferred from hex alone.
+        fun resolveOwnerAddress(rawOwner: String): String {
+            val owner = rawOwner.trim().lowercase()
+            if (owner.isBlank()) return ""
+            if (owner.startsWith("$networkPrefix:")) {
+                return owner.takeIf { CryptoUtils.isValidKaspaAddress(it, networkPrefix) }.orEmpty()
+            }
+            val covenantHash = owner.removePrefix("covenant:").removePrefix("0x")
+                .takeIf { owner.startsWith("covenant:") }
+            if (covenantHash != null && covenantHash.matches(HEX_64)) {
+                return runCatching {
+                    CryptoUtils.encodeP2shAddress(
+                        CryptoUtils.hexToBytes(covenantHash),
+                        prefix = networkPrefix
+                    )
+                }.getOrDefault("")
+            }
+            return ""
+        }
+
         val itemsByKey = LinkedHashMap<String, Kcc20TransactionHistoryItem>()
         val tradeTimeByTxId = HashMap<String, Long>()
 
@@ -1038,8 +1066,8 @@ object Kcc20IndexerClient {
                 operation = op,
                 amount = amountDouble,
                 amountRaw = exactRaw,
-                fromAddress = fromAddr,
-                toAddress = toAddr,
+                fromAddress = resolveOwnerAddress(fromAddr),
+                toAddress = resolveOwnerAddress(toAddr),
                 timestamp = ts,
                 status = status,
                 feeKas = 0.0001,
