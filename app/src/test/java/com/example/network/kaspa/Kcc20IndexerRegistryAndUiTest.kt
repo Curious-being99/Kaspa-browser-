@@ -397,13 +397,24 @@ class Kcc20IndexerRegistryAndUiTest {
         assertEquals(4.0, sendItem.amount, 0.0001)
         assertEquals(1765000008000L, sendItem.timestamp)
         assertEquals(mainnetAddr, sendItem.fromAddress)
-        assertEquals(otherPub, sendItem.toAddress)
+        assertEquals(
+            com.example.network.CryptoUtils.encodeRealKaspaAddress(
+                com.example.network.CryptoUtils.hexToBytes(otherPub), prefix = "kaspa"
+            ),
+            sendItem.toAddress
+        )
 
         val unlistedItem = history.first { it.txId == txRecvUnlisted }
         assertEquals("RECEIVE", unlistedItem.operation)
         assertEquals("", unlistedItem.ticker) // curated list does not have unlistedCov
         assertEquals("98765", unlistedItem.amountRaw)
         assertEquals(1765000005000L, unlistedItem.timestamp)
+        // P2PK movement owners must be rendered as checksummed Kaspa addresses,
+        // never as raw 32-byte hexadecimal keys.
+        assertTrue(unlistedItem.fromAddress.startsWith("kaspa:"))
+        assertTrue(unlistedItem.toAddress.startsWith("kaspa:"))
+        assertTrue(com.example.network.CryptoUtils.isValidKaspaAddress(unlistedItem.fromAddress))
+        assertTrue(com.example.network.CryptoUtils.isValidKaspaAddress(unlistedItem.toAddress))
     }
 
     @Test
