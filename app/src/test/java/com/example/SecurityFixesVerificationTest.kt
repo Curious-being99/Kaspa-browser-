@@ -398,7 +398,7 @@ class SecurityFixesVerificationTest {
             )
             assertTrue(webView.settings.userAgentString.contains("X11; Linux x86_64"))
             assertTrue(webView.settings.useWideViewPort)
-            assertTrue(webView.settings.loadWithOverviewMode)
+            assertTrue(!webView.settings.loadWithOverviewMode)
 
             com.example.network.KaspaPrivacyEngine.applyUserAgentAndMetadata(
                 webView.settings,
@@ -406,8 +406,9 @@ class SecurityFixesVerificationTest {
                 baseUa = baseUa
             )
             assertTrue(webView.settings.userAgentString.contains("Android"))
-            assertTrue(!webView.settings.useWideViewPort)
-            assertTrue(!webView.settings.loadWithOverviewMode)
+            // Keep wide viewport support enabled; overview scaling is mobile-only.
+            assertTrue(webView.settings.useWideViewPort)
+            assertTrue(webView.settings.loadWithOverviewMode)
         } finally {
             webView.destroy()
         }
