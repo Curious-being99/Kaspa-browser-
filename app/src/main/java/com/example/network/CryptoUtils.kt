@@ -2673,7 +2673,8 @@ object CryptoUtils {
         passphrase: String = "",
         encryptionKeyPhrase: String = "",
         accountType: String = "DECENTRALIZED_NATIVE",
-        requireUserAuth: Boolean = false
+        requireUserAuth: Boolean = false,
+        preserveExistingSeedCiphertext: Boolean = false
     ): com.example.data.AccountEntity {
         val plainMnemonic = seedMnemonic?.let { getDecryptedSeed(it, keyPhrase = encryptionKeyPhrase) } ?: generateMnemonic()
         val kaspaKey = deriveKaspaKeyPair(plainMnemonic, prefix = networkPrefix, passphrase = passphrase, isAuthorizedMigration = true)
@@ -2686,11 +2687,21 @@ object CryptoUtils {
         val handle = customHandle?.trim()?.ifBlank { null }
             ?: "Kaspa Account (${kaspaKey.kaspaAddress.takeLast(6)})"
 
-        val encryptedMnemonic = encryptAes256(
-            plainMnemonic,
-            keyPhrase = encryptionKeyPhrase,
-            requireUserAuth = requireUserAuth
-        )
+        // Startup identity repair must not migrate or rotate an existing wallet's
+        // encryption key. Preserve its exact ciphertext; only new/imported wallets
+        // and explicit user-requested key changes may create new ciphertext.
+        val encryptedMnemonic = if (preserveExistingSeedCiphertext) {
+            require(!seedMnemonic.isNullOrBlank()) {
+                "An existing encrypted wallet seed is required when preserving its ciphertext."
+            }
+            seedMnemonic
+        } else {
+            encryptAes256(
+                plainMnemonic,
+                keyPhrase = encryptionKeyPhrase,
+                requireUserAuth = requireUserAuth
+            )
+        }
 
         val zkProof = com.example.network.zk.ZkProofEngine.generateZkProof(
             privateKey = kaspaKey.privateKey,
