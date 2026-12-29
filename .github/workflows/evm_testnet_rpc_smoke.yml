@@ -18,6 +18,11 @@ jobs:
     name: Verify ${{ matrix.network }} Testnet RPC
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # Kasplex's public testnet endpoint currently presents a TLS certificate for
+    # the wrong hostname. Keep its smoke test visible, but do not block unrelated
+    # PR builds on this upstream certificate outage. The step still fails and is
+    # reported as a warning; TLS verification remains enabled.
+    continue-on-error: ${{ matrix.network == 'Kasplex Testnet' }}
     strategy:
       fail-fast: false
       matrix:
