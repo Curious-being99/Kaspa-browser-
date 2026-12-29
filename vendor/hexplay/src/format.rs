@@ -5,8 +5,8 @@ use std::io::IsTerminal;
 
 use termcolor::{BufferWriter, Buffer, Color, ColorChoice, WriteColor};
 
-use color::{Spec, Colors, ColorRange, ColorlessString};
-use byte_mapping;
+use crate::color::{Spec, Colors, ColorRange, ColorlessString};
+use crate::byte_mapping;
 
 /// The HexView struct represents the configuration of how to display the data.
 pub struct HexView<'a> {
