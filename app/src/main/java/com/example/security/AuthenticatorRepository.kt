@@ -240,7 +240,7 @@ class AuthenticatorRepository(
     suspend fun deleteSiteSecretsSuspend(siteUrlOrHost: String) = withContext(Dispatchers.IO) {
         val (siteHost, _) = normalizeSiteScope(siteUrlOrHost, fallbackLabel = siteUrlOrHost)
         dao.deleteBySiteHost(siteHost)
-        _accounts.value = dao.getAllSecretsList().map { it.toDomain() }
+        refreshAccountsSnapshot()
     }
 
     fun buildShareableUri(account: AuthenticatorAccount): String? {
