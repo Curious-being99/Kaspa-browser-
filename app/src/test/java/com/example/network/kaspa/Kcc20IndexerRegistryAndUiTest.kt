@@ -543,7 +543,7 @@ class Kcc20IndexerRegistryAndUiTest {
     }
 
     @Test
-    fun historyCardUiRendersOutgoingSignUnlistedBaseUnitsAndCuratedAmounts() {
+    fun historyCardUiRendersOutgoingSignUnlistedRawAmountAndCuratedAmounts() {
         val tx1 = "1111111111111111111111111111111111111111111111111111111111111111"
         val tx2 = "2222222222222222222222222222222222222222222222222222222222222222"
         val sendKb = Kcc20TransactionHistoryItem(
@@ -589,7 +589,7 @@ class Kcc20IndexerRegistryAndUiTest {
 
         composeRule.onNodeWithTag("kcc20_tx_item_${tx2.take(8)}").assertIsDisplayed()
         composeRule.onNodeWithText("RECEIVE Unknown token abcdef12", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("+98765 base units", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("+98765", useUnmergedTree = true).assertIsDisplayed()
     }
 
     @Test
