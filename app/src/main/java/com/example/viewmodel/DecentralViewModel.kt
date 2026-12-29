@@ -3029,7 +3029,8 @@ class DecentralViewModel(
                                 networkPrefix = existingNetworkPrefix,
                                 passphrase = passphrase,
                                 accountType = acc.accountType,
-                                requireUserAuth = CryptoUtils.isAuthBoundKeystoreCiphertext(acc.seedPhrase)
+                                requireUserAuth = CryptoUtils.isAuthBoundKeystoreCiphertext(acc.seedPhrase),
+                                preserveExistingSeedCiphertext = true
                             ).copy(
                                 seedPhrase = acc.seedPhrase,
                                 isActive = acc.isActive,
