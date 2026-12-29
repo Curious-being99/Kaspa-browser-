@@ -144,7 +144,11 @@ data class Kcc20WalletToken(
     val isGraduated: Boolean = false,
     val outpoints: List<String> = emptyList(),
     val coins: List<Kcc20TokenCoin> = emptyList(),
-    val isKnownToken: Boolean = true
+    val isKnownToken: Boolean = true,
+    /** Only true when precision is supplied by the covenant-ID keyed trusted registry. */
+    val decimalsVerified: Boolean = isKnownToken,
+    /** Precision may be shown as an untrusted indexer claim, but never authorizes signing. */
+    val decimalsAvailable: Boolean = true
 ) {
     val balanceFormatted: String
         get() {
@@ -171,11 +175,11 @@ class Kcc20KasivoService(
 ) {
 
     companion object {
-        const val KASCOV_PRIMARY_BASE = "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20"
+        const val KCC20_PRIMARY_BASE = Kcc20IndexerConfig.KASVIO_PRIMARY_API_V4
 
         val KASCOV_ENDPOINTS = listOf(
-            "${Kcc20IndexerConfig.INDEXER_BASE_URL}/v1/kcc20",
-            "https://api.kaspa.org"
+            KCC20_PRIMARY_BASE,
+            Kcc20IndexerConfig.INDEXER_BASE_URL
         )
 
         // Well-known KCC-20 Kaspa Covenant Token Definitions
@@ -1239,6 +1243,18 @@ class Kcc20KasivoService(
                                         null
                                     } ?: return@withPermit null
 
+                                    // The native Rust verifier independently authenticates the
+                                    // pinned reference artifact and its KIP-20 family identity.
+                                    // Other compiled families remain on their existing verifier
+                                    // until their bytecode is pinned in the Rust crate as well.
+                                    if (verified.templateKind == Kcc20ReferenceProtocol.TemplateKind.REFERENCE) {
+                                        com.example.network.CryptoUtils.verifyKcc20ReferenceCellNative(
+                                            verified.program,
+                                            KbKcc20ScriptCodec.hexToBytes(Kcc20ReferenceProtocol.p2shScript(verified.program)),
+                                            KbKcc20ScriptCodec.hexToBytes(tokenId)
+                                        )
+                                    }
+
                                     if (verified.state.ownerScheme != 0x00 ||
                                         verified.state.borrowScheme != 0 ||
                                         !verified.state.extensionCommitment.all { it == 0.toByte() } ||
@@ -1436,6 +1452,13 @@ class Kcc20KasivoService(
                                 msg?.let { diagnosticReasons?.add(it) }
                                 null
                             } ?: return@withPermit null
+                            if (verified.templateKind == Kcc20ReferenceProtocol.TemplateKind.REFERENCE) {
+                                com.example.network.CryptoUtils.verifyKcc20ReferenceCellNative(
+                                    verified.program,
+                                    KbKcc20ScriptCodec.hexToBytes(Kcc20ReferenceProtocol.p2shScript(verified.program)),
+                                    KbKcc20ScriptCodec.hexToBytes(cleanTokenId)
+                                )
+                            }
                             if (verified.state.ownerScheme != 0x00 ||
                                 verified.state.borrowScheme != 0 ||
                                 !verified.state.extensionCommitment.all { it == 0.toByte() } ||

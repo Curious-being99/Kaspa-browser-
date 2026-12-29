@@ -160,6 +160,22 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
+      - name: Verify or sync Cargo.lock with workspace manifests
+        shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1 || ! grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock; then
+            if [ "$REF_TYPE" = "tag" ]; then
+              echo "::error::Cargo.lock is out of sync on a release tag. Commit the regenerated Cargo.lock first."
+              exit 1
+            fi
+            echo "::warning::Cargo.lock is out of sync with workspace manifests; regenerating for this build. Run 'Regenerate and verify Rust security dependencies' to commit the updated Cargo.lock."
+            cargo metadata --format-version 1 > /dev/null
+            grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          fi
+
       - name: Run wallet signer Rust tests
         run: cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
 
@@ -311,7 +327,20 @@ jobs:
             # Remove sensitive keystore from disk
             rm -f "${GITHUB_WORKSPACE}/release.keystore"
           else
-            echo "=== Building Unsigned Release APK (no release signing secrets configured) ==="
+            echo "=== Building Unsigned Release APK ==="
+            keytool -genkey -v \
+              -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" \
+              -alias upload \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 1 \
+              -storepass \
+              -keypass  \
+              -dname "CN=Temporary, OU=Temp, O=Temp, L=Temp, S=Temp, C=US"
+
+            export STORE_PASSWORD=temp1234
+            export KEY_PASSWORD=temp1234
+
             $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
 
             RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
@@ -329,9 +358,11 @@ jobs:
             done
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-          fi
+            zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true
 
+            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
+            rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+          fi
 
       - name: Generate and verify APK SHA-256 checksums
         run: |

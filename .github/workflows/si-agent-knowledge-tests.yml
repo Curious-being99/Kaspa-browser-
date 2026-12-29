@@ -59,19 +59,40 @@ jobs:
 
       - name: Build native Rust wallet signer for JVM tests
         shell: bash
+        env:
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/26.3.11579264"
           export CARGO_NDK_ANDROID_PLATFORM=24
+
+          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1 || ! grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock; then
+            if [ "$REF_TYPE" = "tag" ]; then
+              echo "::error::Cargo.lock is out of sync on a release tag. Commit the regenerated Cargo.lock first."
+              exit 1
+            fi
+            echo "::warning::Cargo.lock is out of sync with workspace manifests; regenerating for this build. Run 'Regenerate and verify Rust security dependencies' to commit the updated Cargo.lock."
+            cargo metadata --format-version 1 > /dev/null
+            grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          fi
 
           cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
 
           cargo build --release --target x86_64-unknown-linux-gnu --locked \
             --manifest-path kaspawallet-signer/Cargo.toml
 
-          HOST_SIGNER="target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
-          test -s "$HOST_SIGNER"
-          file "$HOST_SIGNER"
+          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          HOST_SIGNER_SOURCE="$CARGO_TARGET_DIR_RESOLVED/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+          test -s "$HOST_SIGNER_SOURCE" || {
+            echo "::error::Cargo completed but the host signer artifact is missing at $HOST_SIGNER_SOURCE"
+            find "$CARGO_TARGET_DIR_RESOLVED" -type f -name 'libkaspawallet_signer.so' -print
+            exit 1
+          }
+          HOST_SIGNER_DEST="app/build/testRustJniLibs/linux-x86_64/libkaspawallet_signer.so"
+          install -D -m 755 "$HOST_SIGNER_SOURCE" "$HOST_SIGNER_DEST"
+          test -s "$HOST_SIGNER_DEST"
+          echo "Staged freshly-built host signer: $HOST_SIGNER_DEST"
+          file "$HOST_SIGNER_DEST"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6

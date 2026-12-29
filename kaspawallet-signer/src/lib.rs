@@ -1,10 +1,20 @@
+pub mod kcc20;
+pub mod kaa;
+pub mod native_wallet;
+pub mod native_signer;
+pub mod utxo_pagination;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use hmac::{Hmac, Mac};
+use kaspa_hashes::{Hasher, TransactionSigningHashECDSA};
+use crate::native_signer::NativeKaspaSigner;
+use kaspa_wallet_core::tx::mass::calc_minimum_required_transaction_relay_fee;
 use jni::objects::{JByteArray, JClass, JString};
-use jni::sys::{jboolean, jbyteArray, jlong, jstring, JNI_FALSE, JNI_TRUE};
+use jni::sys::{jboolean, jbyteArray, jdouble, jlong, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::AffineCoordinates;
@@ -14,6 +24,14 @@ use sha2::Sha512;
 use sha3::{Digest, Keccak256};
 use unicode_normalization::UnicodeNormalization;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
+
+#[cfg(target_os = "android")]
+#[jni22::jni_mangle("com.example.network.NativeWalletSignerLibrary")]
+pub fn nativeInitializeRustlsVerifier<'caller>(mut unowned_env: jni22::EnvUnowned<'caller>, _class: jni22::objects::JClass<'caller>, context: jni22::objects::JObject<'caller>) {
+    use jni22::errors::ThrowRuntimeExAndDefault;
+    unowned_env.with_env(|env| rustls_platform_verifier::android::init_with_env(env, context)).resolve::<ThrowRuntimeExAndDefault>();
+}
+
 
 type HmacSha512 = Hmac<Sha512>;
 
@@ -71,6 +89,28 @@ static SESSIONS: OnceLock<Mutex<HashMap<i64, EphemeralSession>>> = OnceLock::new
 
 fn session_store() -> &'static Mutex<HashMap<i64, EphemeralSession>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Construct the official Generator SignerT adapter from a live native session.
+/// Private key bytes never cross the Rust boundary.
+pub fn signer_from_session(handle: i64) -> Result<NativeKaspaSigner, &'static str> {
+    let store = session_store().lock().map_err(|_| "Native signer session store is unavailable")?;
+    let session = store.get(&handle).ok_or("Native signer session is missing or expired")?;
+    if session.created_at.elapsed() >= SESSION_TTL {
+        drop(store);
+        close_session(handle);
+        return Err("Native signing session has expired");
+    }
+    match &session.kind {
+        SessionKind::Kaspa { scalar, address, .. } => {
+            let parsed_address = kaspa_addresses::Address::try_from(address.as_str())
+                .map_err(|_| "Native signing session contains an invalid Kaspa address")?;
+            let mut key = Zeroizing::new([0u8; 32]);
+            key.copy_from_slice(&scalar.0);
+            Ok(NativeKaspaSigner::new(parsed_address, *key))
+        }
+        SessionKind::Evm { .. } => Err("EVM session cannot sign a Kaspa transaction"),
+    }
 }
 
 fn next_session_handle() -> Result<i64, &'static str> {
@@ -594,6 +634,64 @@ pub fn kaspa_sign_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'sta
     Ok(bytes_to_hex_lower(&sig_bytes))
 }
 
+/// Return the compressed SEC1 public key for the active Kaspa signing session.
+/// This is used only by KCC-2 p2pkh-ecdsa/v1 witness construction.
+pub fn kaspa_compressed_ecdsa_public_key(handle: i64) -> Result<String, &'static str> {
+    use secp256k1::{PublicKey, SecretKey};
+    let mut store = session_store().lock().map_err(|_| "Native signing store lock poisoned")?;
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => return Err(if had_handle {
+            "Ephemeral signing session has expired and been scrubbed"
+        } else {
+            "Ephemeral signing session has already been closed and scrubbed"
+        }),
+    };
+    let scalar = match &session.kind {
+        SessionKind::Kaspa { scalar, .. } => &scalar.0,
+        SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
+    };
+    let secret = SecretKey::from_slice(scalar).map_err(|_| "Invalid native ECDSA private scalar")?;
+    let public = PublicKey::from_secret_key(secp256k1::SECP256K1, &secret);
+    Ok(bytes_to_hex_lower(&public.serialize()))
+}
+
+/// Sign a 32-byte KCC-2 ECDSA transaction sighash with the active native key.
+/// Returns compact r||s (64 bytes); caller appends the KCC-2 SIGHASH_ALL byte.
+pub fn kaspa_sign_ecdsa_sighash(handle: i64, sighash32: &[u8]) -> Result<String, &'static str> {
+    use secp256k1::{Message, SecretKey};
+    if sighash32.len() != 32 {
+        return Err("ECDSA sighash must be exactly 32 bytes");
+    }
+    let mut store = session_store().lock().map_err(|_| "Native signing store lock poisoned")?;
+    let had_handle = store.contains_key(&handle);
+    prune_expired_sessions(&mut store);
+    let session = match store.get(&handle) {
+        Some(session) => session,
+        None => return Err(if had_handle {
+            "Ephemeral signing session has expired and been scrubbed"
+        } else {
+            "Ephemeral signing session has already been closed and scrubbed"
+        }),
+    };
+    let scalar = match &session.kind {
+        SessionKind::Kaspa { scalar, .. } => &scalar.0,
+        SessionKind::Evm { .. } => return Err("Handle does not refer to a Kaspa signing session"),
+    };
+    let secret = SecretKey::from_slice(scalar).map_err(|_| "Invalid native ECDSA private scalar")?;
+    // Rusty-Kaspa ECDSA signing hashes are domain-separated from Schnorr:
+    // TransactionSigningHashECDSA(SchnorrTransactionSigningHash).
+    let ecdsa_digest: [u8; 32] = TransactionSigningHashECDSA::hash(sighash32).into();
+    let message = Message::from_digest_slice(&ecdsa_digest).map_err(|_| "Invalid ECDSA sighash")?;
+    let signature = secp256k1::SECP256K1.sign_ecdsa(&message, &secret);
+    let compact = signature.serialize_compact();
+    let verified = secp256k1::SECP256K1.verify_ecdsa(&message, &signature, &secret.public_key(secp256k1::SECP256K1));
+    verified.map_err(|_| "Local ECDSA signature self-verification failed")?;
+    Ok(bytes_to_hex_lower(&compact))
+}
+
 pub fn kaspa_sign_personal_message(handle: i64, message: &[u8]) -> Result<String, &'static str> {
     if message.len() > 1_048_576 {
         return Err("Personal message exceeds maximum length");
@@ -677,7 +775,10 @@ pub fn close_session(handle: i64) -> bool {
         Ok(Zeroizing::new(owned))
     }
 
-    fn jni_result_string(env: &mut JNIEnv, res: Result<String, &str>) -> jstring {
+    fn jni_result_string<E: std::fmt::Display>(
+        env: &mut JNIEnv,
+        res: std::result::Result<String, E>,
+    ) -> jstring {
         let text = match res {
             Ok(payload) => format!("OK:{}", payload),
             Err(msg) => format!("ERR:{}", msg),
@@ -687,7 +788,22 @@ pub fn close_session(handle: i64) -> bool {
             .unwrap_or(std::ptr::null_mut())
     }
 
-    #[no_mangle]
+    /// Rusty-Kaspa v2.3.0 relay-fee floor for an already-computed consensus mass.
+    /// Returns -1 for invalid input or an unrepresentable result.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaMinimumRelayFeeForMass(
+        _env: JNIEnv,
+        _class: JClass,
+        mass: jlong,
+    ) -> jlong {
+        if mass < 0 {
+            return -1;
+        }
+        let fee = calc_minimum_required_transaction_relay_fee(mass as u64);
+        jlong::try_from(fee).unwrap_or(-1)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDeriveKaspaPublicIdentity(
         mut env: JNIEnv,
         _class: JClass,
@@ -716,7 +832,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeOpenKaspaSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -751,7 +867,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignSighash(
         mut env: JNIEnv,
         _class: JClass,
@@ -769,7 +885,33 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaCompressedEcdsaPublicKey(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+    ) -> jstring {
+        jni_result_string(&mut env, kaspa_compressed_ecdsa_public_key(handle as i64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignEcdsaSighash(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        sighash32: JByteArray,
+    ) -> jstring {
+        if sighash32.is_null() {
+            return jni_result_string(&mut env, Err("ECDSA sighash cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&sighash32) {
+            Ok(value) => Zeroizing::new(value),
+            Err(_) => return jni_result_string(&mut env, Err("Unable to read ECDSA sighash")),
+        };
+        jni_result_string(&mut env, kaspa_sign_ecdsa_sighash(handle as i64, &bytes))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeKaspaSignPersonalMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -787,7 +929,432 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrewarmKaspaTransferSession(
+        mut env: JNIEnv,
+        _class: JClass,
+        network_id: JString,
+        sender_address: JString,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string for prewarm")),
+        };
+        let sender_address: String = match env.get_string(&sender_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid sender address JNI string for prewarm")),
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            crate::native_wallet::prewarm_transfer_session(&network_id, &sender_address)
+                .map(|_| "READY".to_string())
+        }))
+        .unwrap_or_else(|_| Err("Native Kaspa session prewarm panicked".to_string()));
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        recipient: JString,
+        amount_sompi: jlong,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        if amount_sompi <= 0 {
+            return jni_result_string(&mut env, Err("Transfer amount must be positive"));
+        }
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        // A Rust panic must never unwind across the JNI ABI: doing so aborts
+        // the Android process and looks like an unexplained force-close. Convert
+        // any panic from the native generator/RPC stack into a normal send error.
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            match signer_from_session(handle as i64) {
+                Ok(signer) => crate::native_wallet::generate_and_submit(
+                    signer,
+                    &network_id,
+                    &recipient,
+                    amount_sompi as u64,
+                    fee_rate as f64,
+                )
+                .map(|(txid, fees, mass)| format!("{txid}|{fees}|{mass}")),
+                Err(error) => Err(error.to_string()),
+            }
+        }))
+        .unwrap_or_else(|payload| {
+            // Preserve the panic's actual diagnostic. Hiding it behind a generic
+            // "internal panic" made RPC, generator and signer faults indistinguishable.
+            let detail = payload.downcast_ref::<&str>()
+                .map(|message| (*message).to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "non-string panic payload".to_string());
+            Err(format!(
+                "Native Kaspa transaction pipeline panicked: {detail}. No success was reported; check transaction history before retrying."
+            ))
+        });
+        jni_result_string(&mut env, result)
+    }
+
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCompoundKaspaUtxos(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid network id JNI string")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::compound_and_submit(signer, &network_id, fee_rate as f64)
+                .map(|(txid, fees, mass, inputs, output_sompi)| format!("{txid}|{fees}|{mass}|{inputs}|{output_sompi}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareFullBalanceTransfer(
+        mut env: JNIEnv, _class: JClass, handle: jlong,
+        network_id: JString, recipient: JString, fee_rate: jdouble,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid network id")),
+        };
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid recipient address")),
+        };
+        if !fee_rate.is_finite() || fee_rate <= 0.0 {
+            return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
+        }
+        let result = match signer_from_session(handle as i64) {
+            Ok(signer) => crate::native_wallet::prepare_full_balance(signer, &network_id, &recipient, fee_rate as f64)
+                .map(|(id, txid, amount, fees, mass, inputs)| format!("{id}|{txid}|{amount}|{fees}|{mass}|{inputs}")),
+            Err(error) => Err(error.to_string()),
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSubmitPreparedFullBalance(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        jni_result_string(&mut env, crate::native_wallet::submit_prepared_full_balance(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedFullBalance(
+        _env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jboolean {
+        match crate::native_wallet::cancel_prepared_full_balance(prepared_id as u64) {
+            Ok(()) => JNI_TRUE,
+            Err(_) => JNI_FALSE,
+        }
+    }
+
+    /// End-to-end KCC-20 prepare: discover once, authenticate every supplied
+    /// candidate outpoint through that discovery's retained node client, then
+    /// construct/sign/register using that same discovery session. Rows are
+    /// Candidate rows: txid|index|programHex. Continuation rows:
+    /// state112ByteHex|tokenOutputSompi. Inputs and outputs are independent lists.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20(
+        mut env: JNIEnv, _class: JClass, handle: jlong,
+        network_id: JString, token_cell_addresses: JString, family_id: JByteArray,
+        minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
+        candidates: JString, successor_outputs: JString,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network id")),
+        };
+        let token_cell_addresses: String = match env.get_string(&token_cell_addresses) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell-address list")),
+        };
+        let candidates: String = match env.get_string(&candidates) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 candidate payload")),
+        };
+        let successor_outputs: String = match env.get_string(&successor_outputs) {
+            Ok(v) => v.into(), Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 continuation-output payload")),
+        };
+        if minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
+            return jni_result_string(&mut env, Err("KCC-20 funding reserve and fee rate must be positive"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(v) if v.len() == 32 => v,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family id")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        fn decode_hex(value: &str, field: &str) -> Result<Vec<u8>, String> {
+            if value.is_empty() || value.len() % 2 != 0 {
+                return Err(format!("Invalid {field} hex length"));
+            }
+            let mut out = Vec::with_capacity(value.len() / 2);
+            for i in (0..value.len()).step_by(2) {
+                out.push(u8::from_str_radix(&value[i..i + 2], 16)
+                    .map_err(|_| format!("Invalid {field} hex encoding"))?);
+            }
+            Ok(out)
+        }
+        let result = match crate::native_wallet::discover_kcc20_spend_inputs(
+            &signer, &network_id, &token_cell_addresses, family_hash,
+            minimum_funding_sompi as u64,
+        ) {
+            Err(error) => Err(error),
+            Ok(discovery) => {
+                let authenticated_result = (|| -> Result<_, String> {
+                    let mut authenticated = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 4 {
+                            return Err("Candidate row must contain txid, index, cell address and reference program".into());
+                        }
+                        let index: u32 = fields[1].parse()
+                            .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
+                        if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
+                            return Err("Duplicate KCC-20 candidate outpoint".into());
+                        }
+                        let program = decode_hex(fields[3], "reference program")?;
+                        authenticated.push(discovery.authenticate_reference_cell(
+                            fields[2], fields[0], index, program, family_hash,
+                        )?);
+                    }
+                    let mut next_states = Vec::new();
+                    let mut output_values = Vec::new();
+                    for row in successor_outputs.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 2 {
+                            return Err("Continuation row must contain state112ByteHex and tokenOutputSompi".into());
+                        }
+                        let state_bytes = decode_hex(fields[0], "successor state")?;
+                        next_states.push(crate::kcc20::decode_state(&state_bytes)
+                            .map_err(|e| format!("Invalid successor KCC-20 state: {e:?}"))?);
+                        output_values.push(fields[1].parse::<u64>()
+                            .map_err(|_| "Invalid KCC-20 token output KAS value".to_string())?);
+                    }
+                    if authenticated.is_empty() || next_states.is_empty() || next_states.len() != output_values.len() {
+                        return Err("KCC-20 inputs and continuation outputs must both be non-empty and output rows complete".into());
+                    }
+                    let change_script = discovery.inputs.iter()
+                        .find(|candidate| !candidate.is_token_cell)
+                        .map(|candidate| candidate.input.entry.script_public_key.clone())
+                        .ok_or_else(|| "Node discovery returned no ordinary funding input for change".to_string())?;
+                    let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
+                    Ok((authenticated, next_states, output_values, change_script, params))
+                })();
+                match authenticated_result {
+                    Err(error) => {
+                        Err(error)
+                    }
+                    Ok((authenticated, next_states, output_values, change_script, params)) => {
+                        crate::native_wallet::prepare_node_selected_kcc20_reference_transfer_from_discovery(
+                            &signer, &token_cell_addresses, family_hash,
+                            minimum_funding_sompi as u64, discovery, &authenticated,
+                            &next_states, &output_values, change_script,
+                            fee_rate_sompi_per_gram as u64, &params,
+                        ).map(|(prepared_id, txid, fee, mass)| format!("{prepared_id}|{txid}|{fee}|{mass}"))
+                    }
+                }
+            }
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    /// Prepare a borrowed receive. The explicit leader outpoint selects the
+    /// recipient's pre-existing token cell; borrow_handle is a native signer
+    /// session for schemes 0x02/0x03 (zero for threshold scheme 0x01).
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativePrepareKcc20Borrow(
+        mut env: JNIEnv, _class: JClass, handle: jlong, borrow_handle: jlong,
+        network_id: JString, token_cell_addresses: JString, family_id: JByteArray,
+        minimum_funding_sompi: jlong, fee_rate_sompi_per_gram: jlong,
+        candidates: JString, successor_outputs: JString,
+        leader_outpoint: JString, next_borrow_guard_hex: JString,
+    ) -> jstring {
+        let read_string = |env: &mut JNIEnv, value: &JString, field: &'static str|
+            -> std::result::Result<String, String> {
+            env.get_string(value).map(|v| v.into())
+                .map_err(|_| format!("Invalid KCC-20 {field}"))
+        };
+        let network_id = match read_string(&mut env, &network_id, "network id") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let token_cell_addresses = match read_string(&mut env, &token_cell_addresses, "cell-address list") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let candidates = match read_string(&mut env, &candidates, "candidate payload") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let successor_outputs = match read_string(&mut env, &successor_outputs, "continuation-output payload") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let leader_outpoint = match read_string(&mut env, &leader_outpoint, "borrow leader outpoint") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let next_borrow_guard_hex = match read_string(&mut env, &next_borrow_guard_hex, "next borrow guard") {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        if handle <= 0 || borrow_handle < 0 || minimum_funding_sompi <= 0 || fee_rate_sompi_per_gram <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 borrow signer handle, funding reserve, or fee rate"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(v) if v.len() == 32 => v,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family id")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(v) => v, Err(e) => return jni_result_string(&mut env, Err(e)),
+        };
+        let borrow_signer = if borrow_handle > 0 {
+            match signer_from_session(borrow_handle as i64) {
+                Ok(v) => Some(v), Err(e) => return jni_result_string(&mut env, Err(e)),
+            }
+        } else { None };
+        fn decode_hex_borrow(value: &str, field: &str) -> Result<Vec<u8>, String> {
+            if value.len() % 2 != 0 { return Err(format!("Invalid {field} hex length")); }
+            let mut out = Vec::with_capacity(value.len() / 2);
+            for i in (0..value.len()).step_by(2) {
+                out.push(u8::from_str_radix(&value[i..i + 2], 16)
+                    .map_err(|_| format!("Invalid {field} hex encoding"))?);
+            }
+            Ok(out)
+        }
+        let leader_fields: Vec<_> = leader_outpoint.split('|').collect();
+        if leader_fields.len() != 2 {
+            return jni_result_string(&mut env, Err("Borrow leader must be identified by txid|outputIndex"));
+        }
+        let leader_index = match leader_fields[1].parse::<u32>() {
+            Ok(v) => v, Err(_) => return jni_result_string(&mut env, Err("Invalid borrow leader output index")),
+        };
+        let next_guard_bytes = if next_borrow_guard_hex.is_empty() {
+            None
+        } else {
+            match decode_hex_borrow(&next_borrow_guard_hex, "next borrow guard") {
+                Ok(bytes) if bytes.len() == 32 => Some(bytes),
+                _ => return jni_result_string(&mut env, Err("Next borrow guard must be empty or exactly 32 bytes")),
+            }
+        };
+        let next_guard: Option<[u8; 32]> = next_guard_bytes.map(|v| {
+            v.as_slice().try_into().expect("validated 32-byte next guard")
+        });
+        let result = match crate::native_wallet::discover_kcc20_spend_inputs(
+            &signer, &network_id, &token_cell_addresses, family_hash,
+            minimum_funding_sompi as u64,
+        ) {
+            Err(error) => Err(error),
+            Ok(discovery) => {
+                let prepared = (|| -> Result<String, String> {
+                    let mut authenticated = Vec::new();
+                    let mut seen = std::collections::HashSet::new();
+                    for row in candidates.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 4 {
+                            return Err("Borrow candidate row must contain txid, index, cell address and program".into());
+                        }
+                        let index = fields[1].parse::<u32>()
+                            .map_err(|_| "Invalid KCC-20 candidate output index".to_string())?;
+                        if !seen.insert((fields[0].to_ascii_lowercase(), index)) {
+                            return Err("Duplicate KCC-20 candidate outpoint".into());
+                        }
+                        let program = decode_hex_borrow(fields[3], "reference program")?;
+                        authenticated.push(discovery.authenticate_reference_cell(
+                            fields[2], fields[0], index, program, family_hash,
+                        )?);
+                    }
+                    let leader_position = authenticated.iter().position(|cell| {
+                        cell.outpoint.transaction_id.to_string().eq_ignore_ascii_case(leader_fields[0])
+                            && cell.outpoint.index == leader_index
+                    }).ok_or_else(|| "Explicit borrow leader is not among the authenticated candidate cells".to_string())?;
+                    authenticated.swap(0, leader_position);
+
+                    let mut next_states = Vec::new();
+                    let mut output_values = Vec::new();
+                    for row in successor_outputs.lines().filter(|line| !line.trim().is_empty()) {
+                        let fields: Vec<_> = row.split('|').collect();
+                        if fields.len() != 2 {
+                            return Err("Continuation row must contain state112ByteHex|tokenOutputSompi".into());
+                        }
+                        let bytes = decode_hex_borrow(fields[0], "successor state")?;
+                        next_states.push(crate::kcc20::decode_state(&bytes)
+                            .map_err(|e| format!("Invalid successor state: {e:?}"))?);
+                        output_values.push(fields[1].parse::<u64>()
+                            .map_err(|_| "Invalid token output KAS value".to_string())?);
+                    }
+                    if next_states.is_empty() || next_states.len() != output_values.len() {
+                        return Err("Borrow continuation outputs must be non-empty and complete".into());
+                    }
+                    let change_script = discovery.inputs.iter().find(|candidate| !candidate.is_token_cell)
+                        .map(|candidate| candidate.input.entry.script_public_key.clone())
+                        .ok_or_else(|| "No ordinary funding input available for change".to_string())?;
+                    let params = kaspa_consensus_core::config::params::Params::from(discovery.network_id);
+                    crate::native_wallet::prepare_node_selected_kcc20_borrow_transfer_from_discovery(
+                        &signer, borrow_signer.as_ref(), &token_cell_addresses, family_hash,
+                        minimum_funding_sompi as u64, discovery, &authenticated,
+                        &next_states, &output_values, next_guard, change_script,
+                        fee_rate_sompi_per_gram as u64, &params,
+                    ).map(|(id, txid, fee, mass)| format!("{id}|{txid}|{fee}|{mass}"))
+                })();
+                prepared
+            }
+        };
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeReviewPreparedKcc20(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        if prepared_id <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 prepared-session ID"));
+        }
+        jni_result_string(&mut env, crate::native_wallet::review_prepared_kcc20(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeSubmitPreparedKcc20(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        if prepared_id <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 prepared-session ID"));
+        }
+        jni_result_string(&mut env, crate::native_wallet::submit_prepared_kcc20(prepared_id as u64))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCancelPreparedKcc20(
+        mut env: JNIEnv, _class: JClass, prepared_id: jlong,
+    ) -> jstring {
+        if prepared_id <= 0 {
+            return jni_result_string(&mut env, Err("Invalid KCC-20 prepared-session ID"));
+        }
+        jni_result_string(&mut env, crate::native_wallet::cancel_prepared_kcc20(prepared_id as u64).map(|_| "CANCELLED".to_string()))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeCloseSigningSession(
         _env: JNIEnv,
         _class: JClass,
@@ -800,7 +1367,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeDeriveEvmAddress(
         mut env: JNIEnv,
         _class: JClass,
@@ -820,7 +1387,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeOpenEvmSigningSession(
         mut env: JNIEnv,
         _class: JClass,
@@ -847,7 +1414,7 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, res)
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignPrefixedMessage(
         mut env: JNIEnv,
         _class: JClass,
@@ -877,7 +1444,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeEvmSignRawHash(
         mut env: JNIEnv,
         _class: JClass,
@@ -907,7 +1474,7 @@ pub fn close_session(handle: i64) -> bool {
         }
     }
 
-    #[no_mangle]
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_dapp_EvmWalletEngine_nativeCloseEvmSigningSession(
         _env: JNIEnv,
         _class: JClass,
@@ -918,6 +1485,197 @@ pub fn close_session(handle: i64) -> bool {
         } else {
             JNI_FALSE
         }
+    }
+
+
+    /// Decode the canonical 112-byte KCC-20 state record in native Rust.
+    /// Kotlin receives validated fields only; it never interprets covenant bytes.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDecodeKcc20State(
+        mut env: JNIEnv,
+        _class: JClass,
+        encoded_state: JByteArray,
+    ) -> jstring {
+        if encoded_state.is_null() {
+            return jni_result_string(&mut env, Err("KCC-20 state bytes cannot be null"));
+        }
+        let bytes = match env.convert_byte_array(&encoded_state) {
+            Ok(value) => value,
+            Err(_) => return jni_result_string(&mut env, Err("Unable to read KCC-20 state bytes")),
+        };
+        let result = crate::kcc20::decode_state(&bytes)
+            .map(|state| format!(
+                "{}|{}|{}|{}|{}|{}",
+                state.amount,
+                bytes_to_hex_lower(&state.owner),
+                state.owner_scheme,
+                state.borrow_scheme,
+                bytes_to_hex_lower(&state.borrow_guard),
+                bytes_to_hex_lower(&state.extension_commitment),
+            ))
+            .map_err(|error| format!("Invalid KCC-20 state: {error:?}"));
+        jni_result_string(&mut env, result)
+    }
+
+    /// Native KCC-20 reference-cell verification. Kotlin supplies only the
+    /// candidate redeem program, node-returned P2SH script and covenant ID;
+    /// private signing material never crosses this interface.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeVerifyKcc20ReferenceCell(
+        mut env: JNIEnv,
+        _class: JClass,
+        program: JByteArray,
+        script_public_key: JByteArray,
+        family_id: JByteArray,
+    ) -> jstring {
+        let read = |env: &JNIEnv, array: &JByteArray| -> std::result::Result<Vec<u8>, &'static str> {
+            if array.is_null() { return Err("KCC-20 verification argument is null"); }
+            env.convert_byte_array(array).map_err(|_| "Failed to read KCC-20 verification bytes")
+        };
+        let program = match read(&env, &program) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let script = match read(&env, &script_public_key) {
+            Ok(value) => value,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let family = match read(&env, &family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family ID")
+        );
+        let spk = kaspa_consensus_core::tx::ScriptPublicKey::new(0, script.into());
+        let node_entry = kaspa_consensus_core::utxo::utxo_entry::UtxoEntry::new(
+            1, spk, 0, false, Some(family_hash)
+        );
+        let result = crate::kcc20::authenticate_reference_cell(&program, &node_entry, &family_hash)
+            .map(|state| format!(
+                "{}|{}|{}|{}|{}",
+                state.amount,
+                bytes_to_hex_lower(&state.owner),
+                state.owner_scheme,
+                state.borrow_scheme,
+                bytes_to_hex_lower(&state.extension_commitment)
+            ))
+            .map_err(|_| "KCC-20 reference program, P2SH script or covenant ID authentication failed");
+        jni_result_string(&mut env, result)
+    }
+
+
+    /// Returns node-selected, maturity-filtered KCC-20 token and funding inputs.
+    /// Format per line: tokenFlag|txid|index|amount|daaScore|coinbase|covenantId
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeDiscoverKcc20SpendInputs(
+        mut env: JNIEnv,
+        _class: JClass,
+        handle: jlong,
+        network_id: JString,
+        token_cell_address: JString,
+        family_id: JByteArray,
+        minimum_funding_sompi: jlong,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network ID")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell address")),
+        };
+        if minimum_funding_sompi <= 0 {
+            return jni_result_string(&mut env, Err("KCC-20 funding reserve must be positive"));
+        }
+        let family = match env.convert_byte_array(family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated family hash length")
+        );
+        let signer = match signer_from_session(handle as i64) {
+            Ok(signer) => signer,
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+        };
+        let result = crate::native_wallet::discover_kcc20_spend_inputs(
+            &signer, &network_id, &token_cell_address, family_hash, minimum_funding_sompi as u64
+        ).map(|discovery| {
+            let encoded = discovery.inputs.iter().map(|candidate| format!(
+                "{}|{}|{}|{}|{}|{}|{}",
+                if candidate.is_token_cell { 1 } else { 0 },
+                candidate.input.outpoint.transaction_id,
+                candidate.input.outpoint.index,
+                candidate.input.entry.amount,
+                candidate.input.entry.block_daa_score,
+                if candidate.input.entry.is_coinbase { 1 } else { 0 },
+                candidate.input.entry.covenant_id.map(|id| id.to_string()).unwrap_or_default()
+            )).collect::<Vec<_>>().join("\n");
+            encoded
+        });
+        jni_result_string(&mut env, result)
+    }
+
+
+    /// Fetch a live reference-cell outpoint from the selected Kaspa REST endpoint,
+    /// authenticate its program against the REST-returned UTXO entry, and return
+    /// the native-decoded KCC-20 state. No caller-supplied scriptPubKey or
+    /// covenant ID is accepted as evidence.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeFetchAndVerifyKcc20ReferenceCell(
+        mut env: JNIEnv,
+        _class: JClass,
+        network_id: JString,
+        token_cell_address: JString,
+        transaction_id: JString,
+        output_index: jlong,
+        program: JByteArray,
+        family_id: JByteArray,
+    ) -> jstring {
+        let network_id: String = match env.get_string(&network_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 network ID")),
+        };
+        let token_cell_address: String = match env.get_string(&token_cell_address) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid KCC-20 cell address")),
+        };
+        let transaction_id: String = match env.get_string(&transaction_id) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid reference-cell transaction ID")),
+        };
+        if output_index < 0 || output_index > u32::MAX as jlong {
+            return jni_result_string(&mut env, Err("Invalid reference-cell output index"));
+        }
+        let program = match env.convert_byte_array(&program) {
+            Ok(value) if !value.is_empty() => value,
+            _ => return jni_result_string(&mut env, Err("Reference-cell program is empty or unreadable")),
+        };
+        let family = match env.convert_byte_array(&family_id) {
+            Ok(value) if value.len() == 32 => value,
+            _ => return jni_result_string(&mut env, Err("KIP-20 family ID must be exactly 32 bytes")),
+        };
+        let family_hash = kaspa_hashes::Hash::from_bytes(
+            family.as_slice().try_into().expect("validated 32-byte family ID")
+        );
+        let result = crate::native_wallet::verify_kcc20_reference_cell_from_node(
+            &network_id,
+            &token_cell_address,
+            &transaction_id,
+            output_index as u32,
+            program,
+            family_hash,
+        ).map(|state| format!(
+            "{}|{}|{}|{}|{}|{}",
+            state.amount,
+            bytes_to_hex_lower(&state.owner),
+            state.owner_scheme,
+            state.borrow_scheme,
+            bytes_to_hex_lower(&state.borrow_guard),
+            bytes_to_hex_lower(&state.extension_commitment),
+        ));
+        jni_result_string(&mut env, result)
     }
 
     #[cfg(test)]
@@ -954,6 +1712,13 @@ pub fn close_session(handle: i64) -> bool {
             let mut secret = SecretScalar32([0x5a; 32]);
             secret.zeroize();
             assert_eq!(secret.0, [0u8; 32]);
+        }
+
+        #[test]
+        fn test_official_rusty_kaspa_v230_relay_fee_floor() {
+            assert_eq!(calc_minimum_required_transaction_relay_fee(0), 100_000);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1), 100);
+            assert_eq!(calc_minimum_required_transaction_relay_fee(1_200), 120_000);
         }
 
         #[test]

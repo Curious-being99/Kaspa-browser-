@@ -480,6 +480,48 @@ object Kcc20ReferenceProtocol {
         )
     }
 
+    /**
+     * Protocol-owned witness serialization. The caller supplies the owner authorization
+     * bytes exactly as defined by KCC-20 §1.2; this layer only applies the transfer ABI.
+     */
+    fun leaderScriptWithOwnerWitness(
+        nextStates: List<CellState>,
+        ownerWitness: ByteArray,
+        program: ByteArray
+    ): ByteArray {
+        require(nextStates.isNotEmpty()) { "transfer needs at least one next state" }
+        // Scheme 0x04 legitimately has an empty owner witness; path 0x00 remains present.
+        val witness = KbKcc20ScriptCodec.concat(byteArrayOf(0x00), ownerWitness)
+        return KbKcc20ScriptCodec.concat(
+            transferArgs(nextStates),
+            pushMinimal(witness),
+            KbKcc20ScriptCodec.hexToBytes("04$TAG_TRANSFER"),
+            pushMinimal(program)
+        )
+    }
+
+    /**
+     * Decode the first eight borrow_guard bytes using KCC-1 signed-magnitude int8.
+     * This is a decoding primitive only; it does not authorize or construct a borrow spend.
+     */
+    fun decodeBorrowThreshold(guard: ByteArray): BigInteger {
+        require(guard.size == 32) { "borrow_guard must be exactly 32 bytes" }
+        return decodeInt8(guard.copyOfRange(0, 8))
+    }
+
+    /** Delegator ABI has no path byte: push owner witness, dispatch tag, program. */
+    fun delegatorScriptWithOwnerWitness(
+        ownerWitness: ByteArray,
+        program: ByteArray
+    ): ByteArray {
+        // Empty witness is valid for owner_scheme 0x04 (Covenant ID).
+        return KbKcc20ScriptCodec.concat(
+            pushMinimal(ownerWitness),
+            KbKcc20ScriptCodec.hexToBytes("04$TAG_DELEGATOR"),
+            pushMinimal(program)
+        )
+    }
+
     /** Guide A.3 `lastPushes`: push-only script parser returning all pushes (or tail). */
     fun parseAllPushes(sigScriptHex: String): List<ByteArray> {
         val b = KbKcc20ScriptCodec.hexToBytes(sigScriptHex)
