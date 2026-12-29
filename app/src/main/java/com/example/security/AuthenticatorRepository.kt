@@ -67,8 +67,9 @@ class AuthenticatorRepository(
     init {
         repoScope.launch {
             migrateLegacyPrefsIfNeeded()
-            // Publish an initial snapshot. Mutations refresh explicitly so a queued
-            // Room emission cannot overwrite a completed delete with stale rows.
+            // StateFlow is updated explicitly after repository mutations. Do not also
+            // collect Room emissions here: a delayed pre-delete emission can race a
+            // synchronous delete and republish rows that no longer exist.
             refreshAccountsSnapshot()
         }
     }
@@ -255,7 +256,7 @@ class AuthenticatorRepository(
         )
     }
 
-    /** Serialize account snapshots and publish the current database contents. */
+    /** Serialize StateFlow refreshes and publish only the latest Room table snapshot. */
     private suspend fun refreshAccountsSnapshot(): List<AuthenticatorAccount> =
         accountsRefreshMutex.withLock {
             dao.getAllSecretsList().map { it.toDomain() }.also { latest ->
