@@ -160,21 +160,18 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Verify or sync Cargo.lock with workspace manifests
+      - name: Verify pinned Cargo.lock from Rusty-Kaspa baseline
         shell: bash
-        env:
-          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1 || ! grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock; then
-            if [ "$REF_TYPE" = "tag" ]; then
-              echo "::error::Cargo.lock is out of sync on a release tag. Commit the regenerated Cargo.lock first."
-              exit 1
-            fi
-            echo "::warning::Cargo.lock is out of sync with workspace manifests; regenerating for this build. Run 'Regenerate and verify Rust security dependencies' to commit the updated Cargo.lock."
-            cargo metadata --format-version 1 > /dev/null
-            grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          expected_lock_sha="dc86e7d749f51876b54da8b24eefb5c65c64192e"
+          actual_lock_sha="$(git hash-object Cargo.lock)"
+          if [ "$actual_lock_sha" != "$expected_lock_sha" ]; then
+            echo "::error::Cargo.lock must be restored from commit 3b1e3cb5 (expected $expected_lock_sha, got $actual_lock_sha)."
+            exit 1
           fi
+          grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --locked --format-version 1 > /dev/null
 
       - name: Run wallet signer Rust tests
         run: cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
@@ -189,11 +186,11 @@ jobs:
           export CARGO_NDK_ANDROID_PLATFORM=24
           test -d "$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a \
-            -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
+            -o app/build/rustJniLibs build --locked --release --manifest-path kaspawallet-signer/Cargo.toml
           # Build the host JNI library into Cargo's resolved workspace target directory.
           cargo build --release --target x86_64-unknown-linux-gnu --locked --lib \
             --manifest-path kaspawallet-signer/Cargo.toml
-          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           HOST_SIGNER_SOURCE="$CARGO_TARGET_DIR_RESOLVED/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
           test -s "$HOST_SIGNER_SOURCE" || {
             echo "::error::Cargo completed but the host signer artifact is missing at $HOST_SIGNER_SOURCE"

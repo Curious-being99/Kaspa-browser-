@@ -3739,9 +3739,9 @@ private fun ManageTabContent(
                 iconColor = KaspaTea,
                 title = "Kaspa REST Endpoint",
                 subtitle = if (customKaspaEndpoint.isNotBlank()) {
-                    "Custom: $customKaspaEndpoint"
+                    "Custom balances endpoint · Native sends use official endpoint"
                 } else {
-                    "Default: ${com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT}"
+                    "Default balances endpoint · Native sends use official endpoint"
                 },
                 onClick = { showCustomEndpointDialog = true }
             )
@@ -4092,7 +4092,7 @@ private fun ManageTabContent(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = "Optionally enter your own HTTPS Kaspa REST endpoint for Mainnet balances, UTXOs, fees, history, acceptance checks, and dApp broadcasts. Ordinary native L1 wallet sends still use ${com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT} inside the Rust signer. Leave blank to use the default.",
+                        text = "Optionally enter your own HTTPS Kaspa REST endpoint for Mainnet wallet balances and related display data. This setting does not change native Rust sends: their UTXO reads, block-DAG height checks, and transaction broadcasts continue using the official Kaspa REST endpoint (${com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT}). Leave blank to use the default endpoint for balances too.",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         lineHeight = 17.sp
