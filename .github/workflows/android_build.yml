@@ -328,40 +328,27 @@ jobs:
             rm -f "${GITHUB_WORKSPACE}/release.keystore"
           else
             echo "=== Building Unsigned Release APK ==="
-            keytool -genkey -v \
-              -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" \
-              -alias upload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 1 \
-              -storepass \
-              -keypass  \
-              -dname "CN=Temporary, OU=Temp, O=Temp, L=Temp, S=Temp, C=US"
-
-            export STORE_PASSWORD=temp1234
-            export KEY_PASSWORD=temp1234
-
+            # Do not generate a dummy keystore or inject placeholder credentials.
+            # Gradle's release build is explicitly configured to remain unsigned.
             $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
 
             RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             if [ -z "$RAW_APK" ]; then
-              echo "Error: Release APK not found after assembleRelease task!"
+              echo "::error::Release APK not found after assembleRelease task."
               exit 1
             fi
 
             echo "=== Verifying signer libraries packaged in APK ==="
             for abi in arm64-v8a armeabi-v7a; do
               unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
-                echo "Missing wallet signer library for ABI: $abi"
+                echo "::error::Missing wallet signer library for ABI: $abi"
                 exit 1
               }
             done
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true
-
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-            rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
+          fi
           fi
 
       - name: Generate and verify APK SHA-256 checksums
