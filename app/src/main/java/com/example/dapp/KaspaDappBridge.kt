@@ -2472,7 +2472,7 @@ object KaspaDappBridge {
                 ) {
                     runCatching {
                         kotlinx.coroutines.runBlocking(Dispatchers.IO) {
-                            com.example.network.kaspa.Kcc20NoteScanner.resolveRedeemScript(
+                            com.example.network.kaspa.Kcc20NoteScanner.resolveOrReconstructRedeemScript(
                                 txId = txId,
                                 outputIndex = outIndex.toInt(),
                                 p2shScriptHash = p2shHash,
