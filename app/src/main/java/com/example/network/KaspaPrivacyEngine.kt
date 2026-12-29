@@ -838,8 +838,9 @@ object KaspaPrivacyEngine {
                     return false;
                 }
 
-                var ua = navigator.userAgent || '';
-                var isDesktopMode = ua.length > 0 ? (ua.indexOf('Android') === -1 && ua.indexOf('Mobile') === -1) : $isDesktop;
+                // The persisted browser toggle is authoritative. Do not infer the selected
+                // mode from UA text: desktop-mode UA metadata can temporarily be reset by WebView.
+                var isDesktopMode = $isDesktop;
 
                 if (!isDesktopMode) {
                     cleanupDesktopOverrides();
