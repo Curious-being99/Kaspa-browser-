@@ -406,9 +406,9 @@ class SecurityFixesVerificationTest {
                 baseUa = baseUa
             )
             assertTrue(webView.settings.userAgentString.contains("Android"))
-            // Keep wide viewport support enabled; overview scaling is mobile-only.
+            // Mobile mode keeps the normal mobile viewport scale; overview fitting is desktop-only.
             assertTrue(webView.settings.useWideViewPort)
-            assertTrue(webView.settings.loadWithOverviewMode)
+            assertTrue(!webView.settings.loadWithOverviewMode)
         } finally {
             webView.destroy()
         }
