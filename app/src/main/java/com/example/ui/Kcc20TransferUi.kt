@@ -148,7 +148,13 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         else -> "Unknown token $shortCov"
     }
     val unitLabel = cleanTicker.ifBlank { if (isVerified) displayName else "units" }
-    val formattedBalance = if (decimalsAvailable) formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals) else "—"
+    // Without trusted precision, show the exact indexed integer only.
+    // Do not imply that zero decimals or a converted token quantity is verified.
+    val formattedBalance = if (decimalsAvailable) {
+        formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
+    } else {
+        token.balanceRaw.trim().toBigDecimalOrNull()?.toBigInteger()?.toString() ?: "—"
+    }
     return Kcc20TokenDisplayMeta(
         cleanCov = cleanCov,
         shortCov = shortCov,
@@ -160,7 +166,7 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         ticker = cleanTicker,
         unitLabel = unitLabel,
         formattedBalance = formattedBalance,
-        formattedAmountWithUnit = if (decimalsAvailable) "$formattedBalance $unitLabel" else "Precision unavailable"
+        formattedAmountWithUnit = if (decimalsAvailable) "$formattedBalance $unitLabel" else formattedBalance
     )
 }
 
@@ -448,11 +454,8 @@ internal fun Kcc20SendTabContent(
                                     Kcc20UnverifiedBadge(shortCov = meta.shortCov)
                                 }
                                 Text(
-                                    if (meta.decimalsAvailable) {
-                                        "L1 KCC-20 Covenant • $effectiveDecimals decimals" +
-                                            if (meta.decimalsVerified) " • verified" else " • indexer metadata"
-                                    } else "L1 KCC-20 Covenant • precision unavailable",
-                                    color = if (meta.decimalsAvailable) TextSecondary else AmberCentral,
+                                    "L1 KCC-20 Covenant",
+                                    color = TextSecondary,
                                     fontSize = 11.sp
                                 )
                             }
