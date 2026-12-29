@@ -171,7 +171,14 @@ jobs:
             exit 1
           fi
           grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
-          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --locked --format-version 1 > /dev/null
+          # Resolve the local patched hexplay crate against the restored baseline lockfile.
+          # Cargo must be allowed to update path-source metadata once; all subsequent
+          # build/test commands remain --locked against this resolved CI lockfile.
+          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --format-version 1 > /dev/null
+          if cargo tree --manifest-path kaspawallet-signer/Cargo.toml --locked --target all | grep -Eq '(^| )atty v'; then
+            echo "::error::The Rust dependency graph still contains unmaintained atty."
+            exit 1
+          fi
 
       - name: Run wallet signer Rust tests
         run: cargo test --manifest-path kaspawallet-signer/Cargo.toml --locked
