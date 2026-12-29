@@ -34,10 +34,43 @@ class KaspaWalletService(
     private val candidateEndpointsProvider: ((String, String) -> List<String>)? = null
 ) {
     companion object {
-        private const val API_MAINNET = "https://api.kaspa.org"
-        private const val API_TESTNET = "https://api-tn10.kaspa.org"
-        private const val API_TESTNET_11 = "https://api-tn11.kaspa.org"
+        const val DEFAULT_MAINNET_ENDPOINT = "https://api.kaspa.org"
+        const val DEFAULT_TESTNET_10_ENDPOINT = "https://api-tn10.kaspa.org"
+        const val DEFAULT_TESTNET_11_ENDPOINT = "https://api-tn11.kaspa.org"
+        private const val API_MAINNET = DEFAULT_MAINNET_ENDPOINT
+        private const val API_TESTNET = DEFAULT_TESTNET_10_ENDPOINT
+        private const val API_TESTNET_11 = DEFAULT_TESTNET_11_ENDPOINT
         private const val USER_AGENT = "KaspaBrowser/1.0 (Android; Mobile)"
+
+        fun validateCustomEndpoint(raw: String): Result<String> {
+            val trimmed = raw.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return Result.success("")
+            return try {
+                val uri = java.net.URI(trimmed)
+                val scheme = uri.scheme?.lowercase()
+                val host = uri.host
+                when {
+                    scheme != "https" -> Result.failure(
+                        IllegalArgumentException("Endpoint must start with https://")
+                    )
+                    host.isNullOrBlank() -> Result.failure(
+                        IllegalArgumentException("Enter a valid host name (for example, https://api.kaspa.org)")
+                    )
+                    !uri.userInfo.isNullOrBlank() -> Result.failure(
+                        IllegalArgumentException("Endpoint URL must not include a username or password")
+                    )
+                    !uri.rawQuery.isNullOrBlank() || !uri.rawFragment.isNullOrBlank() -> Result.failure(
+                        IllegalArgumentException("Endpoint URL must not include query parameters or fragments")
+                    )
+                    uri.port != -1 && uri.port !in 1..65535 -> Result.failure(
+                        IllegalArgumentException("Endpoint port must be between 1 and 65535")
+                    )
+                    else -> Result.success(trimmed)
+                }
+            } catch (_: Exception) {
+                Result.failure(IllegalArgumentException("Enter a valid HTTPS URL (for example, https://api.kaspa.org)"))
+            }
+        }
         
         // Official KNS (Kaspa Name Service) Registry Covenant ID for Mainnet
         // Any valid .k name must have this ID in its lineage for consensus uniqueness.
@@ -533,7 +566,8 @@ class KaspaWalletService(
         var mempoolCount = 0L
         var daaScore = 0L
         var networkBps = if (isTestnet) 10.0 else 1.0
-        var sourceRpc = if (isTestnet) "Kaspa TN10 (api-tn10.kaspa.org)" else "Kaspa Mainnet (api.kaspa.org)"
+        val apiHost = apiBase.removePrefix("https://").removePrefix("http://").trimEnd('/')
+        var sourceRpc = if (isTestnet) "Kaspa TN10 ($apiHost)" else "Kaspa Mainnet ($apiHost)"
 
         // 1. Fetch /info/fee-estimate (Returns FeeEstimateResponse with buckets)
         try {
@@ -1956,7 +1990,10 @@ class KaspaWalletService(
      */
     suspend fun getTransactionDetails(txId: String, isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/transactions/$txId").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -1975,7 +2012,10 @@ class KaspaWalletService(
      */
     suspend fun verifyTransactionMass(txJson: JSONObject, isTestnet: Boolean = false): Long = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val body = txJson.toString().toRequestBody("application/json".toMediaType())
             val req = Request.Builder().url("$base/transactions/mass").post(body).build()
             client.newCall(req).execute().use { resp ->
@@ -2017,10 +2057,9 @@ class KaspaWalletService(
         return value?.takeIf { it >= 0L }
     }
 
-    private fun acceptanceApiBase(networkName: String): String = when {
-        networkName.contains("Mainnet", ignoreCase = true) -> API_MAINNET
-        networkName.contains("Testnet 11", ignoreCase = true) -> API_TESTNET_11
-        else -> API_TESTNET
+    private fun acceptanceApiBase(networkName: String): String {
+        val addressPrefix = if (networkName.contains("Mainnet", ignoreCase = true)) "kaspa:" else "kaspatest:"
+        return getApiBase(address = addressPrefix, networkName = networkName)
     }
 
     private suspend fun queryAcceptance(txId: String, networkName: String): AcceptanceSnapshot? = withContext(Dispatchers.IO) {
@@ -2128,7 +2167,10 @@ class KaspaWalletService(
         val result = mutableMapOf<String, Long>()
         if (addresses.isEmpty()) return@withContext result
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val payload = JSONObject().apply {
                 val arr = org.json.JSONArray()
                 addresses.forEach { arr.put(it) }
@@ -2159,7 +2201,10 @@ class KaspaWalletService(
     /** GET /blocks/{blockId} */
     suspend fun getBlockByHash(blockHash: String, isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/blocks/$blockHash").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2176,7 +2221,10 @@ class KaspaWalletService(
     /** GET /info/blockdag */
     suspend fun getBlockDagInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/info/blockdag").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2193,7 +2241,10 @@ class KaspaWalletService(
     /** GET /info/virtual-chain-blue-score */
     suspend fun getVirtualChainBlueScore(isTestnet: Boolean = false): Long = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/info/virtual-chain-blue-score").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2211,7 +2262,10 @@ class KaspaWalletService(
     /** GET /info/network */
     suspend fun getNetworkInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/info/network").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2228,7 +2282,10 @@ class KaspaWalletService(
     /** GET /info/kaspad */
     suspend fun getKaspadInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/info/kaspad").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {
@@ -2245,7 +2302,10 @@ class KaspaWalletService(
     /** GET /info/health */
     suspend fun getHealthInfo(isTestnet: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
         try {
-            val base = if (isTestnet) API_TESTNET else API_MAINNET
+            val base = getApiBase(
+                address = if (isTestnet) "kaspatest:" else "kaspa:",
+                networkName = if (isTestnet) "Kaspa Testnet 10" else "Kaspa Mainnet"
+            )
             val req = Request.Builder().url("$base/info/health").get().build()
             client.newCall(req).execute().use { resp ->
                 if (resp.isSuccessful) {

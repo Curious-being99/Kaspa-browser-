@@ -685,6 +685,42 @@ object CryptoUtils {
             cipherText.startsWith(HARDWARE_KEY_V2_PREFIX) ||
             cipherText.startsWith(HARDWARE_KEY_V2_AUTH_PREFIX)
 
+    fun isNormalKeystoreCiphertext(cipherText: String): Boolean =
+        cipherText.startsWith(HARDWARE_KEY_V2_PREFIX)
+
+    fun isAuthBoundKeystoreCiphertext(cipherText: String): Boolean =
+        cipherText.startsWith(HARDWARE_KEY_V2_AUTH_PREFIX)
+
+    fun isDeviceLockCurrentlySecure(): Boolean = isDeviceLockSecure()
+
+    fun reencryptSeedWithKeystore(
+        existingStoredSeed: String,
+        requireUserAuth: Boolean,
+        keyPhrase: String = ""
+    ): String {
+        val plainMnemonic = getDecryptedSeed(existingStoredSeed, keyPhrase = keyPhrase)
+        require(plainMnemonic.isNotBlank()) { "Unable to decrypt the existing wallet seed." }
+        if (requireUserAuth && getDeviceLockState() == DeviceLockState.UNSECURED) {
+            throw IllegalStateException(
+                "Set a phone screen lock (PIN, pattern, or password) before turning on the biometric-bound key."
+            )
+        }
+        val reencrypted = encryptAes256(
+            plainText = plainMnemonic,
+            keyPhrase = keyPhrase,
+            requireUserAuth = requireUserAuth
+        )
+        val expectedPrefix = if (requireUserAuth) HARDWARE_KEY_V2_AUTH_PREFIX else HARDWARE_KEY_V2_PREFIX
+        if (isAndroidKeyStoreAvailable() && !reencrypted.startsWith(expectedPrefix)) {
+            throw IllegalStateException("Keystore returned an unexpected key type; wallet seed was not changed.")
+        }
+        val roundTrip = getDecryptedSeed(reencrypted, keyPhrase = keyPhrase)
+        require(roundTrip == plainMnemonic) {
+            "Verification of the re-encrypted wallet seed failed; wallet seed was not changed."
+        }
+        return reencrypted
+    }
+
     data class KeystoreSecurityStatus(
         val keyAlias: String,
         val keyAvailable: Boolean,
@@ -2637,7 +2673,7 @@ object CryptoUtils {
         passphrase: String = "",
         encryptionKeyPhrase: String = "",
         accountType: String = "DECENTRALIZED_NATIVE",
-        requireUserAuth: Boolean = true
+        requireUserAuth: Boolean = false
     ): com.example.data.AccountEntity {
         val plainMnemonic = seedMnemonic?.let { getDecryptedSeed(it, keyPhrase = encryptionKeyPhrase) } ?: generateMnemonic()
         val kaspaKey = deriveKaspaKeyPair(plainMnemonic, prefix = networkPrefix, passphrase = passphrase, isAuthorizedMigration = true)

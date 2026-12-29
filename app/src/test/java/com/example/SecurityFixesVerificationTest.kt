@@ -754,7 +754,7 @@ class SecurityFixesVerificationTest {
     }
 
     @Test
-    fun deriveDecentralizedAccountEnablesRequireUserAuthAndNeverFallsBackToUnauthenticatedKeys() {
+    fun deriveDecentralizedAccountDefaultsToNormalV2KeyAndSupportsOptInAuthBoundKey() {
         val context = RuntimeEnvironment.getApplication()
         CryptoUtils.initAppContext(context)
         val km = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
@@ -778,25 +778,61 @@ class SecurityFixesVerificationTest {
         java.security.Security.insertProviderAt(testProvider, 1)
         try {
             val mnemonic = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-            val account = CryptoUtils.deriveDecentralizedAccount(
-                customHandle = "Auth Bound Wallet",
+            val defaultAccount = CryptoUtils.deriveDecentralizedAccount(
+                customHandle = "Default Normal Key Wallet",
                 seedMnemonic = mnemonic,
                 networkPrefix = "kaspa",
                 encryptionKeyPhrase = "must-not-downgrade-to-software"
             )
 
             assertTrue(
-                "Account seed must be encrypted with authenticated hw2a Keystore key, got: ${account.seedPhrase.take(8)}",
-                account.seedPhrase.startsWith("hw2a:")
+                "Default account seed must use normal hw2 Keystore key, got: ${defaultAccount.seedPhrase.take(8)}",
+                defaultAccount.seedPhrase.startsWith("hw2:")
+            )
+            assertFalse("Default account must not use auth-bound hw2a key", CryptoUtils.isAuthBoundKeystoreCiphertext(defaultAccount.seedPhrase))
+            assertTrue("Default account must report normal v2 key", CryptoUtils.isNormalKeystoreCiphertext(defaultAccount.seedPhrase))
+            assertFalse("Legacy v1 key alias must never be created", keys.containsKey("KaspaWalletMasterKey_v1"))
+            assertFalse("Opt-in v2_auth key alias must not be created by default", keys.containsKey("KaspaWalletMasterKey_v2_auth"))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(defaultAccount.seedPhrase))
+
+            // Explicit opt-in with requireUserAuth = true creates hw2a: and enforces user auth
+            val optInCipher = CryptoUtils.reencryptSeedWithKeystore(
+                existingStoredSeed = defaultAccount.seedPhrase,
+                requireUserAuth = true
+            )
+            assertTrue(
+                "Opt-in re-encryption must use authenticated hw2a Keystore key, got: ${optInCipher.take(8)}",
+                optInCipher.startsWith("hw2a:")
             )
             val authSpec = capturedSpecs.lastOrNull { it.keystoreAlias == "KaspaWalletMasterKey_v2_auth" }
             assertNotNull("Expected KaspaWalletMasterKey_v2_auth key spec to be generated", authSpec)
             assertTrue("KeyGenParameterSpec must require user authentication", authSpec!!.isUserAuthenticationRequired)
-            assertFalse("Legacy v1 key alias must never be created", keys.containsKey("KaspaWalletMasterKey_v1"))
-            assertFalse("Unauthenticated v2 key alias must not be created when device lock is secure", keys.containsKey("KaspaWalletMasterKey_v2"))
-            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(account.seedPhrase))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(optInCipher))
+
+            // Simulate switching back to normal hw2:
+            val backToNormalCipher = CryptoUtils.reencryptSeedWithKeystore(
+                existingStoredSeed = optInCipher,
+                requireUserAuth = false
+            )
+            assertTrue(backToNormalCipher.startsWith("hw2:"))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(backToNormalCipher))
+
+            // Unsecured device lock must block enabling auth-bound key
+            org.robolectric.Shadows.shadowOf(km).setIsDeviceSecure(false)
+            var threwUnsecured = false
+            try {
+                CryptoUtils.reencryptSeedWithKeystore(
+                    existingStoredSeed = backToNormalCipher,
+                    requireUserAuth = true
+                )
+            } catch (_: IllegalStateException) {
+                threwUnsecured = true
+            }
+            assertTrue("Enabling hw2a without a screen lock must fail closed", threwUnsecured)
+            org.robolectric.Shadows.shadowOf(km).setIsDeviceSecure(true)
 
             // Simulate hw2a key existing but Cipher.init failing (e.g., UserNotAuthenticatedException / invalidated key)
+            keys.clear()
             keys["KaspaWalletMasterKey_v2_auth"] = object : javax.crypto.SecretKey {
                 override fun getAlgorithm(): String = "AES"
                 override fun getFormat(): String? = null
@@ -851,6 +887,39 @@ class SecurityFixesVerificationTest {
             java.security.Security.removeProvider("AndroidKeyStore")
             TestAndroidKeyStoreState.reset()
         }
+    }
+
+    @Test
+    fun customKaspaRestEndpointValidationAndDefaultsWorkSafely() {
+        assertEquals("https://api.kaspa.org", com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT)
+        assertEquals("", com.example.network.KaspaWalletService.validateCustomEndpoint("   ").getOrThrow())
+        assertEquals(
+            "https://my-node.example.com",
+            com.example.network.KaspaWalletService.validateCustomEndpoint("https://my-node.example.com/").getOrThrow()
+        )
+        assertEquals(
+            "https://my-node.example.com:8443/kaspa",
+            com.example.network.KaspaWalletService.validateCustomEndpoint("https://my-node.example.com:8443/kaspa/").getOrThrow()
+        )
+        assertTrue(com.example.network.KaspaWalletService.validateCustomEndpoint("http://insecure.example.com").isFailure)
+        assertTrue(com.example.network.KaspaWalletService.validateCustomEndpoint("https://user:pass@my-node.example.com").isFailure)
+        assertTrue(com.example.network.KaspaWalletService.validateCustomEndpoint("https://my-node.example.com?token=1").isFailure)
+        assertTrue(com.example.network.KaspaWalletService.validateCustomEndpoint("not a url").isFailure)
+
+        val defaultService = com.example.network.KaspaWalletService()
+        assertEquals(
+            listOf("https://api.kaspa.org"),
+            defaultService.getCandidateEndpoints("kaspa:qqtest", "Kaspa Mainnet")
+        )
+        val customService = com.example.network.KaspaWalletService(
+            candidateEndpointsProvider = { _, network ->
+                if (network.contains("Mainnet", ignoreCase = true)) listOf("https://my-node.example.com") else emptyList()
+            }
+        )
+        assertEquals(
+            listOf("https://my-node.example.com"),
+            customService.getCandidateEndpoints("kaspa:qqtest", "Kaspa Mainnet")
+        )
     }
 
     object TestAndroidKeyStoreState {

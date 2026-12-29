@@ -68,6 +68,7 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.History
@@ -120,6 +121,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRowDefaults
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -1085,9 +1087,11 @@ fun KaspaTestnetWalletScreen(
         }
 
         if (showNetworkDetailsScreen) {
+            val customEndpoint by viewModel.customKaspaRestEndpoint.collectAsState()
             NetworkDetailsScreenOverlay(
                 selectedNetwork = selectedNetwork,
                 testnetAddress = testnetAddress,
+                customKaspaRestEndpoint = customEndpoint,
                 onOpenNetworkSwitch = {
                     showNetworkDetailsScreen = false
                     showNetworkSwitchScreen = true
@@ -3616,8 +3620,19 @@ private fun ManageTabContent(
     var passphraseStatusMessage by remember { mutableStateOf<String?>(null) }
     var passphraseRequiresUnlock by remember { mutableStateOf(false) }
     var hasCustomPassphrase by remember { mutableStateOf(false) }
+    val isBackupConfirmed by viewModel.isRecoveryBackupConfirmed.collectAsState()
+    val isKeyBiometricBound by viewModel.isActiveKeyBiometricBound.collectAsState()
+    val customKaspaEndpoint by viewModel.customKaspaRestEndpoint.collectAsState()
+    var showBiometricKeyWarningDialog by remember { mutableStateOf(false) }
+    var showDisableBiometricKeyDialog by remember { mutableStateOf(false) }
+    var showCustomEndpointDialog by remember { mutableStateOf(false) }
+    var isUpdatingKeyType by remember { mutableStateOf(false) }
+    var keyProtectionMessage by remember { mutableStateOf<String?>(null) }
+    var keyProtectionIsError by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeAccountId) {
+        keyProtectionMessage = null
+        keyProtectionIsError = false
         val status = viewModel.checkActivePassphraseStatus()
         status.onSuccess { nonEmpty ->
             hasCustomPassphrase = nonEmpty
@@ -3718,6 +3733,18 @@ private fun ManageTabContent(
                 subtitle = "Address format, API endpoint and explorer",
                 onClick = onOpenNetworkDetails
             )
+            Spacer(modifier = Modifier.height(9.dp))
+            ManagementOptionCard(
+                icon = Icons.Default.Dns,
+                iconColor = KaspaTea,
+                title = "Kaspa REST Endpoint",
+                subtitle = if (customKaspaEndpoint.isNotBlank()) {
+                    "Custom: $customKaspaEndpoint"
+                } else {
+                    "Default: ${com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT}"
+                },
+                onClick = { showCustomEndpointDialog = true }
+            )
         }
 
 
@@ -3729,9 +3756,96 @@ private fun ManageTabContent(
                 icon = Icons.Default.Lock,
                 iconColor = KaspaTea,
                 title = "Recovery Phrase",
-                subtitle = "Securely view or back up your phrase",
+                subtitle = if (isBackupConfirmed) {
+                    "Backup confirmed · Tap to view your 12 words"
+                } else {
+                    "Not yet confirmed · View and confirm your backup"
+                },
                 onClick = onOpenRecovery
             )
+            Spacer(modifier = Modifier.height(9.dp))
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("biometric_bound_key_card"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = SurfaceCard),
+                border = BorderStroke(1.dp, SurfaceCardBorder)
+            ) {
+                Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = KaspaTea.copy(alpha = 0.14f),
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Fingerprint,
+                                    contentDescription = null,
+                                    tint = KaspaTea,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Biometric-Bound Wallet Key",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                text = if (isKeyBiometricBound) {
+                                    "On · Seed key is tied to your phone's screen lock"
+                                } else {
+                                    "Off · Using normal Android Keystore key (recommended)"
+                                },
+                                fontSize = 11.5.sp,
+                                color = TextSecondary,
+                                lineHeight = 15.sp
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Switch(
+                            checked = isKeyBiometricBound,
+                            enabled = !isUpdatingKeyType && (isKeyBiometricBound || isBackupConfirmed),
+                            onCheckedChange = { wantEnabled ->
+                                keyProtectionMessage = null
+                                keyProtectionIsError = false
+                                if (wantEnabled) {
+                                    showBiometricKeyWarningDialog = true
+                                } else {
+                                    showDisableBiometricKeyDialog = true
+                                }
+                            },
+                            modifier = Modifier.testTag("biometric_bound_key_switch")
+                        )
+                    }
+                    if (!isKeyBiometricBound && !isBackupConfirmed) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Confirm your 12-word recovery phrase backup first before turning this on.",
+                            fontSize = 11.sp,
+                            color = AmberCentral,
+                            lineHeight = 15.sp
+                        )
+                    }
+                    if (!keyProtectionMessage.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = keyProtectionMessage ?: "",
+                            fontSize = 11.sp,
+                            color = if (keyProtectionIsError) RedTamper else KaspaTea,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(9.dp))
             ManagementOptionCard(
                 icon = Icons.Default.Key,
@@ -3848,6 +3962,193 @@ private fun ManageTabContent(
                     enabled = !isVerifying
                 ) {
                     Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showBiometricKeyWarningDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isUpdatingKeyType) showBiometricKeyWarningDialog = false },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    "Turn On Biometric-Bound Key?",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "If you remove your phone's screen lock (PIN, pattern, or password), Android permanently deletes this key and your wallet will be unrecoverable without your 12 words. Only turn this on if you have saved your 12-word recovery phrase somewhere safe.",
+                    fontSize = 13.sp,
+                    color = TextSecondary,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isUpdatingKeyType = true
+                        scope.launch {
+                            val result = viewModel.setBiometricBoundKeyEnabled(true)
+                            isUpdatingKeyType = false
+                            showBiometricKeyWarningDialog = false
+                            result.onSuccess { msg ->
+                                keyProtectionMessage = msg
+                                keyProtectionIsError = false
+                            }.onFailure { err ->
+                                keyProtectionMessage = err.message ?: "Could not turn on biometric-bound key."
+                                keyProtectionIsError = true
+                            }
+                        }
+                    },
+                    enabled = !isUpdatingKeyType,
+                    colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
+                    modifier = Modifier.testTag("confirm_enable_biometric_bound_key_button")
+                ) {
+                    Text("Turn On", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!isUpdatingKeyType) showBiometricKeyWarningDialog = false },
+                    enabled = !isUpdatingKeyType
+                ) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showDisableBiometricKeyDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isUpdatingKeyType) showDisableBiometricKeyDialog = false },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    "Switch to Normal Keystore Key?",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Your wallet seed will be re-encrypted with the normal Android Keystore key so removing your phone's screen lock will not lock out your wallet. Your 12 words stay the same.",
+                    fontSize = 13.sp,
+                    color = TextSecondary,
+                    lineHeight = 19.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        isUpdatingKeyType = true
+                        scope.launch {
+                            val result = viewModel.setBiometricBoundKeyEnabled(false)
+                            isUpdatingKeyType = false
+                            showDisableBiometricKeyDialog = false
+                            result.onSuccess { msg ->
+                                keyProtectionMessage = msg
+                                keyProtectionIsError = false
+                            }.onFailure { err ->
+                                keyProtectionMessage = err.message ?: "Could not switch key type."
+                                keyProtectionIsError = true
+                            }
+                        }
+                    },
+                    enabled = !isUpdatingKeyType,
+                    colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
+                    modifier = Modifier.testTag("confirm_disable_biometric_bound_key_button")
+                ) {
+                    Text("Switch", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { if (!isUpdatingKeyType) showDisableBiometricKeyDialog = false },
+                    enabled = !isUpdatingKeyType
+                ) {
+                    Text("Cancel", color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showCustomEndpointDialog) {
+        var endpointInput by remember(customKaspaEndpoint) { mutableStateOf(customKaspaEndpoint) }
+        var endpointError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { showCustomEndpointDialog = false },
+            containerColor = SurfaceCard,
+            title = {
+                Text(
+                    "Kaspa REST Endpoint",
+                    color = TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Optionally enter your own HTTPS Kaspa REST endpoint for Mainnet balances, UTXOs, fees, history, acceptance checks, and dApp broadcasts. Ordinary native L1 wallet sends still use ${com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT} inside the Rust signer. Leave blank to use the default.",
+                        fontSize = 12.sp,
+                        color = TextSecondary,
+                        lineHeight = 17.sp
+                    )
+                    OutlinedTextField(
+                        value = endpointInput,
+                        onValueChange = {
+                            endpointInput = it
+                            endpointError = null
+                        },
+                        label = { Text("Custom HTTPS Endpoint") },
+                        placeholder = { Text(com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT) },
+                        singleLine = true,
+                        isError = endpointError != null,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("custom_kaspa_endpoint_input")
+                    )
+                    if (!endpointError.isNullOrBlank()) {
+                        Text(text = endpointError ?: "", color = RedTamper, fontSize = 11.5.sp)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.setCustomKaspaRestEndpoint(endpointInput)
+                            .onSuccess {
+                                showCustomEndpointDialog = false
+                                viewModel.refreshTestnetWallet()
+                            }
+                            .onFailure { err ->
+                                endpointError = err.message ?: "Invalid endpoint URL"
+                            }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
+                    modifier = Modifier.testTag("custom_kaspa_endpoint_save_button")
+                ) {
+                    Text("Save", color = SurfaceDark, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            viewModel.setCustomKaspaRestEndpoint("")
+                            showCustomEndpointDialog = false
+                            viewModel.refreshTestnetWallet()
+                        },
+                        modifier = Modifier.testTag("custom_kaspa_endpoint_reset_button")
+                    ) {
+                        Text("Use Default", color = KaspaTea)
+                    }
+                    TextButton(onClick = { showCustomEndpointDialog = false }) {
+                        Text("Cancel", color = TextMuted)
+                    }
                 }
             }
         )
@@ -6524,11 +6825,81 @@ private fun RecoveryScreenOverlay(
                         }
                     }
 
+                    if (words.isNotEmpty()) {
+                        item {
+                            val isBackupConfirmed by viewModel.isRecoveryBackupConfirmed.collectAsState()
+                            var backupCheckboxChecked by remember(isBackupConfirmed) { mutableStateOf(isBackupConfirmed) }
+                            Surface(
+                                color = SurfaceCard,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isBackupConfirmed) KaspaTea.copy(alpha = 0.5f) else AmberCentral.copy(alpha = 0.4f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = !isBackupConfirmed) {
+                                                backupCheckboxChecked = !backupCheckboxChecked
+                                            }
+                                            .testTag("confirm_recovery_backup_checkbox_row")
+                                    ) {
+                                        Checkbox(
+                                            checked = backupCheckboxChecked,
+                                            enabled = !isBackupConfirmed,
+                                            onCheckedChange = { checked ->
+                                                backupCheckboxChecked = checked
+                                            },
+                                            modifier = Modifier.testTag("confirm_recovery_backup_checkbox")
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isBackupConfirmed) {
+                                                "Recovery phrase backup confirmed."
+                                            } else {
+                                                "I have written down and safely stored my 12-word recovery phrase."
+                                            },
+                                            fontSize = 12.sp,
+                                            color = if (isBackupConfirmed) KaspaTea else TextPrimary,
+                                            lineHeight = 16.sp
+                                        )
+                                    }
+                                    if (!isBackupConfirmed) {
+                                        Button(
+                                            onClick = { viewModel.confirmRecoveryBackup() },
+                                            enabled = backupCheckboxChecked,
+                                            colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("confirm_recovery_backup_button")
+                                        ) {
+                                            Text(
+                                                text = "Confirm Backup",
+                                                color = SurfaceDark,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     item {
                         Button(
                             onClick = {
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Kaspa Recovery Phrase", seedPhrase))
+                                clipboard.setPrimaryClip(ClipData.newPlainText("Kaspa Recovery Phrase", resolvedSeedPhrase))
                                 copyNotice = true
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
@@ -6753,6 +7124,7 @@ private fun SignOutBottomSheet(
 private fun NetworkDetailsScreenOverlay(
     selectedNetwork: String,
     testnetAddress: String,
+    customKaspaRestEndpoint: String = "",
     onOpenNetworkSwitch: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -6785,9 +7157,9 @@ private fun NetworkDetailsScreenOverlay(
         selectedNetwork.contains("Galleon", true) -> "https://galleon-testnet.igralabs.com:8545"
         selectedNetwork.contains("Kasplex Testnet", true) -> "https://rpc.kasplextest.xyz"
         isKasplex -> "https://evmrpc.kasplex.org"
-        selectedNetwork.contains("Mainnet", true) -> "https://api.kaspa.org"
-        selectedNetwork.contains("11", true) -> "https://api-tn11.kaspa.org"
-        else -> "https://api-tn10.kaspa.org"
+        selectedNetwork.contains("Mainnet", true) -> customKaspaRestEndpoint.ifBlank { com.example.network.KaspaWalletService.DEFAULT_MAINNET_ENDPOINT }
+        selectedNetwork.contains("11", true) -> com.example.network.KaspaWalletService.DEFAULT_TESTNET_11_ENDPOINT
+        else -> com.example.network.KaspaWalletService.DEFAULT_TESTNET_10_ENDPOINT
     }
 
     val explorerUrl = when {

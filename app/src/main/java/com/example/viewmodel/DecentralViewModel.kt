@@ -426,7 +426,26 @@ class DecentralViewModel(
             } catch (_: Exception) {}
         }
     }
-    private val kaspaWalletService = KaspaWalletService()
+    private val kaspaWalletService = KaspaWalletService(
+        candidateEndpointsProvider = { address, networkName ->
+            val isMainnet = networkName.contains("Mainnet", ignoreCase = true)
+            val isTestnet11 = !isMainnet && networkName.contains("Testnet 11", ignoreCase = true)
+            val isTestnet = !isMainnet && (
+                networkName.contains("Testnet", ignoreCase = true) ||
+                    networkName.contains("tn", ignoreCase = true) ||
+                    address.startsWith("kaspatest:", ignoreCase = true)
+                )
+            val custom = _customKaspaRestEndpoint.value.trim().trimEnd('/')
+            when {
+                isMainnet && custom.isNotEmpty() -> listOf(custom)
+                isMainnet -> listOf(KaspaWalletService.DEFAULT_MAINNET_ENDPOINT)
+                isTestnet11 -> listOf(KaspaWalletService.DEFAULT_TESTNET_11_ENDPOINT)
+                isTestnet -> listOf(KaspaWalletService.DEFAULT_TESTNET_10_ENDPOINT)
+                custom.isNotEmpty() -> listOf(custom)
+                else -> listOf(KaspaWalletService.DEFAULT_MAINNET_ENDPOINT)
+            }
+        }
+    )
     val walletService: KaspaWalletService get() = kaspaWalletService
     private val resolver = DualStackResolver(database, kaspaWalletService)
     val nodeManager = LocalNodeManager.getInstance(application, database, viewModelScope)
@@ -596,6 +615,95 @@ class DecentralViewModel(
 
     private val _biometricsEnabled = MutableStateFlow(securityPrefs.getBoolean("biometrics_enabled", true))
     val biometricsEnabled = _biometricsEnabled.asStateFlow()
+
+    private val _customKaspaRestEndpoint = MutableStateFlow(
+        KaspaWalletService.validateCustomEndpoint(
+            securityPrefs.getString("custom_kaspa_rest_endpoint", "") ?: ""
+        ).getOrDefault("")
+    )
+    val customKaspaRestEndpoint: StateFlow<String> = _customKaspaRestEndpoint.asStateFlow()
+
+    private val _isRecoveryBackupConfirmed = MutableStateFlow(false)
+    val isRecoveryBackupConfirmed: StateFlow<Boolean> = _isRecoveryBackupConfirmed.asStateFlow()
+
+    private val _isActiveKeyBiometricBound = MutableStateFlow(false)
+    val isActiveKeyBiometricBound: StateFlow<Boolean> = _isActiveKeyBiometricBound.asStateFlow()
+
+    fun isRecoveryBackupConfirmedFor(accountDid: String?): Boolean {
+        if (accountDid.isNullOrBlank()) return false
+        return securityPrefs.getBoolean("recovery_backup_confirmed_$accountDid", false)
+    }
+
+    fun confirmRecoveryBackup(accountDid: String? = activeAccount.value?.did) {
+        if (accountDid.isNullOrBlank()) return
+        securityPrefs.edit().putBoolean("recovery_backup_confirmed_$accountDid", true).apply()
+        if (activeAccount.value?.did == accountDid) {
+            _isRecoveryBackupConfirmed.value = true
+        }
+    }
+
+    fun setCustomKaspaRestEndpoint(rawEndpoint: String): Result<String> {
+        val validated = KaspaWalletService.validateCustomEndpoint(rawEndpoint)
+        validated.onSuccess { clean ->
+            securityPrefs.edit().putString("custom_kaspa_rest_endpoint", clean).apply()
+            _customKaspaRestEndpoint.value = clean
+            _statusMessage.value = if (clean.isEmpty()) {
+                "Using default Kaspa REST endpoint (${KaspaWalletService.DEFAULT_MAINNET_ENDPOINT})."
+            } else {
+                "Saved custom Kaspa REST endpoint: $clean"
+            }
+        }
+        return validated
+    }
+
+    fun activeKaspaRestEndpointDisplay(networkName: String = _selectedNetwork.value): String = when {
+        networkName.contains("Mainnet", ignoreCase = true) ->
+            _customKaspaRestEndpoint.value.ifBlank { KaspaWalletService.DEFAULT_MAINNET_ENDPOINT }
+        networkName.contains("Testnet 11", ignoreCase = true) ->
+            KaspaWalletService.DEFAULT_TESTNET_11_ENDPOINT
+        else -> KaspaWalletService.DEFAULT_TESTNET_10_ENDPOINT
+    }
+
+    fun canEnableBiometricBoundKey(accountDid: String? = activeAccount.value?.did): Boolean =
+        isRecoveryBackupConfirmedFor(accountDid) && CryptoUtils.isDeviceLockCurrentlySecure()
+
+    suspend fun setBiometricBoundKeyEnabled(enabled: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        val account = activeAccount.value
+            ?: return@withContext Result.failure(IllegalStateException("No active wallet found."))
+        if (enabled && !isRecoveryBackupConfirmedFor(account.did)) {
+            return@withContext Result.failure(
+                IllegalStateException("Confirm your 12-word recovery phrase backup before turning on the biometric-bound key.")
+            )
+        }
+        if (enabled && !CryptoUtils.isDeviceLockCurrentlySecure()) {
+            return@withContext Result.failure(
+                IllegalStateException("Set a phone screen lock (PIN, pattern, or password) before turning on the biometric-bound key.")
+            )
+        }
+        val alreadyAuthBound = CryptoUtils.isAuthBoundKeystoreCiphertext(account.seedPhrase)
+        val alreadyNormalV2 = CryptoUtils.isNormalKeystoreCiphertext(account.seedPhrase)
+        if (enabled && alreadyAuthBound) {
+            return@withContext Result.success("Biometric-bound Keystore key is already enabled.")
+        }
+        if (!enabled && alreadyNormalV2) {
+            return@withContext Result.success("Normal Keystore key is already enabled.")
+        }
+        return@withContext runCatching {
+            val reencrypted = CryptoUtils.reencryptSeedWithKeystore(
+                existingStoredSeed = account.seedPhrase,
+                requireUserAuth = enabled
+            )
+            database.accountDao().insertAccount(account.copy(seedPhrase = reencrypted))
+            _isActiveKeyBiometricBound.value = CryptoUtils.isAuthBoundKeystoreCiphertext(reencrypted)
+            val message = if (enabled) {
+                "Biometric-bound Keystore key enabled. Keep your 12 words safe."
+            } else {
+                "Switched back to the normal Keystore key."
+            }
+            _statusMessage.value = message
+            message
+        }
+    }
 
     companion object {
         const val WALLET_PASSWORD_KDF = "pbkdf2_hmac_sha256"
@@ -2920,8 +3028,10 @@ class DecentralViewModel(
                                 seedMnemonic = acc.seedPhrase,
                                 networkPrefix = existingNetworkPrefix,
                                 passphrase = passphrase,
-                                accountType = acc.accountType
+                                accountType = acc.accountType,
+                                requireUserAuth = CryptoUtils.isAuthBoundKeystoreCiphertext(acc.seedPhrase)
                             ).copy(
+                                seedPhrase = acc.seedPhrase,
                                 isActive = acc.isActive,
                                 createdAt = acc.createdAt,
                                 accountType = acc.accountType
@@ -2940,6 +3050,10 @@ class DecentralViewModel(
         // Keep Kaspa Wallet synced with active account on Testnet 10
         viewModelScope.launch {
             activeAccount.collect { account ->
+                _isRecoveryBackupConfirmed.value = isRecoveryBackupConfirmedFor(account?.did)
+                _isActiveKeyBiometricBound.value = account?.let {
+                    CryptoUtils.isAuthBoundKeystoreCiphertext(it.seedPhrase)
+                } ?: false
                 _activeAccountLegacyWarning.value = account?.let {
                     CryptoUtils.legacyWalletWarning(
                         storedSeed = it.seedPhrase,
