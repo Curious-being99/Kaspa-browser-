@@ -2417,7 +2417,7 @@ internal fun Kcc20TransactionCard(
     val amountColor = if (isOutgoing) RedTamper else KaspaTea
     val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
     val amountDisplay = when {
-        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()}"
         listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
         else -> {
             val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
@@ -2627,7 +2627,7 @@ private fun Kcc20TransactionDetailDialog(
     }
     val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
     val amountDisplay = when {
-        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()}"
         listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
         else -> {
             val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
@@ -2710,11 +2710,6 @@ private fun Kcc20TransactionDetailDialog(
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isOutgoing) RedTamper else KaspaTea
                         )
-                        Text(
-                            text = "Standard: KCC-20 Kaspa Covenant Token",
-                            fontSize = 10.5.sp,
-                            color = TextMuted
-                        )
                     }
                 }
 
@@ -2733,7 +2728,7 @@ private fun Kcc20TransactionDetailDialog(
 
                 Kcc20DetailFieldItem(
                     label = "STATUS",
-                    value = "${tx.status} • On-Chain BlockDAG Verified",
+                    value = tx.status,
                     isMonospace = false
                 )
 
@@ -8153,16 +8148,21 @@ fun Kcc20TokenDetailSheet(
                     modifier = Modifier.testTag("kcc20_detail_balance")
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append("$effectiveDecimals decimal${if (effectiveDecimals == 1) "" else "s"}")
-                        if (token.outpoints.isNotEmpty()) {
-                            append(" • ${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}")
-                        }
-                    },
-                    color = TextSecondary,
-                    fontSize = 11.5.sp
-                )
+                if (meta.decimalsAvailable || token.outpoints.isNotEmpty()) {
+                    Text(
+                        text = buildString {
+                            if (meta.decimalsAvailable) {
+                                append("$effectiveDecimals decimal${if (effectiveDecimals == 1) "" else "s"}")
+                            }
+                            if (token.outpoints.isNotEmpty()) {
+                                if (meta.decimalsAvailable) append(" • ")
+                                append("${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}")
+                            }
+                        },
+                        color = TextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
