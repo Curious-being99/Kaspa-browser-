@@ -4,6 +4,13 @@ on:
   push:
     branches:
       - fix/rust-security-advisories
+      - main
+      - master
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '**/Cargo.toml'
+      - '.github/workflows/regenerate-rust-lock.yml'
   pull_request:
     branches:
       - main
