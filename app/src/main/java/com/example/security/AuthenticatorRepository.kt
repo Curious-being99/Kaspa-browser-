@@ -67,11 +67,10 @@ class AuthenticatorRepository(
     init {
         repoScope.launch {
             migrateLegacyPrefsIfNeeded()
-            // Re-read the current table instead of publishing a queued Room snapshot.
-            // This prevents stale emissions from overwriting fresh writes in StateFlow.
-            dao.getAllSecrets().collect {
-                refreshAccountsSnapshot()
-            }
+            // StateFlow is updated explicitly after repository mutations. Do not also
+            // collect Room emissions here: a delayed pre-delete emission can race a
+            // synchronous delete and republish rows that no longer exist.
+            refreshAccountsSnapshot()
         }
     }
 
