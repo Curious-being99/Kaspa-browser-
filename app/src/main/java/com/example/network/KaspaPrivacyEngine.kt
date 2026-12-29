@@ -629,8 +629,10 @@ object KaspaPrivacyEngine {
         if (settings.userAgentString != targetUa) {
             settings.userAgentString = targetUa
         }
-        settings.useWideViewPort = isDesktop
-        settings.loadWithOverviewMode = isDesktop
+        // Keep a wide desktop layout viewport without scaling the whole desktop page
+        // down to the phone width. Overview mode is only appropriate for mobile pages.
+        settings.useWideViewPort = true
+        settings.loadWithOverviewMode = !isDesktop
 
         // Reapply metadata every time. WebView may reset Chromium UA metadata during
         // redirects or renderer/process recreation even when the User-Agent string is unchanged.
