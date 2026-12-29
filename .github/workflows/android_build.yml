@@ -332,20 +332,6 @@ jobs:
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
           fi
 
-            echo "=== Verifying signer libraries packaged in APK ==="
-            for abi in arm64-v8a armeabi-v7a; do
-              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
-                echo "Missing wallet signer library for ABI: $abi"
-                exit 1
-              }
-            done
-
-            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true
-
-            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-            rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
-          fi
 
       - name: Generate and verify APK SHA-256 checksums
         run: |
