@@ -2691,10 +2691,10 @@ object CryptoUtils {
         // encryption key. Preserve its exact ciphertext; only new/imported wallets
         // and explicit user-requested key changes may create new ciphertext.
         val encryptedMnemonic = if (preserveExistingSeedCiphertext) {
-            require(!seedMnemonic.isNullOrBlank()) {
-                "An existing encrypted wallet seed is required when preserving its ciphertext."
-            }
-            seedMnemonic
+            seedMnemonic?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException(
+                    "An existing encrypted wallet seed is required when preserving its ciphertext."
+                )
         } else {
             encryptAes256(
                 plainMnemonic,
