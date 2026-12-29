@@ -592,11 +592,9 @@ object KaspaPrivacyEngine {
         settings.useWideViewPort = isDesktop
         settings.loadWithOverviewMode = isDesktop
 
-        val desiredState = Pair(isDesktop, targetUa)
-        if (appliedUaSettingsMode[settings] == desiredState) {
-            return
-        }
-
+        // Reapply metadata every time. WebView may reset Chromium UA metadata during
+        // redirects or renderer/process recreation even when the User-Agent string is unchanged.
+        // A per-WebSettings cache here can therefore leave desktop mode half-applied.
         try {
             if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
                 val current = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(settings)
@@ -606,7 +604,7 @@ object KaspaPrivacyEngine {
                 val baseMeta = defaultMobileMetadata ?: current
                 val builtMeta = buildUserAgentMetadata(baseMeta, isDesktop)
                 androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, builtMeta)
-                appliedUaSettingsMode[settings] = desiredState
+                appliedUaSettingsMode[settings] = Pair(isDesktop, targetUa)
             }
         } catch (_: Throwable) {}
     }
