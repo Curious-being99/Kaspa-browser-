@@ -217,8 +217,7 @@ jobs:
           set -euo pipefail
           mapfile -t lockfiles < <(find . -name Cargo.lock -not -path './target/*' -not -path './.git/*' -print)
           for lockfile in "${lockfiles[@]}"; do
-            if grep -Eq '^name = "atty"
- "$lockfile"; then
+            if grep -Fqx 'name = "atty"' "$lockfile"; then
               echo "::error::Unmaintained atty dependency found in $lockfile"
               exit 1
             fi
