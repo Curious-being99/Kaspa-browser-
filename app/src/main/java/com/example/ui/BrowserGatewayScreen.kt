@@ -3519,7 +3519,27 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         KaspaPrivacyEngine.isGoogleAuthUrl(url) ||
                                             KaspaPrivacyEngine.isEssentialAuthOrCaptchaUrl(url)
                                         )
-                                    val finishedHost = url?.let { KaspaPrivacyEngine.extractHostFast(it) }
+                                    // Reassert the selected mode after the final redirect commits.
+                                    // Some sites replace viewport metadata during startup; keep the
+                                    // browser's desktop selection authoritative for this page load.
+                                    if (view != null && !isChallengeOrAuthUrl) {
+                                        val desktopModeForPage = viewModel.desktopModeEnabled.value
+                                        KaspaPrivacyEngine.applyUserAgentAndMetadata(
+                                            view.settings,
+                                            desktopModeForPage,
+                                            defaultDeviceUa
+                                        )
+                                        if (desktopModeForPage) {
+                                            view.evaluateJavascript(
+                                                KaspaPrivacyEngine.getDesktopViewportScript(
+                                                    isDesktop = true,
+                                                    baseUa = defaultDeviceUa
+                                                ),
+                                                null
+                                            )
+                                        }
+                                    }
+                                    val finishedHost = url?.let { KaspaPrivacyEngine.extractHostFast(url) }
                                     val isChallengeHost = finishedHost != null && challengeCookieHosts.contains(finishedHost)
                                     if (isChallengeOrAuthUrl || isChallengeHost) {
                                         runCatching { android.webkit.CookieManager.getInstance().flush() }
