@@ -7,7 +7,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -20,6 +22,18 @@ class DappPsktTransactionTest {
     private val privateKey = BigInteger.ONE
     private val publicKeyHex = CryptoUtils.to32ByteArray(CryptoUtils.pointMultiply(privateKey).x)
         .joinToString("") { "%02x".format(it) }
+
+    /** Build a real pinned KCC-20 cell; arbitrary scripts containing a pubkey are not valid ownership proofs. */
+    private fun validKcc20RedeemScript(amount: Long = 1L): String {
+        val baseProgram = com.example.network.kaspa.Kcc20ReferenceProtocol.pinnedRefProgram
+            ?: error("Pinned KCC-20 reference program is unavailable in unit-test resources")
+        val state = com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+            amount = BigInteger.valueOf(amount),
+            owner = CryptoUtils.hexToBytes(publicKeyHex)
+        )
+        return com.example.network.kaspa.Kcc20ReferenceProtocol.programFor(state, baseProgram)
+            .joinToString("") { "%02x".format(it) }
+    }
 
     private fun transactionJson(nested: Boolean = false, covenantSigScript: String = "51"): String {
         val userScript = "20" + publicKeyHex + "ac"
@@ -516,14 +530,9 @@ class DappPsktTransactionTest {
     }
 
     @Test
-    fun braidSwapKcc20SwapAutoResolvesRedeemScriptFromCacheAndSignsSuccessfully() {
-        // Construct a realistic KCC-20 covenant note redeem script containing the user's public key
-        // Format: <covenant header/state> + 20<publicKeyHex> + <covenant validator tail>
-        val covenantPrefix = "6b20" + "ee".repeat(32)
-        val userPubkeyPush = "20" + publicKeyHex
-        val covenantTail = "8876a914" + "aa".repeat(20) + "88ac"
-        val covenantRedeemScript = (covenantPrefix + userPubkeyPush + covenantTail).lowercase()
-        assertTrue(covenantRedeemScript.length >= 68)
+    fun braidSwapKcc20SwapAutoResolvesRedeemScriptFromCacheAndRejectsGenericP2shSigning() {
+        // Use a cryptographically valid, pinned KCC-20 reference program with this wallet as owner.
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
 
         // Calculate P2SH hash for the covenant note UTXO
         val p2shHash = CryptoUtils.blake2b256(
@@ -577,29 +586,27 @@ class DappPsktTransactionTest {
         // Verify that redeemScript was automatically resolved
         assertEquals(covenantRedeemScript, prepared.signInputs[0].redeemScript)
 
-        // Sign the prepared transaction with the wallet's private key
-        val result = DappPsktTransaction.signForDapp(prepared, privateKey)
-        val signedTxJson = JSONObject(result)
-        val signedInput0 = signedTxJson.getJSONArray("inputs").getJSONObject(0)
-        val sigScript = signedInput0.getString("signatureScript")
-
-        // For Braid Router / dApp compatibility, signForDapp MUST return a plain SIGHASH_ALL Schnorr signature:
-        // 0x41 (OP_DATA_65) + 64-byte Schnorr + 0x01 (SIGHASH_ALL), exactly 132 hex characters without trailing redeem bytecode.
-        assertTrue("Signature script must not be empty", sigScript.isNotBlank())
-        assertEquals("Signature script must be exactly 132 hex characters (66 bytes)", 132, sigScript.length)
-        assertTrue("Signature script must match Braid SDK's plain SIGHASH_ALL Schnorr regex", sigScript.matches(Regex("(?i)^41[0-9a-f]{128}01$")))
-
-        // Verify cryptographic Schnorr signature
-        val schnorrSigHex = sigScript.substring(2, 130)
-        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(
-            prepared.transaction, 0, KaspaTransactionEngine.SIGHASH_ALL, prepared.utxoEntries[0]
+        // A cached redeem script proves the P2SH program identity, not that a
+        // generic dApp SIGHASH_ALL signature is a valid covenant unlocking witness.
+        // This fixture has no protocol-built successor output or KCC-20 transition,
+        // so the generic dApp signer must fail closed instead of emitting an invalid spend.
+        val error = try {
+            DappPsktTransaction.signForDapp(prepared, privateKey)
+            null
+        } catch (e: IllegalArgumentException) {
+            e
+        }
+        assertNotNull("Generic dApp signing must reject a KCC-20 P2SH input", error)
+        assertTrue(
+            "Rejection should identify the missing verified covenant adapter",
+            error!!.message.orEmpty().contains("P2SH covenant input") ||
+                error.message.orEmpty().contains("not a wallet-owned standard P2PK input")
         )
-        assertTrue(CryptoUtils.verifySchnorrSignature(schnorrSigHex, sighash, CryptoUtils.hexToBytes(publicKeyHex)))
     }
 
     @Test
     fun signsKcc20CovenantNoteWithExplicitRedeemScriptProvidedByDapp() {
-        val covenantRedeemScript = ("6b20" + "ff".repeat(32) + "20" + publicKeyHex + "5152ac").lowercase()
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 10L)
         val p2shHash = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(covenantRedeemScript))
             .joinToString("") { "%02x".format(it) }
 
@@ -843,8 +850,71 @@ class DappPsktTransactionTest {
     }
 
     @Test
+    fun resolvesDistinctRedeemScriptsForMultipleP2shInputsWithoutCrossReuse() {
+        val first = validKcc20RedeemScript(amount = 25L)
+        val second = validKcc20RedeemScript(amount = 40L)
+        assertFalse(first.equals(second, ignoreCase = true))
+        val hash1 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(first)).joinToString("") { "%02x".format(it) }
+        val hash2 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(second)).joinToString("") { "%02x".format(it) }
+        val inputs = JSONArray()
+        listOf(hash1, hash2).forEachIndexed { index, hash ->
+            inputs.put(JSONObject()
+                .put("previousOutpoint", JSONObject().put("transactionId", (if (index == 0) "a1" else "b2").repeat(32)).put("index", index))
+                .put("signatureScript", "")
+                .put("sequence", 0)
+                .put("utxoEntry", JSONObject()
+                    .put("amount", "2500000000")
+                    .put("scriptPublicKey", "aa20" + hash + "87")))
+        }
+        val outputs = JSONArray().put(JSONObject()
+            .put("amount", "4900000000")
+            .put("scriptPublicKey", "20" + publicKeyHex + "ac"))
+        val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
+        val descriptors = JSONArray()
+            .put(JSONObject().put("index", 0).put("redeemScript", first))
+            .put(JSONObject().put("index", 1).put("redeemScript", second))
+        val (resolved, _) = KaspaDappBridge.resolveSignInputsAndRedeemScripts(
+            txJson, descriptors, null, null, "kaspatest:placeholder", publicKeyHex, "Kaspa Testnet 10"
+        )
+        assertEquals(first, resolved.getJSONObject(0).getString("redeemScript"))
+        assertEquals(second, resolved.getJSONObject(1).getString("redeemScript"))
+        val prepared = DappPsktTransaction.prepareForSigning(txJson, resolved, publicKeyHex)
+        assertEquals(first, prepared.signInputs[0].redeemScript)
+        assertEquals(second, prepared.signInputs[1].redeemScript)
+    }
+
+    @Test
+    fun rejectsWrongRedeemScriptForSpecificP2shInput() {
+        val first = validKcc20RedeemScript(amount = 25L)
+        val second = validKcc20RedeemScript(amount = 40L)
+        val hash1 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(first)).joinToString("") { "%02x".format(it) }
+        val hash2 = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(second)).joinToString("") { "%02x".format(it) }
+        val inputs = JSONArray()
+            .put(JSONObject().put("previousOutpoint", JSONObject().put("transactionId", "c3".repeat(32)).put("index", 0))
+                .put("signatureScript", "").put("sequence", 0)
+                .put("utxoEntry", JSONObject().put("amount", "2500000000").put("scriptPublicKey", "aa20" + hash1 + "87")))
+            .put(JSONObject().put("previousOutpoint", JSONObject().put("transactionId", "d4".repeat(32)).put("index", 1))
+                .put("signatureScript", "").put("sequence", 0)
+                .put("utxoEntry", JSONObject().put("amount", "2500000000").put("scriptPublicKey", "aa20" + hash2 + "87")))
+        val outputs = JSONArray().put(JSONObject().put("amount", "4900000000").put("scriptPublicKey", "20" + publicKeyHex + "ac"))
+        val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
+        val descriptors = JSONArray()
+            .put(JSONObject().put("index", 0).put("redeemScript", first))
+            .put(JSONObject().put("index", 1).put("redeemScript", first))
+        val (resolved, _) = KaspaDappBridge.resolveSignInputsAndRedeemScripts(
+            txJson, descriptors, null, null, "kaspatest:placeholder", publicKeyHex, "Kaspa Testnet 10"
+        )
+        try {
+            DappPsktTransaction.prepareForSigning(txJson, resolved, publicKeyHex)
+            fail("Expected per-input P2SH commitment mismatch")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("does not match input 1"))
+        }
+    }
+
+    @Test
     fun resolvesFlatScriptPublicKeyP2shAndTopLevelRedeemScriptViaDappBridge() {
-        val covenantRedeemScript = ("6b20" + "cd".repeat(32) + "20" + publicKeyHex + "5152ac").lowercase()
+        val covenantRedeemScript = validKcc20RedeemScript(amount = 25L)
         val p2shHash = CryptoUtils.blake2b256(CryptoUtils.hexToBytes(covenantRedeemScript))
             .joinToString("") { "%02x".format(it) }
         val flatLockingScript = "0000aa20" + p2shHash + "87"
@@ -915,6 +985,11 @@ class DappPsktTransactionTest {
         )
         val txJson = JSONObject().put("inputs", inputs).put("outputs", outputs).toString()
 
+        // The redeem script is resolved from the authenticated note cache, not
+        // guessed from the wallet key or synthesized by the generic PSKT parser.
+        Kcc20NoteScanner.registerRedeemScript(
+            "8f".repeat(32), 0, p2shHash, expectedP2pkRedeem
+        )
         val prepared = DappPsktTransaction.prepareForSigning(
             txJson,
             JSONArray().put(JSONObject().put("index", 0)),
@@ -1083,4 +1158,56 @@ class DappPsktTransactionTest {
             kpRecipient.wipe()
         }
     }
+    @Test
+    fun kcc20OwnerWitnessAbiPreservesLeaderPathAndOwnerBytes() {
+        val ownerWitness = byteArrayOf(0x11, 0x22, 0x33)
+        val program = byteArrayOf(0x51)
+        val script = com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithOwnerWitness(
+            listOf(
+                com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+                    amount = BigInteger.ONE,
+                    owner = ByteArray(32) { 0x11 }
+                )
+            ),
+            ownerWitness,
+            program
+        )
+        val pushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            script.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertEquals(9, pushes.size)
+        assertTrue(pushes[6].contentEquals(byteArrayOf(0x00, 0x11, 0x22, 0x33)))
+        assertTrue(pushes.last().contentEquals(program))
+    }
+
+    @Test
+    fun kcc20CovenantIdOwnerAllowsEmptyLeaderAndDelegatorWitness() {
+        val program = byteArrayOf(0x51)
+        val nextState = listOf(
+            com.example.network.kaspa.Kcc20ReferenceProtocol.CellState(
+                amount = BigInteger.ONE,
+                owner = ByteArray(32) { 0x22 },
+                ownerScheme = 0x04
+            )
+        )
+        val leader = com.example.network.kaspa.Kcc20ReferenceProtocol.leaderScriptWithOwnerWitness(
+            nextState, ByteArray(0), program
+        )
+        val leaderPushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            leader.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertTrue(leaderPushes[6].contentEquals(byteArrayOf(0x00)))
+
+        val delegator = com.example.network.kaspa.Kcc20ReferenceProtocol.delegatorScriptWithOwnerWitness(
+            ByteArray(0), program
+        )
+        val delegatorPushes = com.example.network.kaspa.Kcc20ReferenceProtocol.parseAllPushes(
+            delegator.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        )
+        assertEquals(3, delegatorPushes.size)
+        assertTrue(delegatorPushes[0].isEmpty())
+        assertTrue(delegatorPushes.last().contentEquals(program))
+    }
+
+
 }

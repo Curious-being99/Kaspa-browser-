@@ -1627,7 +1627,9 @@ fun KaspaTestnetWalletScreen(
     // Create New Wallet Dialog
     if (showCreateWalletDialog) {
         val activeNet by viewModel.selectedNetwork.collectAsState()
+        val context = LocalContext.current
         var passphraseInput by remember { mutableStateOf("") }
+        var keystoreAuthError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showCreateWalletDialog = false },
             containerColor = SurfaceCard,
@@ -1635,6 +1637,7 @@ fun KaspaTestnetWalletScreen(
             text = {
                 Column {
                     Text("Generate a new BIP-39 12-word wallet for $activeNet.", fontSize = 12.sp, color = TextSecondary)
+                    keystoreAuthError?.let { Text(it, color = RedTamper, fontSize = 12.sp) }
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = passphraseInput,
@@ -1656,8 +1659,17 @@ fun KaspaTestnetWalletScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showCreateWalletDialog = false
-                        viewModel.createNewTestnetWallet(null, passphraseInput)
+                        keystoreAuthError = null
+                        BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                            context = context,
+                            title = "Secure New Wallet",
+                            subtitle = "Authenticate with fingerprint, face, or device PIN to initialize the wallet Keystore key",
+                            onSuccess = {
+                                showCreateWalletDialog = false
+                                viewModel.createNewTestnetWallet(null, passphraseInput)
+                            },
+                            onError = { message -> keystoreAuthError = message }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = KaspaTea)
                 ) {
@@ -1675,8 +1687,10 @@ fun KaspaTestnetWalletScreen(
     // Import Wallet Dialog
     if (showImportWalletDialog) {
         val activeNet by viewModel.selectedNetwork.collectAsState()
+        val context = LocalContext.current
         var mnemonicInput by remember { mutableStateOf("") }
         var passphraseInput by remember { mutableStateOf("") }
+        var keystoreAuthError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showImportWalletDialog = false },
             containerColor = SurfaceCard,
@@ -1684,6 +1698,7 @@ fun KaspaTestnetWalletScreen(
             text = {
                 Column {
                     Text("Enter your 12 or 24-word recovery phrase separated by spaces for $activeNet:", fontSize = 12.sp, color = TextSecondary)
+                    keystoreAuthError?.let { Text(it, color = RedTamper, fontSize = 12.sp) }
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedTextField(
                         value = mnemonicInput,
@@ -1719,8 +1734,17 @@ fun KaspaTestnetWalletScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        showImportWalletDialog = false
-                        viewModel.importTestnetWallet(mnemonicInput, null, passphraseInput)
+                        keystoreAuthError = null
+                        BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                            context = context,
+                            title = "Secure Wallet Import",
+                            subtitle = "Authenticate with fingerprint, face, or device PIN before encrypting the recovery phrase",
+                            onSuccess = {
+                                showImportWalletDialog = false
+                                viewModel.importTestnetWallet(mnemonicInput, null, passphraseInput)
+                            },
+                            onError = { message -> keystoreAuthError = message }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                     enabled = mnemonicInput.isNotBlank()
@@ -2393,7 +2417,7 @@ internal fun Kcc20TransactionCard(
     val amountColor = if (isOutgoing) RedTamper else KaspaTea
     val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
     val amountDisplay = when {
-        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()}"
         listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
         else -> {
             val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
@@ -2603,7 +2627,7 @@ private fun Kcc20TransactionDetailDialog(
     }
     val rawQty = tx.amountRaw.trim().takeIf { it.isNotBlank() && it != "0" }
     val amountDisplay = when {
-        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()} base units"
+        isUnknownToken -> "$signPrefix${rawQty ?: tx.amount.toLong().toString()}"
         listEntry != null && rawQty != null -> "$signPrefix${formatKcc20BalanceDisplay(rawQty, listEntry.decimals)} ${tx.ticker}"
         else -> {
             val formattedNum = java.math.BigDecimal.valueOf(tx.amount).stripTrailingZeros().toPlainString()
@@ -2686,11 +2710,6 @@ private fun Kcc20TransactionDetailDialog(
                             fontWeight = FontWeight.ExtraBold,
                             color = if (isOutgoing) RedTamper else KaspaTea
                         )
-                        Text(
-                            text = "Standard: KCC-20 Kaspa Covenant Token",
-                            fontSize = 10.5.sp,
-                            color = TextMuted
-                        )
                     }
                 }
 
@@ -2709,7 +2728,7 @@ private fun Kcc20TransactionDetailDialog(
 
                 Kcc20DetailFieldItem(
                     label = "STATUS",
-                    value = "${tx.status} • On-Chain BlockDAG Verified",
+                    value = tx.status,
                     isMonospace = false
                 )
 
@@ -2936,11 +2955,6 @@ private fun KaspaFeeCalculatorSection(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                         }
-                        Text(
-                            text = "Live RPC Sync",
-                            fontSize = 9.sp,
-                            color = KaspaTea
-                        )
                     }
                 }
 
@@ -2955,7 +2969,7 @@ private fun KaspaFeeCalculatorSection(
 
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "Estimate only. The final fee depends on the actual inputs, outputs, and signed transaction mass. Toccata minimum-standard relay policy is applied; the node's acceptance policy can still vary by network and version.",
+                    text = "Estimate only. The final fee depends on the actual inputs, outputs, and signed transaction mass.",
                     fontSize = 10.sp,
                     color = TextSecondary,
                     lineHeight = 14.sp
@@ -4809,15 +4823,6 @@ private fun ConfirmSendScreenOverlay(
         else -> "m/44'/111111'/0'/0/0 (Schnorr / secp256k1)"
     }
 
-    val broadcastEndpoint = when {
-        selectedNetwork.contains("Igra Mainnet", true) -> "rpc.igralabs.com:8545"
-        selectedNetwork.contains("Galleon", true) -> "galleon-testnet.igralabs.com:8545"
-        selectedNetwork.contains("Kasplex Testnet", true) -> "rpc.kasplextest.xyz"
-        isKasplex -> "evmrpc.kasplex.org"
-        selectedNetwork.contains("Mainnet", true) -> "api.kaspa.org"
-        selectedNetwork.contains("11", true) -> "api-tn11.kaspa.org"
-        else -> "api-tn10.kaspa.org"
-    }
     val context = LocalContext.current
     val hasPassword by viewModel.hasWalletPassword.collectAsState()
     val biometricsEnabled by viewModel.biometricsEnabled.collectAsState()
@@ -4848,7 +4853,13 @@ private fun ConfirmSendScreenOverlay(
                     proceedToBroadcast()
                 },
                 onError = { err ->
-                    if (hasPassword) {
+                    // Biometric-enabled wallets must never reveal a second password
+                    // authorization panel on this review screen. Keep the failure visible
+                    // and require the user to retry or cancel.
+                    if (biometricsEnabled) {
+                        showPasswordFallback = false
+                        authErrorMessage = err
+                    } else if (hasPassword) {
                         showPasswordFallback = true
                         authErrorMessage = "$err. Please enter your wallet password below."
                     } else {
@@ -4856,6 +4867,9 @@ private fun ConfirmSendScreenOverlay(
                     }
                 }
             )
+        } else if (biometricsEnabled) {
+            // Do not silently downgrade biometric protection to password entry.
+            authErrorMessage = "Biometric or device PIN authentication is unavailable on this device."
         } else if (hasPassword) {
             showPasswordFallback = true
         } else {
@@ -5055,20 +5069,6 @@ private fun ConfirmSendScreenOverlay(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("Broadcast RPC:", fontSize = 12.sp, color = TextMuted)
-                                Text(
-                                    text = broadcastEndpoint,
-                                    fontSize = 11.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = ElectricCyan
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
                                 Text(if (isEvm) "Execution Units:" else "Estimated BlockDAG Mass:", fontSize = 12.sp, color = TextMuted)
                                 Text(
                                     text = if (isEvm) "21,000 standard gas units" else "${breakdown.totalMass} mass units",
@@ -5124,7 +5124,7 @@ private fun ConfirmSendScreenOverlay(
                                 lineHeight = 16.sp
                             )
 
-                            if (showPasswordFallback) {
+                            if (showPasswordFallback && !biometricsEnabled) {
                                 Spacer(modifier = Modifier.height(14.dp))
                                 OutlinedTextField(
                                     value = passwordInput,
@@ -6955,13 +6955,13 @@ private fun NetworkDetailsScreenOverlay(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Broadcast RPC Endpoint",
+                                    text = "Kaspa REST API Endpoint",
                                     fontSize = 12.sp,
                                     color = TextSecondary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                                 Text(
-                                    text = if (isEvm) "JSON-RPC (EVM)" else "gRPC / REST",
+                                    text = if (isEvm) "JSON-RPC (EVM)" else "HTTPS / REST",
                                     fontSize = 10.sp,
                                     color = TextMuted,
                                     fontFamily = FontFamily.Monospace
@@ -6979,7 +6979,7 @@ private fun NetworkDetailsScreenOverlay(
                                 } else if (isKasplex) {
                                     "Transactions broadcast directly to Kasplex Layer 2 RPC (evmrpc.kasplex.org). Gas fee is settled in KAS."
                                 } else {
-                                    "Transactions broadcast directly to Kaspa BlockDAG P2P node mempool with 10 BPS instant consensus finality."
+                                    "Kaspa REST API for network data and signed transaction submission via POST /transactions. The selected network determines the API host."
                                 },
                                 fontSize = 11.5.sp,
                                 color = TextMuted,
@@ -6989,6 +6989,26 @@ private fun NetworkDetailsScreenOverlay(
                     }
                 }
 
+                // KCC-20 indexer endpoints are separate from native Kaspa REST.
+                if (!isEvm && isMainnet) {
+                    item {
+                        Surface(
+                            color = SurfaceDark,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, SurfaceCardBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("KCC20 INDEXER ENDPOINTS", fontSize = 12.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                                Text("Primary · Kasvio", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text("https://kasvio.network/api/kcc20/v4", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = ElectricCyan)
+                                Text("Fallback · Kascov", fontSize = 12.sp, color = TextPrimary, fontWeight = FontWeight.Bold)
+                                Text("https://kascov.io/data/mainnet", fontSize = 11.5.sp, fontFamily = FontFamily.Monospace, color = ElectricCyan)
+                                Text("KCC-20 indexer data only. Native KAS UTXOs, signing and transaction submission use the Kaspa REST/node transport above.", fontSize = 11.sp, color = TextMuted, lineHeight = 16.sp)
+                            }
+                        }
+                    }
+                }
                 // Address & Protocol Specifications Card
                 item {
                     Surface(
@@ -7105,6 +7125,7 @@ fun WalletSetupFlow(
     initialStep: WalletSetupStep = WalletSetupStep.WELCOME,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var currentStep by remember { mutableStateOf(initialStep) }
     var walletName by remember { mutableStateOf("") }
     var walletPassword by remember { mutableStateOf("") }
@@ -7507,9 +7528,17 @@ fun WalletSetupFlow(
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()
                                 }
-                                viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
-                                    if (saved) finishImport() else errorMessage = "Could not save wallet password. Please try again."
-                                }
+                                BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                    context = context,
+                                    title = "Secure Wallet Import",
+                                    subtitle = "Authenticate with fingerprint, face, or device PIN to authorize Keystore encryption",
+                                    onSuccess = {
+                                        viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
+                                            if (saved) finishImport() else errorMessage = "Could not save wallet password. Please try again."
+                                        }
+                                    },
+                                    onError = { message -> errorMessage = "Wallet import authentication failed: $message" }
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                             shape = RoundedCornerShape(14.dp),
@@ -7701,13 +7730,21 @@ fun WalletSetupFlow(
                                     viewModel.refreshTestnetWallet()
                                     onWalletReady()
                                 }
-                                if (walletPassword.isBlank()) {
-                                    finishSetup()
-                                } else {
-                                    viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
-                                        if (saved) finishSetup() else errorMessage = "Could not save wallet password. Please try again."
-                                    }
-                                }
+                                BiometricAuthHelper.authenticateWithBiometricOrDeviceLock(
+                                    context = context,
+                                    title = "Secure New Wallet",
+                                    subtitle = "Authenticate with fingerprint, face, or device PIN before saving the new wallet",
+                                    onSuccess = {
+                                        if (walletPassword.isBlank()) {
+                                            finishSetup()
+                                        } else {
+                                            viewModel.setWalletPassword(walletPassword, enableBiometrics = true) { saved ->
+                                                if (saved) finishSetup() else errorMessage = "Could not save wallet password. Please try again."
+                                            }
+                                        }
+                                    },
+                                    onError = { message -> errorMessage = "Wallet creation authentication failed: $message" }
+                                )
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = KaspaTea),
                             shape = RoundedCornerShape(14.dp),
@@ -8111,16 +8148,21 @@ fun Kcc20TokenDetailSheet(
                     modifier = Modifier.testTag("kcc20_detail_balance")
                 )
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        append("$effectiveDecimals decimal${if (effectiveDecimals == 1) "" else "s"}")
-                        if (token.outpoints.isNotEmpty()) {
-                            append(" • ${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}")
-                        }
-                    },
-                    color = TextSecondary,
-                    fontSize = 11.5.sp
-                )
+                if (meta.decimalsAvailable || token.outpoints.isNotEmpty()) {
+                    Text(
+                        text = buildString {
+                            if (meta.decimalsAvailable) {
+                                append("$effectiveDecimals decimal${if (effectiveDecimals == 1) "" else "s"}")
+                            }
+                            if (token.outpoints.isNotEmpty()) {
+                                if (meta.decimalsAvailable) append(" • ")
+                                append("${token.outpoints.size} indexed coin outpoint${if (token.outpoints.size == 1) "" else "s"}")
+                            }
+                        },
+                        color = TextSecondary,
+                        fontSize = 11.5.sp
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(12.dp))

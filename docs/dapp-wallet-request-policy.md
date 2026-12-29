@@ -1,27 +1,63 @@
-# Kaspa Browser dApp wallet bridge
+# Kaspa Browser dApp wallet signing policy
 
-## Implemented in this draft
+## Universal signing boundary
 
-- HTTPS main-frame provider injection using AndroidX WebView messaging; no `addJavascriptInterface`.
-- Per-origin connect permission and native confirmation for wallet connection.
-- Read-only account, network and public-key methods.
-- Native message-signing approval.
-- `signPskt({ txJsonString, options: { signInputs } })`: signs only requested standard P2PK inputs controlled by the active wallet, supports Safe-JSON transactions nested under `transaction`, honors only `SIGHASH_ALL`, preserves all unselected input scripts and other JSON metadata, and recalculates mass using the declared UTXO amounts.
-- `submitTransaction(txJsonString)`: requires a separate native approval and submits through the existing Kaspa wallet service.
+There is no universal covenant witness format. The wallet uses protocol-specific adapters and never infers authorization from a P2SH hash, a public-key substring, or a protocol name supplied by an untrusted dApp.
 
-## Transaction safety rules
+- Standard version-0 P2PK inputs are signed only when the complete locking script exactly matches the active wallet public key.
+- P2SH/covenant inputs are not passed to the generic P2PK signer.
+- A fully constructed covenant unlocking script may be passed through unchanged only after its redeem script is checked against that input's P2SH commitment and the transaction is reviewed. This pass-through does not mean the wallet has independently proven covenant authorization; the protocol's adapter or a trusted protocol builder must validate its semantics.
+- If the wallet is expected to construct a covenant witness or contribute a protocol-specific signature, a reviewed adapter must define the exact script/witness encoding, sighash, authorization rules, state transitions, and validation fixtures.
+- Every input has its own redeem script and witness. No script, signature, ordered argument, or authorization proof may be copied from another input.
+- A transaction-wide redeem script is unambiguous only when the transaction has exactly one P2SH input.
+- Unknown covenant protocols, unsupported script versions, missing witness fields, and unrecognized authorization schemes fail closed before approval or broadcast.
 
-- Only standard version-0 P2PK locking scripts matching the active wallet public key can be signed by this signer.
-- P2SH/covenant inputs are not blindly signed. Their scriptSig is preserved exactly, including an empty scriptSig where the protocol's transaction flow requires it. The wallet signs only the explicit funding inputs listed by the dApp.
-- Duplicate outpoints, duplicate input indexes, unsupported sighash types, malformed scripts, mismatched sender, invalid UTXO metadata, insufficient wallet fee floor and excessive transaction mass are rejected.
-- Submission separately confirms the transaction and permits non-P2PK protocol-authorized input scripts to remain unchanged. The receiving node remains the final consensus/mempool gate.
+## PSKT request contract
 
-## Compatibility boundaries
+`signPskt({ txJsonString, options: { signInputs, redeemScripts } })`
 
-This is a generic Kaspa PSKT signing path, not a complete protocol implementation. It can participate in KRC-20 or NFT marketplace flows when their PSKT follows the supported Safe-JSON shape and uses wallet-owned P2PK funding inputs alongside pre-authorized protocol inputs. This does not independently build or validate marketplace intent, token state, P2SH redeem scripts, covenant templates, or commit/reveal sequences. Those need protocol-specific builders and transaction-review logic.
+- `signInputs` selects only inputs for which the active wallet is explicitly requested and authorized to produce a signature.
+- Per-input descriptors may include a redeem script and protocol-specific data. Indexed `redeemScripts` arrays/objects are resolved by transaction input index.
+- Each supplied redeem script is checked against that input's P2SH locking-script commitment.
+- A protocol-built complete unlocking script must remain attached to its corresponding transaction input and must not be added to the generic key-signing set.
+- The wallet preserves pre-existing signatures and unlocking scripts. It never fabricates missing redeem scripts, witness arguments, state successors, covenant identifiers, or authorization proofs.
+- Missing or ambiguous data produces an actionable error naming the affected input and required field.
 
-Kasplex and Igra EVM dApps require a separate EVM account derivation/signing implementation and EIP-1193 provider. This draft does not expose `window.ethereum` or claim EVM signing compatibility.
+## KCC-20 adapter status
 
-## Validation status
+The current KCC-20 implementation recognizes pinned Reference, Q4, and KB template families and has a structured leader/delegator witness builder. It is not yet a complete implementation of every KCC-20 authorization path.
 
-The draft includes unit tests for selected-input signing, preserving covenant input scripts and metadata, fee-floor enforcement, submission inspection, wallet-key ownership, and duplicate outpoints. These tests have not yet been executed with Gradle in this environment. Android build, CI, device testing, testnet submission, and end-to-end KRC-20/NFT tests remain required. Do not merge until those checks pass.
+| KCC-20 feature | Current handling |
+|---|---|
+| Owner scheme 0x00, normal Schnorr path | Structured signing path, subject to template/state/continuation checks |
+| Owner schemes 0x01–0x04 | Not enabled for wallet-constructed spending witnesses |
+| Borrow scheme 0x00 | Normal path only |
+| Borrow schemes 0x01–0x03 and borrow path 0x01 | Not enabled; do not infer or synthesize witnesses |
+| Non-zero extension commitment | Not enabled for wallet-constructed spends |
+| PublicMint, TokenSeed, issuer/minter programs, other compilations/layouts | Not enabled unless independently authenticated and implemented |
+
+The KCC-20 guide in this repository explicitly identifies these paths as not covered by its verified examples. Keep the runtime checks until conformance vectors and real transaction fixtures establish each path. Creating an output with an owner scheme is not proof that spending that owner scheme is supported.
+
+## Adding a covenant adapter
+
+Each adapter must be independently reviewed and must:
+
+1. Identify the protocol from authenticated deployment/template provenance, not from a caller-supplied label alone.
+2. Validate every input's redeem script against its own P2SH locking script and authenticate any referenced deployment artifacts.
+3. Define ownership/authorization semantics for each supported scheme.
+4. Build the exact protocol unlocking script, preserving byte order, minimal-push rules, witness tags, and argument ordering.
+5. Validate every continuation/successor state and its binding to the transaction outputs.
+6. Calculate the protocol-required sighash and verify locally every signature the wallet creates.
+7. Handle multiple inputs of the same and different covenant families without mixing their witnesses.
+8. Reject unsupported modes before user approval; never fall back to generic P2PK signing.
+9. Include golden byte fixtures, negative/mismatch fixtures, multi-input fixtures, and testnet end-to-end submission tests.
+
+## Other covenant families
+
+Other covenant protocols are not automatically supported by the KCC-20 adapter. They require their own authenticated adapters or a complete protocol-built unlocking script for safe pass-through. An unknown covenant must not be treated as a KCC-20 covenant or as P2PK.
+
+Kasplex/Igra EVM dApps also require a separate EVM account and signing/provider implementation; Kaspa PSKT signing does not provide EIP-1193 compatibility.
+
+## Release gate
+
+Do not describe the wallet as universally covenant-compatible until each advertised adapter passes its conformance suite, multi-P2SH tests, Android build/tests, and testnet transaction tests. Node acceptance is necessary but does not replace local protocol validation.

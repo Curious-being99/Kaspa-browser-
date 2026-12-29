@@ -50,6 +50,8 @@ import com.example.network.kaspa.Kcc20WalletToken
 import com.example.network.kaspa.Kcc20TransactionHistoryItem
 import com.example.network.kaspa.KbKcc20StandardAssembler
 import com.example.network.kaspa.KbKcc20ScriptCodec
+import com.example.network.kaspa.Kcc20ReferenceProtocol
+import com.example.network.kaspa.KbKcc20Protocol
 import com.example.network.kaspa.Kcc20NoteScanner
 import java.math.BigDecimal
 import com.example.model.UpdateStatus
@@ -1608,18 +1610,38 @@ class DecentralViewModel(
     fun triggerPostSwapRefresh() {
         postSwapRefreshJob?.cancel()
         postSwapRefreshJob = viewModelScope.launch {
-            val intervals = listOf(0L, 800L, 1600L, 2600L, 4000L, 6500L, 10000L)
-            for (delayMs in intervals) {
-                if (delayMs > 0L) {
-                    kotlinx.coroutines.delay(delayMs)
+            // Refresh only the active network/address. The old implementation called
+            // refreshTestnetWallet() (which itself refreshed Kaspa twice) and then
+            // refreshKaspaWallet() again on every one of seven passes. On Mainnet this
+            // also queried the Testnet address, producing stale balances and heavy
+            // redundant traffic immediately after a successful broadcast.
+            val account = activeAccount.value ?: return@launch
+            val network = _selectedNetwork.value
+            if (isEvmNetwork(network)) return@launch
+            val address = if (network.contains("Mainnet", ignoreCase = true)) {
+                getMainnetAddressForAccount(account)
+            } else {
+                getTestnetAddressForAccount(account)
+            }
+            if (address.isBlank()) return@launch
+
+            val refreshIntervals = listOf(0L, 2_500L, 7_000L)
+            refreshKrc20Tokens()
+            refreshKcc20Tokens()
+            refreshKcc20Transactions()
+            for (delayMs in refreshIntervals) {
+                if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+                if (_selectedNetwork.value != network || activeAccount.value?.did != account.did) {
+                    return@launch
                 }
-                try {
-                    refreshTestnetWallet()
-                    refreshKaspaWallet()
-                    refreshKrc20Tokens()
-                    refreshKcc20Tokens()
-                    refreshKcc20Transactions()
-                } catch (_: Exception) {}
+                refreshKaspaWallet(address)
+            }
+            // Token indexers lag behind the KAS broadcast; do one later token refresh
+            // rather than repeating every indexer request during wallet reconciliation.
+            kotlinx.coroutines.delay(7_000L)
+            if (_selectedNetwork.value == network && activeAccount.value?.did == account.did) {
+                refreshKcc20Tokens()
+                refreshKcc20Transactions()
             }
         }
     }
@@ -1717,22 +1739,9 @@ class DecentralViewModel(
                     val senderAddr = if (acc != null) {
                         if (isMainnet) getMainnetAddressForAccount(acc) else getTestnetAddressForAccount(acc)
                     } else ""
-                    val newHistory = Kcc20TransactionHistoryItem(
-                        txId = txId,
-                        tokenContractId = token.contractId.trim().lowercase().removePrefix("0x"),
-                        ticker = cleanTicker,
-                        operation = "SEND",
-                        amount = parsedAmount.toDouble(),
-                        amountRaw = rawStr,
-                        fromAddress = senderAddr,
-                        toAddress = cleanRecipient,
-                        timestamp = System.currentTimeMillis(),
-                        status = "ACCEPTED",
-                        feeKas = 0.0001,
-                        protocolType = com.example.network.kaspa.KaspaProtocolType.KCC20_COVENANT
-                    )
-                    _kcc20Transactions.value = (listOf(newHistory) + _kcc20Transactions.value.filter { it.txId != txId })
-                        .sortedByDescending { it.timestamp }
+                    // Do not insert a locally inferred activity record here. The KCC-20
+                    // activity feed is indexer-only; refreshKcc20TransactionsSuspend()
+                    // will display this transaction once the configured indexer indexes it.
                     val cleanCid = token.contractId.trim().lowercase().removePrefix("0x")
                     if (cleanCid.matches(Regex("[0-9a-f]{64}")) &&
                         !_kcc20ContractIds.value.any { it.equals(cleanCid, ignoreCase = true) }
@@ -1890,10 +1899,29 @@ class DecentralViewModel(
                         network = networkName,
                         account = updatedAcc
                     )
+                    if (!isEvm) prewarmKaspaTransferSession(newAddress, networkName)
                     refreshTestnetWallet()
                 } catch (e: Throwable) {
                     _statusMessage.value = e.message ?: "Failed to switch network"
                 }
+            }
+        }
+    }
+
+    /**
+     * Warm the persistent native node/UTXO session off the UI thread. No keys are
+     * opened and no transaction is signed or broadcast by this operation.
+     */
+    private fun prewarmKaspaTransferSession(senderAddress: String, networkName: String) {
+        if (senderAddress.isBlank() || isEvmNetwork(networkName)) return
+        val networkId = when {
+            senderAddress.startsWith("kaspa:", ignoreCase = true) -> "mainnet"
+            networkName.contains("Testnet 11", ignoreCase = true) -> "testnet-11"
+            else -> "testnet-10"
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                CryptoUtils.prewarmKaspaTransferSession(networkId, senderAddress)
             }
         }
     }
@@ -1903,6 +1931,54 @@ class DecentralViewModel(
         val accountId = account.did.takeIf { it.isNotBlank() } ?: account.handle
         if (accountId.isBlank()) return ""
         return com.example.dapp.EvmPassphraseVault.load(getApplication(), accountId)
+    }
+
+    /**
+     * Verifies the configured BIP-39 passphrase against the pinned account public key
+     * using the native signer. The recovery phrase never enters a Kotlin String.
+     */
+    private suspend fun resolveVerifiedKaspaPassphraseNative(
+        account: AccountEntity,
+        prefix: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val passphrase = loadStoredPassphrase(account)
+            var nativePublicKey = ""
+            CryptoUtils.withEphemeralKaspaSigner(
+                account = account,
+                prefix = prefix,
+                passphrase = passphrase
+            ) { signer ->
+                nativePublicKey = signer.publicKeyHex.trim()
+                    .removePrefix("0x").removePrefix("0X").lowercase()
+            }
+            require(nativePublicKey.matches(Regex("[0-9a-f]{64}"))) {
+                "Native wallet returned an invalid public key."
+            }
+            val expectedPub = account.publicKeyHex.trim()
+                .removePrefix("0x").removePrefix("0X").lowercase()
+            when {
+                expectedPub.isEmpty() -> {
+                    val rowsPinned = database.accountDao().pinPublicKeyIfMissing(
+                        did = account.did,
+                        publicKeyHex = nativePublicKey
+                    )
+                    val latest = database.accountDao().getAccountByDid(account.did)
+                        ?: throw IllegalStateException("Wallet account no longer exists.")
+                    val latestPub = latest.publicKeyHex.trim()
+                        .removePrefix("0x").removePrefix("0X").lowercase()
+                    require(latestPub == nativePublicKey) {
+                        if (rowsPinned == 0) "Wallet identity changed while unlocking. Lock the wallet and try again."
+                        else "Unable to persist the wallet public key. Unlock was cancelled."
+                    }
+                }
+                !expectedPub.matches(Regex("[0-9a-f]{64}")) ->
+                    throw IllegalStateException("Saved wallet public key is invalid. Restore or repair this wallet before signing.")
+                expectedPub != nativePublicKey ->
+                    throw IllegalStateException("Incorrect or unavailable BIP-39 passphrase for this wallet.")
+            }
+            passphrase
+        }
     }
 
     private suspend fun resolveVerifiedPassphrase(
@@ -2871,9 +2947,15 @@ class DecentralViewModel(
                         accountType = it.accountType
                     )
                 }
-                val testnetAddr = getTestnetAddressForAccount(account)
-                if (testnetAddr.isNotBlank()) {
-                    refreshKaspaWallet(testnetAddr)
+                val networkName = _selectedNetwork.value
+                val activeAddress = if (networkName.contains("Mainnet", ignoreCase = true)) {
+                    getMainnetAddressForAccount(account)
+                } else {
+                    getTestnetAddressForAccount(account)
+                }
+                if (activeAddress.isNotBlank()) {
+                    refreshKaspaWallet(activeAddress)
+                    prewarmKaspaTransferSession(activeAddress, networkName)
                     refreshKcc20Tokens()
                 }
             }
@@ -3279,27 +3361,16 @@ class DecentralViewModel(
                         com.example.network.kaspa.Kcc20IndexerClient.refreshCatalogImageCache(kascovNetwork)
                     }
                 }
-                val existingForAddress = _kcc20Transactions.value.filter { item ->
-                    item.fromAddress.equals(walletAddress, ignoreCase = true) ||
-                        item.toAddress.equals(walletAddress, ignoreCase = true)
-                }
                 historyResult.onSuccess { indexedItems ->
-                    val merged = LinkedHashMap<String, Kcc20TransactionHistoryItem>()
-                    for (item in indexedItems) {
-                        val key = "${item.txId.lowercase()}:${item.tokenContractId.lowercase()}"
-                        merged[key] = item
-                    }
-                    // Preserve any freshly-broadcast local tx for this address if the indexer hasn't indexed it yet
-                    for (localItem in existingForAddress) {
-                        val key = "${localItem.txId.lowercase()}:${localItem.tokenContractId.lowercase()}"
-                        if (!merged.containsKey(key)) {
-                            merged[key] = localItem
-                        }
-                    }
-                    _kcc20Transactions.value = merged.values.sortedByDescending { it.timestamp }
+                    // The configured Kascov indexer is the sole source of KCC-20
+                    // token history and activities. No local/RPC/scanner records
+                    // are merged into this list.
+                    _kcc20Transactions.value = indexedItems
+                        .distinctBy { "${it.txId.lowercase()}:${it.tokenContractId.lowercase()}" }
+                        .sortedByDescending { it.timestamp }
                 }.onFailure {
-                    // Retain only items belonging to the active address
-                    _kcc20Transactions.value = existingForAddress.sortedByDescending { it.timestamp }
+                    // Keep the last successful indexer snapshot; never substitute
+                    // locally inferred transaction/activity records.
                 }
             } catch (_: Exception) {
             }
@@ -3453,387 +3524,170 @@ class DecentralViewModel(
         if (!cleanContractId.matches(Regex("[0-9a-f]{64}"))) {
             return@withContext Result.failure(IllegalArgumentException("KCC-20 transfer requires a 32-byte hex covenant ID"))
         }
-        val currentNet = _selectedNetwork.value
-        if (isEvmNetwork(currentNet) || currentNet.contains("11")) {
-            return@withContext Result.failure(
-                IllegalStateException("KCC-20 is only supported on Kaspa Mainnet and Kaspa Testnet 10 (selected: $currentNet).")
-            )
+        val network = _selectedNetwork.value
+        if (isEvmNetwork(network) || network.contains("11")) {
+            return@withContext Result.failure(IllegalStateException("KCC-20 is only supported on Kaspa Mainnet and Kaspa Testnet 10."))
         }
-        val isMainnet = currentNet.contains("Mainnet", ignoreCase = true)
-        val expectedPrefix = if (isMainnet) "kaspa" else "kaspatest"
-        val cleanRecipient = recipientAddress.trim()
-
-        if (!cleanRecipient.startsWith("$expectedPrefix:", ignoreCase = true) || cleanRecipient.length < 40) {
-            return@withContext Result.failure(IllegalArgumentException("Recipient must be a valid $currentNet address ($expectedPrefix:q...)"))
+        val prefix = if (network.contains("Mainnet", ignoreCase = true)) "kaspa" else "kaspatest"
+        val recipient = recipientAddress.trim()
+        if (!recipient.startsWith("$prefix:", ignoreCase = true) || recipient.length < 40) {
+            return@withContext Result.failure(IllegalArgumentException("Recipient must be a valid $network address ($prefix:q...)"))
         }
-
-        // 1. Decode recipient 32-byte public key / script hash from Kaspa address
-        val recipientPubkey32 = try {
-            CryptoUtils.extractPublicKeyFromAddress(cleanRecipient) ?: run {
-                val scriptPubKey = KaspaTransactionEngine.decodeAddressToScriptPublicKey(cleanRecipient)
-                val scriptHex = scriptPubKey.script
-                val hexPayload = when {
-                    scriptHex.startsWith("20") && scriptHex.length >= 66 -> scriptHex.substring(2, 66)
-                    scriptHex.startsWith("aa20") && scriptHex.length >= 68 -> scriptHex.substring(4, 68)
-                    else -> scriptHex.takeLast(64)
+        val recipientKey = try {
+            CryptoUtils.extractPublicKeyFromAddress(recipient) ?: run {
+                val script = KaspaTransactionEngine.decodeAddressToScriptPublicKey(recipient).script
+                val payload = when {
+                    script.startsWith("20") && script.length >= 66 -> script.substring(2, 66)
+                    script.startsWith("aa20") && script.length >= 68 -> script.substring(4, 68)
+                    else -> script.takeLast(64)
                 }
-                KbKcc20ScriptCodec.hexToBytes(hexPayload)
+                KbKcc20ScriptCodec.hexToBytes(payload)
             }
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalArgumentException("Invalid Kaspa recipient address: ${e.message}"))
+        } catch (error: Exception) {
+            return@withContext Result.failure(IllegalArgumentException("Invalid Kaspa recipient address: ${error.message}"))
         }
-        require(recipientPubkey32.size == 32) { "Decoded recipient key must be 32 bytes" }
-
-        // 2. Derive wallet key pair via single signing gate and confirm network prefix (§6.6)
-        val decryptedSeed = try {
-            CryptoUtils.getDecryptedSeedForSigning(account)
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException(e.message ?: "Failed to decrypt seed phrase"))
+        if (recipientKey.size != 32) {
+            return@withContext Result.failure(IllegalArgumentException("Recipient must resolve to a 32-byte x-only public key"))
         }
-        val passphrase = resolveVerifiedPassphrase(account, decryptedSeed, expectedPrefix).getOrElse { err ->
-            return@withContext Result.failure(IllegalStateException(err.message ?: "Failed to verify BIP-39 passphrase", err))
+        val baseUnits = try {
+            amountDisplay.movePointRight(decimals.coerceIn(0, 18)).toBigIntegerExact()
+        } catch (_: Exception) {
+            return@withContext Result.failure(IllegalArgumentException("Amount has more than ${decimals.coerceIn(0, 18)} decimal places for $ticker"))
         }
-        val identity = try {
-            CryptoUtils.deriveKaspaPublicIdentity(decryptedSeed, prefix = expectedPrefix, passphrase = passphrase)
-        } catch (e: Exception) {
-            return@withContext Result.failure(IllegalStateException("Failed to derive wallet identity for KCC-20 transfer: ${e.message}", e))
+        if (baseUnits.signum() <= 0) {
+            return@withContext Result.failure(IllegalArgumentException("Transfer amount must be positive"))
         }
-
+        val passphrase = resolveVerifiedKaspaPassphraseNative(account, prefix).getOrElse {
+            return@withContext Result.failure(IllegalStateException(it.message ?: "Unable to unlock native wallet signer", it))
+        }
+        var pendingPreparedId: Long? = null
         try {
-            if (!identity.kaspaAddress.startsWith("$expectedPrefix:", ignoreCase = true)) {
-                return@withContext Result.failure(IllegalStateException("Wallet address prefix mismatch for $currentNet"))
-            }
-
-            // 3. Exact integer base units (§8: no floating-point precision loss)
-            val safeDecimals = decimals.coerceIn(0, 18)
-            val baseUnits = try {
-                amountDisplay.movePointRight(safeDecimals).toBigIntegerExact()
-            } catch (_: Exception) {
-                return@withContext Result.failure(IllegalArgumentException("Amount has more than $safeDecimals decimal places for $ticker"))
-            }
-            if (baseUnits.signum() <= 0) {
-                return@withContext Result.failure(IllegalArgumentException("Transfer amount must be positive"))
-            }
-
-            // 4. Fetch & cryptographically verify live cells for cleanContractId (§2.3 checks 1–6)
-            onProgress("Verifying L1 token cells…")
-            val cellFetchResult = kotlinx.coroutines.withTimeoutOrNull(35_000L) {
-                kcc20Service.fetchLiveTokenCells(
-                    contractId = cleanContractId,
-                    publicKeyHex = identity.publicKeyHex,
-                    walletAddress = identity.kaspaAddress,
-                    requiredAmountBaseUnits = baseUnits
-                )
-            } ?: return@withContext Result.failure(
-                IllegalStateException("Timed out verifying $ticker L1 covenant cells. Please retry.")
-            )
-            val pieces = cellFetchResult.getOrElse { err ->
-                return@withContext Result.failure(err)
-            }
-
-            if (pieces.isEmpty()) {
-                return@withContext Result.failure(
-                    IllegalStateException("No verified live $ticker ($cleanContractId) covenant cells found for ${identity.kaspaAddress.take(16)}... on $currentNet.")
-                )
-            }
-
-            // 5. Select minimum verified token cells
-            onProgress("Planning KCC-20 cell transfer…")
-            val selectedPieces = try {
-                KbKcc20StandardAssembler.selectMinimalSpendPieces(
-                    pieces = pieces,
-                    amountBaseUnits = baseUnits
-                )
-            } catch (e: Exception) {
-                return@withContext Result.failure(e)
-            }
-
-            // 6. Plan KCC-20 transfer with explicit covenantId
-            val plan = try {
-                KbKcc20StandardAssembler.planStandardTransfer(
-                    pieces = selectedPieces,
-                    pubkey32 = identity.publicKeyBytes,
-                    recipientOwner = recipientPubkey32,
-                    amountBaseUnits = baseUnits,
-                    covenantId = cleanContractId
-                )
-            } catch (e: Exception) {
-                return@withContext Result.failure(e)
-            }
-
-            // 7. Build cell inputs & UTXO entries (Version 1: sigOpCount = 0, safe computeBudget headroom, covenantId set)
-            val inputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionInput>()
-            val utxoEntries = mutableListOf<KaspaTransactionEngine.KaspaUtxoEntry>()
-            val leaderInitialBudget = maxOf(64, 32 + plan.nextStates.size * 12 + selectedPieces.size * 6)
-            val delegatorInitialBudget = 32
-
-            for ((i, piece) in selectedPieces.withIndex()) {
-                inputs.add(
-                    KaspaTransactionEngine.KaspaTransactionInput(
-                        previousOutpoint = KaspaTransactionEngine.KaspaOutpoint(
-                            transactionId = piece.transactionId,
-                            index = piece.index.toLong()
-                        ),
-                        signatureScript = KbKcc20ScriptCodec.bytesToHex(plan.seats[i].script),
-                        sequence = 0L,
-                        sigOpCount = 0,
-                        computeBudget = if (i == 0) leaderInitialBudget else delegatorInitialBudget
-                    )
-                )
-                utxoEntries.add(
-                    KaspaTransactionEngine.KaspaUtxoEntry(
-                        amount = piece.valueSompi,
-                        scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(
-                            version = 0,
-                            script = com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(piece.redeem)
-                        ),
-                        blockDaaScore = 0L,
-                        isCoinbase = false,
+            onProgress("Deriving token-cell successor states…")
+            CryptoUtils.withEphemeralKaspaSignerSession(account, prefix, passphrase) { handle, signer ->
+                require(signer.kaspaAddress.startsWith("$prefix:", ignoreCase = true)) {
+                    "Wallet address prefix mismatch for $network"
+                }
+                val publicKey = signer.publicKeyBytes
+                try {
+                    require(publicKey.size == 32)
+                    val piecesResult = kotlinx.coroutines.runBlocking {
+                        kcc20Service.fetchLiveTokenCells(
+                            contractId = cleanContractId,
+                            publicKeyHex = signer.publicKeyHex,
+                            walletAddress = signer.kaspaAddress,
+                            requiredAmountBaseUnits = baseUnits
+                        )
+                    }
+                    val pieces = piecesResult.getOrElse { throw it }
+                    require(pieces.isNotEmpty()) { "No verified live $ticker covenant cells found for this wallet." }
+                    val selected = KbKcc20StandardAssembler.selectMinimalSpendPieces(pieces, baseUnits)
+                    val plan = KbKcc20StandardAssembler.planStandardTransfer(
+                        pieces = selected,
+                        pubkey32 = publicKey,
+                        recipientOwner = recipientKey,
+                        amountBaseUnits = baseUnits,
                         covenantId = cleanContractId
                     )
-                )
-            }
-
-            val outputs = mutableListOf<KaspaTransactionEngine.KaspaTransactionOutput>()
-            val cellOutputDepositSompi = com.example.network.kaspa.Kcc20ReferenceProtocol.RECOMMENDED_CELL_KAS_SOMPI
-            for (succ in plan.successors) {
-                outputs.add(
-                    KaspaTransactionEngine.KaspaTransactionOutput(
-                        amount = cellOutputDepositSompi, // 0.2 KAS (>= 0.08 KAS v2.1.0 storage floor)
-                        scriptPublicKey = KaspaTransactionEngine.KaspaScriptPublicKey(
-                            version = 0,
-                            script = com.example.network.kaspa.Kcc20ReferenceProtocol.p2shScript(succ)
+                    val tokenAddresses = selected.map { piece ->
+                        Kcc20ReferenceProtocol.p2shAddress(piece.redeem, prefix)
+                    }.distinct()
+                    val candidateRows = selected.map { piece ->
+                        val cellAddress = Kcc20ReferenceProtocol.p2shAddress(piece.redeem, prefix)
+                        "${piece.transactionId}|${piece.index}|$cellAddress|${KbKcc20ScriptCodec.bytesToHex(piece.redeem)}"
+                    }
+                    val tokenOutputSompi = Kcc20ReferenceProtocol.RECOMMENDED_CELL_KAS_SOMPI
+                    val successorRows = plan.nextStates.map { state ->
+                        val bytes = KbKcc20Protocol.encodeState(state)
+                        "${KbKcc20ScriptCodec.bytesToHex(bytes)}|$tokenOutputSompi"
+                    }
+                    val feeEstimate = kotlinx.coroutines.runBlocking {
+                        walletService.fetchNetworkFeeEstimate(isTestnet = prefix != "kaspa")
+                    }
+                    val feeRate = maxOf(
+                        feeEstimate.normalFeerate,
+                        KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
+                    )
+                    val tokenInputSompi = selected.sumOf { it.valueSompi }
+                    val minimumFunding = (Math.subtractExact(
+                        Math.addExact(
+                            Math.multiplyExact(tokenOutputSompi, successorRows.size.toLong()),
+                            10_000_000L
                         ),
-                        covenant = KaspaTransactionEngine.KaspaCovenantBinding(
-                            authorizingInput = 0,
-                            covenantId = plan.covenantId
-                        )
+                        tokenInputSompi
+                    )).coerceAtLeast(1L)
+                    onProgress("Native Rust: authenticating node UTXOs, building, signing and validating transaction…")
+                    val prepared = CryptoUtils.prepareKcc20Native(
+                        handle = handle,
+                        networkId = if (prefix == "kaspa") "mainnet" else "testnet-10",
+                        tokenCellAddresses = tokenAddresses,
+                        familyId = KbKcc20ScriptCodec.hexToBytes(cleanContractId),
+                        minimumFundingSompi = minimumFunding,
+                        feeRateSompiPerGram = feeRate,
+                        candidateRows = candidateRows,
+                        successorOutputRows = successorRows
                     )
-                )
-            }
-
-            // 8. Select plain unbound P2PK KAS UTXOs (never accidentally spend a covenant-bound UTXO for fees)
-            onProgress("Checking UTXOs & v1 fee rules…")
-            val walletP2pkScript = "20" + identity.publicKeyHex.lowercase() + "ac"
-            val feeAndUtxos = kotlinx.coroutines.withTimeoutOrNull(15_000L) {
-                val networkFees = walletService.fetchNetworkFeeEstimate(isTestnet = !isMainnet)
-                val feeRate = maxOf(
-                    networkFees.normalFeerate,
-                    KaspaTransactionEngine.TOCCATA_MINIMUM_STANDARD_FEE_RATE_SOMPI_PER_GRAM
-                )
-                val liveKas = walletService.fetchLiveUtxos(identity.kaspaAddress, currentNet)
-                    .filter { u ->
-                        u.utxoEntry.amount > 0L &&
-                            u.utxoEntry.covenantId.isNullOrBlank() &&
-                            u.utxoEntry.scriptPublicKey.version == 0 &&
-                            u.utxoEntry.scriptPublicKey.script.replace(" ", "").equals(walletP2pkScript, ignoreCase = true)
-                    }
-                    .sortedByDescending { it.utxoEntry.amount }
-                feeRate to liveKas
-            } ?: return@withContext Result.failure(
-                IllegalStateException("Timed out fetching KAS UTXOs & v1 fee rules. Please retry.")
-            )
-            val feeRateSompiPerGram = feeAndUtxos.first
-            val liveKasUtxos = feeAndUtxos.second
-
-            val tokenInputSompis = utxoEntries.take(selectedPieces.size).sumOf { it.amount }
-            val minimumChangeSompis = KaspaTransactionEngine.DUST_THRESHOLD_SOMPIS
-            val changeScript = KaspaTransactionEngine.addressToScriptPublicKey(identity.kaspaAddress)
-
-            fun buildCandidateTx(
-                curInputs: List<KaspaTransactionEngine.KaspaTransactionInput>,
-                curOutputs: List<KaspaTransactionEngine.KaspaTransactionOutput>
-            ): KaspaTransactionEngine.KaspaTransaction =
-                KaspaTransactionEngine.KaspaTransaction(
-                    version = 1,
-                    inputs = curInputs,
-                    outputs = curOutputs,
-                    lockTime = 0L,
-                    subnetworkId = KaspaTransactionEngine.DEFAULT_SUBNETWORK_ID
-                )
-
-            // Select minimal unbound plain KAS inputs (0 extra inputs on cell merges when cell KAS suffices per §3.3)
-            val fundingPlan = try {
-                KbKcc20StandardAssembler.planFundingAndChange(
-                    cellInputs = inputs,
-                    cellEntries = utxoEntries,
-                    cellOutputs = outputs,
-                    livePlainUtxos = liveKasUtxos,
-                    changeScript = changeScript,
-                    feeRateSompiPerGram = feeRateSompiPerGram,
-                    minimumChangeSompis = minimumChangeSompis
-                )
-            } catch (e: Exception) {
-                return@withContext Result.failure(e)
-            }
-
-            val totalInSompi = Math.addExact(tokenInputSompis, fundingPlan.feeInputs.sumOf { it.utxoEntry.amount })
-            for (u in fundingPlan.feeInputs) {
-                inputs.add(
-                    KaspaTransactionEngine.KaspaTransactionInput(
-                        previousOutpoint = u.outpoint,
-                        signatureScript = "00".repeat(66),
-                        sequence = 0L,
-                        sigOpCount = 0,
-                        computeBudget = 12
-                    )
-                )
-                utxoEntries.add(u.utxoEntry)
-            }
-            fundingPlan.initialChangeSompi?.let { changeSompi ->
-                outputs.add(KaspaTransactionEngine.KaspaTransactionOutput(amount = changeSompi, scriptPublicKey = changeScript))
-            }
-
-            // 9. Fee-convergence & Schnorr signing loop inside ephemeral signer scope (v1 SIGHASH_ALL)
-            onProgress("Signing v1 Schnorr covenant tx…")
-            var feeConverged = false
-            var currentTx = buildCandidateTx(inputs.map { it.copy() }, outputs.toList())
-            var finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
-
-            CryptoUtils.withEphemeralKaspaSigner(
-                seedPhrase = decryptedSeed,
-                prefix = expectedPrefix,
-                passphrase = passphrase,
-                expectedPublicKeyHex = identity.publicKeyHex
-            ) { signer ->
-                for (feePass in 0 until 5) {
-                    currentTx = currentTx.copy(outputs = outputs.toList())
-                    for (i in selectedPieces.indices) {
-                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
-                        val sig64Hex = signer.signSighash(sighash)
-                        require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
-                            "Local Schnorr verification failed on KCC-20 input $i"
-                        }
-                        val sig65 = KbKcc20StandardAssembler.signaturePayload(sig64Hex)
-                        val patched = KbKcc20StandardAssembler.patchSeat(plan.seats[i], sig65)
-                        currentTx.inputs[i].signatureScript = KbKcc20ScriptCodec.bytesToHex(patched)
-                    }
-                    for (i in selectedPieces.size until currentTx.inputs.size) {
-                        val sighash = KaspaTransactionEngine.calcSchnorrSignatureHash(currentTx, i, KaspaTransactionEngine.SIGHASH_ALL, utxoEntries[i])
-                        val sig64Hex = signer.signSighash(sighash)
-                        require(CryptoUtils.verifySchnorrSignature(sig64Hex, sighash, identity.publicKeyBytes)) {
-                            "Local Schnorr verification failed on KAS input $i"
-                        }
-                        currentTx.inputs[i].signatureScript = "41" + sig64Hex + "01"
+                    val preparedFields = prepared.split('|')
+                    require(preparedFields.size == 4) { "Malformed native KCC-20 prepare result" }
+                    val preparedId = preparedFields[0].toLong()
+                    pendingPreparedId = preparedId
+                    val nativeTxId = preparedFields[1]
+                    val nativeFee = preparedFields[2].toLong()
+                    val nativeMass = preparedFields[3].toLong()
+                    require(nativeFee > 0L && nativeMass > 0L) {
+                        "Native KCC-20 prepare returned an invalid fee or mass"
                     }
 
-                    finalReport = KaspaTransactionEngine.assessV1MempoolMass(currentTx, utxoEntries)
-                    currentTx.mass = finalReport.normalizedMaxMass
-                    val massForFee = maxOf(finalReport.computeMass, (finalReport.transientMass + 1L) / 2L)
-                    val requiredFeeSompis = maxOf(
-                        Math.multiplyExact(massForFee, feeRateSompiPerGram),
-                        finalReport.minRelayFeeSompi,
-                        KaspaTransactionEngine.MINIMUM_WALLET_TRANSACTION_FEE_SOMPIS
-                    )
-                    val actualFeeSompis = totalInSompi - currentTx.outputs.sumOf { it.amount }
-                    val storageExceeded = finalReport.storageMass > KaspaTransactionEngine.MAXIMUM_V1_STORAGE_MASS
-
-                    if (actualFeeSompis >= requiredFeeSompis && !storageExceeded) {
-                        feeConverged = true
-                        break
+                    // Bind the review to every value returned by native Rust.
+                    // Do not submit if any displayed/expected transaction field differs.
+                    val review = CryptoUtils.reviewPreparedKcc20(preparedId).split('|')
+                    require(review.size == 10) { "Malformed native KCC-20 transaction review" }
+                    val reviewInputSompi = review[7].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid input total")
+                    val reviewOutputSompi = review[8].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid output total")
+                    val reviewFee = review[3].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid fee")
+                    val reviewMass = review[4].toLongOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid mass")
+                    val reviewTokenInputs = review[5].toIntOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid token-input count")
+                    val reviewFundingInputs = review[6].toIntOrNull()
+                        ?: throw IllegalStateException("Native KCC-20 review has an invalid funding-input count")
+                    require(
+                        review[0].equals(nativeTxId, true) &&
+                            review[1].equals(if (prefix == "kaspa") "mainnet" else "testnet-10", true) &&
+                            review[2].equals(cleanContractId, true) &&
+                            reviewFee == nativeFee &&
+                            reviewMass == nativeMass &&
+                            reviewTokenInputs == selected.size &&
+                            reviewFundingInputs > 0 &&
+                            reviewInputSompi > reviewOutputSompi &&
+                            reviewInputSompi - reviewOutputSompi == nativeFee
+                    ) {
+                        "Native KCC-20 review does not match the requested network, token family, selected inputs, fee, mass or transaction totals"
                     }
 
-                    val changeOutputIndex = outputs.indexOfLast { it.scriptPublicKey == changeScript }
-                    if (storageExceeded) {
-                        if (changeOutputIndex >= 0 && outputs[changeOutputIndex].amount <= 2_000_000L) {
-                            // Drop tiny KAS change output (<= 0.02 KAS) that causes storage-mass spike (Guide §8)
-                            outputs.removeAt(changeOutputIndex)
-                            continue
-                        }
-                        throw IllegalStateException(
-                            finalReport.limitViolationReason
-                                ?: "KCC-20 transaction exceeds v2.1.0 storage mass limit (${finalReport.storageMass} g > 500,000 g)."
-                        )
+                    // The user's Send confirmation is the explicit authorization.
+                    // Submit only the exact signed transaction whose complete native
+                    // review was just checked; Rust rechecks every selected UTXO first.
+                    onProgress("KCC-20 transaction reviewed: fee $nativeFee sompi, mass $nativeMass. Submitting…")
+                    val acceptedTxId = CryptoUtils.submitPreparedKcc20(preparedId)
+                    pendingPreparedId = null // submit consumes the one-shot native session
+                    require(acceptedTxId.equals(nativeTxId, ignoreCase = true)) {
+                        "KCC-20 node returned a transaction ID different from the reviewed transaction"
                     }
-                    val deficitSompis = requiredFeeSompis - actualFeeSompis
-                    if (changeOutputIndex < 0) {
-                        throw IllegalStateException("KCC-20 v1 fee preflight needs an additional $deficitSompis sompi, but no KAS change output remains.")
-                    }
-                    val adjustedChange = outputs[changeOutputIndex].amount - deficitSompis
-                    if (adjustedChange >= minimumChangeSompis) {
-                        outputs[changeOutputIndex] = outputs[changeOutputIndex].copy(amount = adjustedChange)
-                    } else {
-                        // Remaining dust (< 0.02 KAS) would exceed dust threshold or spike storage mass; absorb into fee
-                        outputs.removeAt(changeOutputIndex)
-                    }
+                    triggerPostSwapRefresh()
+                    Result.success(acceptedTxId)
+                } finally {
+                    publicKey.fill(0)
+                    recipientKey.fill(0)
                 }
             }
-
-            if (!feeConverged) {
-                return@withContext Result.failure(IllegalStateException("KCC-20 fee/storage preflight did not converge (${finalReport.limitViolationReason ?: "insufficient fee"})"))
+        } catch (error: Exception) {
+            pendingPreparedId?.let { preparedId ->
+                runCatching { CryptoUtils.cancelPreparedKcc20(preparedId) }
             }
-            if (!finalReport.withinLimits) {
-                return@withContext Result.failure(IllegalStateException(finalReport.limitViolationReason ?: "KCC-20 v1 mempool mass limits exceeded"))
-            }
-
-            val actualFeePaid = totalInSompi - currentTx.outputs.sumOf { it.amount }
-            if (actualFeePaid < finalReport.minRelayFeeSompi) {
-                return@withContext Result.failure(IllegalStateException("Fee $actualFeePaid sompi is below v1 relay floor ${finalReport.minRelayFeeSompi} sompi"))
-            }
-
-            // 10. Submit with Guide §4.5 computeBudget walk-up without re-signing
-            val preSubmitTxId = runCatching { KaspaTransactionEngine.calcTransactionId(currentTx) }.getOrDefault("")
-            onProgress("Broadcasting to Kaspa BlockDAG…")
-            val submittedPair = try {
-                kotlinx.coroutines.withTimeoutOrNull(30_000L) {
-                    walletService.submitDappTransactionWithBudgetWalk(
-                        tx = currentTx,
-                        utxoEntries = utxoEntries,
-                        actualFeePaidSompi = actualFeePaid,
-                        senderAddress = identity.kaspaAddress,
-                        networkName = _selectedNetwork.value
-                    )
-                }
-            } catch (cancel: kotlinx.coroutines.CancellationException) {
-                throw cancel
-            } catch (broadcastErr: Exception) {
-                return@withContext resolveKcc20BroadcastFailure(
-                    receipt = null,
-                    txId = preSubmitTxId,
-                    cause = broadcastErr
-                )
-            }
-            if (submittedPair == null) {
-                return@withContext resolveKcc20BroadcastFailure(
-                    receipt = null,
-                    txId = preSubmitTxId
-                )
-            }
-            val (txToSubmit, receipt) = submittedPair
-
-            val txId = KaspaTransactionEngine.calcTransactionId(txToSubmit)
-            if (receipt.accepted) {
-                val confirmedId = receipt.transactionId.ifBlank { txId }
-                runCatching {
-                    val payloadObj = KaspaTransactionEngine.buildSubmitPayload(txToSubmit, allowOrphan = false)
-                    payloadObj.put("txId", confirmedId)
-                    com.example.network.kaspa.Kcc20NoteScanner.registerPendingSwapTransaction(
-                        txJsonString = payloadObj.toString(),
-                        walletAddress = identity.kaspaAddress,
-                        walletPublicKeyHex = identity.publicKeyHex,
-                        network = if (isMainnet) "mainnet" else "testnet-10"
-                    )
-                }
-                triggerPostSwapRefresh()
-                Result.success(confirmedId)
-            } else {
-                resolveKcc20BroadcastFailure(receipt = receipt, txId = txId)
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (e is Kcc20BroadcastTimeoutException) {
-                Result.failure(e)
-            } else {
-                Result.failure(
-                    IllegalStateException(
-                        "KCC-20 transfer failed safely: ${e.message ?: e.javaClass.simpleName}",
-                        e
-                    )
-                )
-            }
-        } finally {
-            identity.publicKeyBytes.fill(0)
+            Result.failure(IllegalStateException("KCC-20 native transfer failed safely: ${error.message ?: error.javaClass.simpleName}", error))
         }
     }
 
@@ -4023,10 +3877,19 @@ class DecentralViewModel(
         amountKas: Double,
         sompiPerMass: Long = KaspaTransactionEngine.DEFAULT_SOMPI_PER_MASS
     ) {
+        // Claim the send slot synchronously before launching the coroutine. Without
+        // this guard, rapid taps can enqueue two sends behind transactionMutex:
+        // the first broadcasts successfully, then the second sees its inputs spent
+        // and misleadingly reports "No mature spendable UTXOs".
+        if (_kaspaWalletState.value.isSending) return
         val senderAcc = activeAccount.value ?: return
         val currentNet = _selectedNetwork.value
+        _kaspaWalletState.value = _kaspaWalletState.value.copy(
+            isSending = true,
+            lastBroadcastTxId = null,
+            statusNotice = null
+        )
         viewModelScope.launch {
-            _kaspaWalletState.value = _kaspaWalletState.value.copy(isSending = true, lastBroadcastTxId = null, statusNotice = null)
             if (isEvmNetwork(currentNet)) {
                 val cleanRecipient = recipientAddress.trim()
                 if (!cleanRecipient.matches(Regex("^0x[0-9a-fA-F]{40}$"))) {
@@ -4149,22 +4012,7 @@ class DecentralViewModel(
                     return@launch
                 }
 
-                val decryptedSeed = try {
-                    CryptoUtils.getDecryptedSeedForSigning(senderAcc)
-                } catch (e: Exception) {
-                    val errMsg = e.message ?: "Failed to decrypt wallet seed"
-                    _statusMessage.value = errMsg
-                    _kaspaWalletState.value = _kaspaWalletState.value.copy(
-                        isSending = false,
-                        lastBroadcastTxId = null,
-                        statusNotice = "Error: $errMsg"
-                    )
-                    return@launch
-                }
-
-                val passphrase = withContext(Dispatchers.IO) {
-                    resolveVerifiedPassphrase(senderAcc, decryptedSeed, expectedPrefix)
-                }.getOrElse { err ->
+                val passphrase = resolveVerifiedKaspaPassphraseNative(senderAcc, expectedPrefix).getOrElse { err ->
                     val errMsg = err.message ?: "Failed to verify BIP-39 passphrase"
                     _statusMessage.value = errMsg
                     _kaspaWalletState.value = _kaspaWalletState.value.copy(
@@ -4177,12 +4025,12 @@ class DecentralViewModel(
 
                 val result = kaspaWalletService.sendKaspa(
                     senderAddress = senderAddress,
-                    senderSeed = decryptedSeed,
                     recipientAddress = targetRecipient,
                     amountKas = amountKas,
                     sompiPerMass = sompiPerMass,
                     networkName = currentNet,
-                    passphrase = passphrase
+                    passphrase = passphrase,
+                    account = senderAcc
                 )
                 result.onSuccess { txItem ->
                     // Persist the outgoing transaction immediately as pending.

@@ -2750,13 +2750,14 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                             }
 
                             // Touch & Gesture navigation (Edge-only swipe Back/Forward so in-game swipes are never interrupted)
+                            val wv = this
                             val edgeThresholdPx = 48f * ctx.resources.displayMetrics.density
                             val gestureDetector = android.view.GestureDetector(ctx, object : android.view.GestureDetector.SimpleOnGestureListener() {
                                 override fun onFling(e1: android.view.MotionEvent?, e2: android.view.MotionEvent, velocityX: Float, velocityY: Float): Boolean {
                                     if (e1 == null) return false
                                     val deltaX = e2.x - e1.x
                                     val deltaY = e2.y - e1.y
-                                    val viewWidth = this@apply.width
+                                    val viewWidth = wv.width
                                     val fromLeftEdge = e1.x <= edgeThresholdPx
                                     val fromRightEdge = viewWidth > 0 && e1.x >= (viewWidth - edgeThresholdPx)
                                     if (Math.abs(deltaX) > Math.abs(deltaY) && Math.abs(deltaX) > 150 && Math.abs(velocityX) > 150) {
@@ -2781,7 +2782,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 false
                             }
 
-                            val wv = this
                             android.webkit.CookieManager.getInstance().apply {
                                 setAcceptCookie(true)
                                 setAcceptThirdPartyCookies(wv, thirdPartyCookies)

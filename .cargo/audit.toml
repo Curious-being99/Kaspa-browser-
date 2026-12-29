@@ -1,0 +1,12 @@
+# Temporary, narrowly scoped exception for RustSec's AVX-512-only issue in
+# curve25519-dalek 4.1.3, pulled in by Rusty-Kaspa v2.3.0's crypto_box 0.9.1.
+#
+# RUSTSEC-2026-0620 affects this version only when its AVX-512 backend is
+# selected (the 4.0.0–4.1.3 path requires nightly Rust plus AVX-512-capable
+# x86_64 hardware). Android ARM builds and this project's stable-Rust CI do
+# not enable that backend. Do not treat this waiver as a dependency upgrade.
+#
+# Remove this exception only after Rusty-Kaspa/crypto_box can move to a
+# compatible curve25519-dalek >=5.1.0 release and the wallet crypto tests pass.
+[advisories]
+ignore = ["RUSTSEC-2026-0620"]

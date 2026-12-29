@@ -122,6 +122,8 @@ internal data class Kcc20TokenDisplayMeta(
     val cleanCov: String,
     val shortCov: String,
     val isVerified: Boolean,
+    val decimalsVerified: Boolean,
+    val decimalsAvailable: Boolean,
     val effectiveDecimals: Int,
     val displayName: String,
     val ticker: String,
@@ -134,7 +136,9 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
     val cleanCov = token.contractId.trim().lowercase().removePrefix("0x")
     val shortCov = cleanCov.take(8).ifBlank { "covenant" }
     val isVerified = token.isKnownToken
-    val effectiveDecimals = token.decimals.coerceIn(0, 18)
+    val decimalsVerified = token.decimalsVerified
+    val decimalsAvailable = token.decimalsAvailable && token.decimals in 0..18
+    val effectiveDecimals = if (decimalsAvailable) token.decimals.coerceIn(0, 18) else 0
     val cleanTicker = token.ticker.trim()
     val cleanName = token.name.trim()
     val displayName = when {
@@ -143,18 +147,26 @@ internal fun resolveKcc20TokenDisplayMeta(token: Kcc20WalletToken): Kcc20TokenDi
         cleanTicker.isNotBlank() -> cleanTicker
         else -> "Unknown token $shortCov"
     }
-    val unitLabel = cleanTicker.ifBlank { "base units" }
-    val formattedBalance = formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
+    val unitLabel = cleanTicker.ifBlank { if (isVerified) displayName else "units" }
+    // Without trusted precision, show the exact indexed integer only.
+    // Do not imply that zero decimals or a converted token quantity is verified.
+    val formattedBalance = if (decimalsAvailable) {
+        formatKcc20BalanceDisplay(token.balanceRaw, effectiveDecimals)
+    } else {
+        token.balanceRaw.trim().toBigDecimalOrNull()?.toBigInteger()?.toString() ?: "—"
+    }
     return Kcc20TokenDisplayMeta(
         cleanCov = cleanCov,
         shortCov = shortCov,
         isVerified = isVerified,
+        decimalsVerified = decimalsVerified,
+        decimalsAvailable = decimalsAvailable,
         effectiveDecimals = effectiveDecimals,
         displayName = displayName,
         ticker = cleanTicker,
         unitLabel = unitLabel,
         formattedBalance = formattedBalance,
-        formattedAmountWithUnit = "$formattedBalance $unitLabel"
+        formattedAmountWithUnit = if (decimalsAvailable) "$formattedBalance $unitLabel" else formattedBalance
     )
 }
 
@@ -374,7 +386,8 @@ internal fun Kcc20SendTabContent(
     }
     val isAmountError = amountInput.isNotBlank() && amountErr != Kcc20AmountValidationError.NONE
     val lowPlainGasWarning = gasBalanceKas < 0.21
-    val canSend = !isSending && isAddressSuccess && parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
+    val canSend = meta.decimalsVerified && !isSending && isAddressSuccess &&
+        parsedAmount != null && amountErr == Kcc20AmountValidationError.NONE
 
     val badgeText = if (meta.isVerified) meta.ticker.ifBlank { meta.displayName }.take(2).uppercase() else "?"
 
@@ -411,13 +424,13 @@ internal fun Kcc20SendTabContent(
                         ) {
                             Kcc20TokenAvatar(
                                 covenantId = token.contractId,
-                                explicitImageUrl = if (meta.isVerified) token.imageUrl else null,
+                                explicitImageUrl = token.imageUrl,
                                 isMainnet = isMainnet,
                                 badgeText = badgeText,
                                 contentDescription = "${meta.displayName} icon",
                                 size = 36.dp,
                                 fontSize = 12.sp,
-                                isVerified = meta.isVerified
+                                isVerified = true
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
@@ -440,7 +453,11 @@ internal fun Kcc20SendTabContent(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Kcc20UnverifiedBadge(shortCov = meta.shortCov)
                                 }
-                                Text("L1 KCC-20 Covenant • $effectiveDecimals decimals", color = TextSecondary, fontSize = 11.sp)
+                                Text(
+                                    "L1 KCC-20 Covenant",
+                                    color = TextSecondary,
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -492,6 +509,15 @@ internal fun Kcc20SendTabContent(
                 enabled = !isSending
             )
 
+            if (!meta.decimalsVerified) {
+                Text(
+                    "This token is not in the trusted covenant registry. Its decimal precision cannot be verified, so balance conversion and transfers are disabled.",
+                    color = AmberCentral,
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("kcc20_unverified_decimals_warning")
+                )
+            }
+
             OutlinedTextField(
                 value = amountInput,
                 onValueChange = onAmountChange,
@@ -501,7 +527,7 @@ internal fun Kcc20SendTabContent(
                 trailingIcon = {
                     Surface(
                         onClick = { onAmountChange(availableDisplay) },
-                        enabled = !isSending,
+                        enabled = !isSending && meta.decimalsVerified,
                         shape = RoundedCornerShape(6.dp),
                         color = SurfaceDark,
                         border = BorderStroke(1.dp, SurfaceCardBorder),
