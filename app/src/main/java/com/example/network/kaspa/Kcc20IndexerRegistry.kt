@@ -1074,8 +1074,12 @@ object Kcc20IndexerClient {
 
             val marketCov = trade.optString("market_covenant_id", "").trim().lowercase()
             val cpAddr = trade.optString("counterparty_address", cleanAddress).trim().ifBlank { cleanAddress }
-            val fromAddr = if (op == "BUY") marketCov.ifBlank { "LP Market" } else cpAddr
-            val toAddr = if (op == "BUY") cpAddr else marketCov.ifBlank { "LP Market" }
+            // market_covenant_id is explicitly a covenant/script identifier,
+            // unlike movement owner fields which may contain P2PK public keys.
+            val marketAddress = marketCov.takeIf { it.matches(HEX_64) }
+                ?.let { resolveOwnerAddress("covenant:$it") }.orEmpty()
+            val fromAddr = if (op == "BUY") marketAddress else cpAddr
+            val toAddr = if (op == "BUY") cpAddr else marketAddress
             val status = if (acceptingDaa > 0L) "ACCEPTED" else "PENDING"
 
             itemsByKey["$txId:$tokenId"] = Kcc20TransactionHistoryItem(
@@ -1111,7 +1115,9 @@ object Kcc20IndexerClient {
 
             val mktAct = ev.optJSONObject("market_activity")
             val mktSide = mktAct?.optString("side", "")?.trim()?.lowercase()
-            val mktId = mktAct?.optString("market_id", "")?.trim()?.lowercase().orEmpty()
+            val mktIdRaw = mktAct?.optString("market_id", "")?.trim()?.lowercase().orEmpty()
+            val mktId = mktIdRaw.takeIf { it.matches(HEX_64) }
+                ?.let { resolveOwnerAddress("covenant:$it") }.orEmpty()
 
             var outgoingSum = BigInteger.ZERO
             var incomingSum = BigInteger.ZERO
