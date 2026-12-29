@@ -398,7 +398,7 @@ class SecurityFixesVerificationTest {
             )
             assertTrue(webView.settings.userAgentString.contains("X11; Linux x86_64"))
             assertTrue(webView.settings.useWideViewPort)
-            assertTrue(!webView.settings.loadWithOverviewMode)
+            assertTrue(webView.settings.loadWithOverviewMode)
 
             com.example.network.KaspaPrivacyEngine.applyUserAgentAndMetadata(
                 webView.settings,
@@ -408,7 +408,7 @@ class SecurityFixesVerificationTest {
             assertTrue(webView.settings.userAgentString.contains("Android"))
             // Mobile mode keeps the normal mobile viewport scale; overview fitting is desktop-only.
             assertTrue(webView.settings.useWideViewPort)
-            assertTrue(!webView.settings.loadWithOverviewMode)
+            assertFalse(webView.settings.loadWithOverviewMode)
         } finally {
             webView.destroy()
         }
@@ -914,8 +914,8 @@ class SecurityFixesVerificationTest {
 
     @Test
     fun desktopViewportDoesNotShrinkDesktopPagesToFitPhoneWidth() {
-        assertFalse(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = true))
-        assertTrue(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = false))
+        assertTrue(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = true))
+        assertFalse(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = false))
     }
 
     @Test
