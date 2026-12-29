@@ -40,7 +40,7 @@ impl<'a> HexView<'a> {
 
     /// Constructs a new HexView for the given data without offset and using codepage 850, a row width
     /// of 16 and `.` as replacement character.
-    pub fn new(data: &[u8]) -> HexView {
+    pub fn new(data: &[u8]) -> HexView<'_> {
         HexView {
             address_offset: 0,
             codepage: &byte_mapping::CODEPAGE_0850,
@@ -100,7 +100,7 @@ pub struct HexViewBuilder<'a> {
 
 impl<'a> HexViewBuilder<'a> {
     /// Constructs a new HexViewBuilder for the given data.
-    pub fn new(data: &[u8]) -> HexViewBuilder {
+    pub fn new(data: &[u8]) -> HexViewBuilder<'_> {
         HexViewBuilder {
             hex_view: HexView::new(&data)
         }
