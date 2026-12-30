@@ -171,7 +171,10 @@ android {
       // Replace Android's default JNI directory; adding alone would retain checked-in binaries.
       jniLibs.directories.clear()
       jniLibs.directories.add(generatedSignerJniDir.absolutePath)
+      // BloodView is built as an independent arm64-v8a shared library.
+      jniLibs.directories.add(layout.buildDirectory.dir("bloodJniLibs").get().asFile.absolutePath)
     }
+    java.srcDir(layout.buildDirectory.dir("generated/bloodAndroid/java"))
   }
   val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
   val hasNdkToolchain = !sdkRootPath.isNullOrBlank() &&
@@ -203,6 +206,44 @@ android {
       "ObsoleteSdkInt"
     )
   }
+}
+
+// Blood v0.0.27 Android View native UI. Upstream Java/C sources are staged from
+// the pinned upstream commit by scripts/prepare-blood-android.sh.
+val prepareBloodAndroid = tasks.register<Exec>("prepareBloodAndroid") {
+  group = "build"
+  description = "Stages the pinned official BloodView Java and Android C23/Vulkan sources."
+  workingDir(rootProject.projectDir)
+  commandLine("bash", "scripts/prepare-blood-android.sh")
+  inputs.file(rootProject.file("scripts/prepare-blood-android.sh"))
+  outputs.dir(layout.buildDirectory.dir("generated/bloodAndroid/java"))
+  outputs.dir(rootProject.layout.projectDirectory.dir("blood/android_app/android"))
+}
+
+val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
+  group = "build"
+  description = "Builds the Blood browser UI shared library for Android arm64-v8a."
+  dependsOn(prepareBloodAndroid)
+  workingDir(rootProject.projectDir)
+  val outputDir = layout.buildDirectory.dir("bloodJniLibs/arm64-v8a").get().asFile
+  doFirst {
+    outputDir.mkdirs()
+    val blood = sequenceOf(
+      System.getenv("BLOOD_BIN")?.takeIf { it.isNotBlank() }?.let(::File),
+      File(System.getProperty("user.home"), ".blood/bin/blood"),
+      System.getenv("PATH")?.split(File.pathSeparator)?.map { File(it, "blood") }?.firstOrNull { it.canExecute() }
+    ).filterNotNull().firstOrNull { it.isFile && it.canExecute() }
+    if (blood == null) throw GradleException("Blood compiler 0.0.27 not found. Install it or set BLOOD_BIN.")
+    environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT") ?: "")
+    commandLine(blood.absolutePath, "build", "kazium_blood_browser.main", "--emit", "cdylib", "--target", "android-arm64", "-o", File(outputDir, "libkazium_blood_browser.so").absolutePath)
+  }
+  outputs.file(layout.buildDirectory.file("bloodJniLibs/arm64-v8a/libkazium_blood_browser.so"))
+}
+
+tasks.configureEach {
+  if (name.startsWith("compile") && name.endsWith("JavaWithJavac")) dependsOn(prepareBloodAndroid)
+  if (name.startsWith("compile") && name.endsWith("Kotlin")) dependsOn(prepareBloodAndroid)
+  if (name.startsWith("merge") && name.endsWith("JniLibFolders")) dependsOn(buildBloodAndroid)
 }
 
 // Custom Gradle Task to compile On-Device Rust Search Engine (kaspasearch) for JNI
