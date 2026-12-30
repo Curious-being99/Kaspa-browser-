@@ -826,8 +826,9 @@ object KaspaPrivacyEngine {
                             search.indexOf('__cf_chl_') !== -1) return true;
 
                         var title = (document.title || '').toLowerCase();
+                        var managedChallengeTitle = 'Performing security verification';
                         return title.indexOf('just a moment') !== -1 ||
-                            title.indexOf('performing security verification') !== -1 ||
+                            title.indexOf(managedChallengeTitle.toLowerCase()) !== -1 ||
                             title.indexOf('security verification') !== -1 ||
                             title.indexOf('attention required') !== -1 ||
                             !!document.getElementById('challenge-running') ||
@@ -843,7 +844,7 @@ object KaspaPrivacyEngine {
                 }
 
                 var isDesktopMode = $isDesktop;
-                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
+                var DESKTOP_VIEWPORT = 'width=1280, user-scalable=yes';
                 var observer = window.__kaspa_desktop_observer;
                 if (observer) {
                     observer.disconnect();
@@ -852,6 +853,8 @@ object KaspaPrivacyEngine {
 
                 function cleanupDesktopOverrides() {
                     try {
+                        var desktopStyle = document.getElementById('kaspa-desktop-min-width');
+                        if (desktopStyle && desktopStyle.parentNode) desktopStyle.parentNode.removeChild(desktopStyle);
                         var metas = document.querySelectorAll('meta[name="viewport"]');
                         for (var i = metas.length - 1; i >= 0; i--) {
                             if (metas[i].getAttribute('data-kaspa-created') === '1') {
@@ -867,7 +870,7 @@ object KaspaPrivacyEngine {
                     } catch (_) {}
                 }
 
-                function applyViewport() {
+                function startDesktopMode() {
                     try {
                         if (window.top !== window.self || isChallengeDocument()) return;
                         // A viewport meta element belongs in <head>. At document-start
@@ -877,6 +880,13 @@ object KaspaPrivacyEngine {
                         var metas = document.querySelectorAll('meta[name="viewport"]');
 
                         if (isDesktopMode) {
+                            var desktopStyle = document.getElementById('kaspa-desktop-min-width');
+                            if (!desktopStyle) {
+                                desktopStyle = document.createElement('style');
+                                desktopStyle.id = 'kaspa-desktop-min-width';
+                                desktopStyle.textContent = 'html, body { min-width: 1280px !important; }';
+                                head.appendChild(desktopStyle);
+                            }
                             if (!metas.length) {
                                 var meta = document.createElement('meta');
                                 meta.name = 'viewport';
@@ -905,9 +915,9 @@ object KaspaPrivacyEngine {
 
                 if (isDesktopMode) {
                     if (document.readyState === 'loading') {
-                        document.addEventListener('DOMContentLoaded', applyViewport, { once: true });
+                        document.addEventListener('DOMContentLoaded', startDesktopMode, { once: true });
                     } else {
-                        applyViewport();
+                        startDesktopMode();
                     }
 
                     // Observe the document element, not only the current head: at
