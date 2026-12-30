@@ -649,13 +649,24 @@ object KaspaPrivacyEngine {
     @androidx.annotation.VisibleForTesting
     internal fun buildUserAgentMetadata(
         baseMeta: androidx.webkit.UserAgentMetadata,
-        @Suppress("UNUSED_PARAMETER") isDesktop: Boolean
+        isDesktop: Boolean
     ): androidx.webkit.UserAgentMetadata {
-        // Match Android Chrome's desktop-site behavior: signal a desktop browsing
-        // preference, but retain the real Android platform, model, CPU architecture,
-        // bitness and WebView brand. Never fabricate Linux/x86 hardware attributes.
+        // Match Chromium's Android "Request desktop site" UA-CH profile. The desktop
+        // User-Agent above identifies Linux x86_64, so its Client Hints must not continue
+        // advertising an Android model/ARM device. Chromium's desktop-mode profile uses
+        // Linux, x86, 64-bit, an empty model/platform version, and ?0 for mobile.
         val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
             .setMobile(!isDesktop)
+
+        if (isDesktop) {
+            builder
+                .setPlatform("Linux")
+                .setPlatformVersion("")
+                .setModel("")
+                .setArchitecture("x86")
+                .setBitness(64)
+        }
+
         val supportsFormFactors = runCatching {
             androidx.webkit.WebViewFeature.isFeatureSupported(
                 androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
