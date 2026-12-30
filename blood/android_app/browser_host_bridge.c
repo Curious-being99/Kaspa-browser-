@@ -53,23 +53,33 @@ bool blood_browser_dispatch(uint32_t command, const uint8_t *input, size_t input
 
     pthread_mutex_lock(&g_host_lock);
     vm = g_vm;
-    if (vm != NULL && g_host != NULL && g_on_command != NULL) {
-        JNIEnv *current = NULL;
-        if ((*vm)->GetEnv(vm, (void **)&current, JNI_VERSION_1_6) == JNI_OK) {
-            host = (*current)->NewLocalRef(current, g_host);
-            callback = g_on_command;
-        }
-    }
     pthread_mutex_unlock(&g_host_lock);
-    if (vm == NULL || host == NULL || callback == NULL) return false;
+    if (vm == NULL) return false;
 
+    /*
+     * Blood may dispatch from a native render thread that has never entered
+     * the JVM. Attach it before creating any local references: GetEnv on a
+     * detached thread cannot provide a JNIEnv and must not be used to access
+     * g_host.
+     */
     JNIEnv *env = NULL;
     bool attached = false;
     jint state = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
     if (state == JNI_EDETACHED) {
         if ((*vm)->AttachCurrentThread(vm, (void **)&env, NULL) != JNI_OK) return false;
         attached = true;
-    } else if (state != JNI_OK) {
+    } else if (state != JNI_OK || env == NULL) {
+        return false;
+    }
+
+    pthread_mutex_lock(&g_host_lock);
+    if (g_vm == vm && g_host != NULL && g_on_command != NULL) {
+        host = (*env)->NewLocalRef(env, g_host);
+        callback = g_on_command;
+    }
+    pthread_mutex_unlock(&g_host_lock);
+    if (host == NULL || callback == NULL) {
+        if (attached) (*vm)->DetachCurrentThread(vm);
         return false;
     }
 
