@@ -15,6 +15,8 @@ pub struct BrowserModel {
     pub active_tab: u64 = 1u64
     pub status: u8 = 0u8
     pub address: str = ""
+    pub pending_command: u32 = 0u32
+    pub pending_input: str = ""
 }
 
 @derive(std.Storable)
@@ -40,12 +42,11 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
     v.button_box("blood-go", "Go", .Fixed(52.0), .Fixed(40.0), style, .Submit)
 }
 
-priv fn dispatch(command: u32, input: str, mut model: BrowserModel) needs { HostBridge } {
-    if HostBridge.dispatch(command, input) {
-        model.status = 1u8
-    } else {
-        model.status = 2u8
-    }
+priv fn dispatch(command: u32, input: str, mut model: BrowserModel) {
+    // The ui.App callback is deliberately pure. Defer native side effects until
+    // blood_android_event regains the host capability after routing.
+    model.pending_command = command
+    model.pending_input = input
 }
 
 priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -121,6 +122,15 @@ pub fn event(
             draw,
             on,
         )
+        if host.model.pending_command != 0u32 {
+            if HostBridge.dispatch(host.model.pending_command, host.model.pending_input) {
+                host.model.status = 1u8
+            } else {
+                host.model.status = 2u8
+            }
+            host.model.pending_command = 0u32
+            host.model.pending_input = ""
+        }
         if kind == ui.engine.EV_TICK {
             host.surface.frame(host.model, handle)
         }
