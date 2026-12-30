@@ -8,10 +8,6 @@ on:
       - blood-browser-core-migration
     tags:
       - 'v*'
-  pull_request:
-    branches:
-      - main
-      - master
   workflow_dispatch:
     inputs:
       tag_name:
