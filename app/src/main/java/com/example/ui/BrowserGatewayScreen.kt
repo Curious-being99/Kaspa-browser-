@@ -9753,8 +9753,9 @@ fun ThemeOptionCard(
                             search.indexOf('__cf_chl_') !== -1) return true;
 
                         var title = (document.title || '').toLowerCase();
+                        var cloudflareChallengeTitle = 'Just a moment';
                         var managedChallengeTitle = 'Performing security verification';
-                        return title.indexOf('just a moment') !== -1 ||
+                        return title.indexOf(cloudflareChallengeTitle.toLowerCase()) !== -1 ||
                             title.indexOf(managedChallengeTitle.toLowerCase()) !== -1 ||
                             title.indexOf('security verification') !== -1 ||
                             title.indexOf('attention required') !== -1 ||
