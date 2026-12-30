@@ -164,14 +164,49 @@ android {
   // Package ONLY the freshly built Rust signer JNI libraries from build/rustJniLibs.
   // Never fall back to checked-in src/main/jniLibs binaries.
   val generatedSignerJniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
+  val generatedBloodJniDir = layout.buildDirectory.dir("bloodJniLibs").get().asFile
+  val generatedBloodJavaDir = layout.buildDirectory.dir("generated/bloodAndroid/java")
   val signerAbis = listOf("arm64-v8a", "armeabi-v7a")
 
   sourceSets {
     getByName("main") {
-      // Replace Android's default JNI directory; adding alone would retain checked-in binaries.
+      // Replace Android's default JNI directory; never retain checked-in binaries.
+      // Both freshly-built signer and Blood libraries must be packaged together.
       jniLibs.directories.clear()
       jniLibs.directories.add(generatedSignerJniDir.absolutePath)
+      jniLibs.directories.add(generatedBloodJniDir.absolutePath)
+      java.srcDir(generatedBloodJavaDir)
     }
+  }
+
+  val prepareBloodAndroid = tasks.register<Exec>("prepareBloodAndroid") {
+    group = "build"
+    description = "Stages the pinned Blood 0.0.27 Android Java and C23 sources."
+    commandLine("bash", "${rootDir}/scripts/prepare-blood-android.sh")
+    inputs.file("${rootDir}/scripts/prepare-blood-android.sh")
+    inputs.file("${rootDir}/blood/android_app/package.blood")
+    outputs.dir(generatedBloodJavaDir)
+    outputs.dir("${rootDir}/blood/android_app/pkg")
+  }
+
+  val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
+    group = "build"
+    description = "Builds the Blood browser native library for Android arm64."
+    dependsOn(prepareBloodAndroid)
+    val bloodOutput = File(generatedBloodJniDir, "arm64-v8a/libkazium_blood_browser.so")
+    commandLine(
+      "bash",
+      "${rootDir}/scripts/build-blood-android.sh",
+      bloodOutput.absolutePath
+    )
+    inputs.dir("${rootDir}/blood/android_app")
+    inputs.file("${rootDir}/scripts/build-blood-android.sh")
+    outputs.file(bloodOutput)
+  }
+
+  // The generated official BloodView Java classes must exist before javac.
+  tasks.matching { it.name.endsWith("JavaWithJavac") }.configureEach {
+    dependsOn(prepareBloodAndroid)
   }
   val sdkRootPath = System.getenv("ANDROID_SDK_ROOT") ?: System.getenv("ANDROID_HOME")
   val hasNdkToolchain = !sdkRootPath.isNullOrBlank() &&
