@@ -486,10 +486,32 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
     }
 }
 
+val verifyBloodAndroidArtifacts = tasks.register("verifyBloodAndroidArtifacts") {
+    group = "verification"
+    description = "Verifies the Blood Android native library and generated Java host classes before APK packaging."
+    dependsOn(buildBloodAndroid, prepareBloodAndroid)
+    val bloodLibrary = File(generatedBloodJniDir, "arm64-v8a/libkazium_blood_browser.so")
+    val bloodJavaDir = generatedBloodJavaDir.get().asFile
+    doLast {
+        if (!bloodLibrary.isFile || bloodLibrary.length() == 0L) {
+            throw GradleException("Blood Android native library is missing or empty: ${bloodLibrary.absolutePath}")
+        }
+        listOf("BloodView.java", "BloodEditor.java").forEach { classSource ->
+            val source = File(bloodJavaDir, "org/bloodlang/ui/${classSource}")
+            if (!source.isFile || source.length() == 0L) {
+                throw GradleException("Required Blood Android Java source is missing or empty: ${source.absolutePath}")
+            }
+        }
+    }
+}
+
 tasks.matching {
     it.name.startsWith("merge") && it.name.endsWith("JniLibFolders")
 }.configureEach {
+    // Keep the existing wallet signer build/verification intact. Blood is an
+    // additional native library and must be built before Android packages JNI.
     dependsOn(verifyRustSignerJniLibs)
+    dependsOn(verifyBloodAndroidArtifacts)
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
