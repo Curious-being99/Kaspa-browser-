@@ -9764,6 +9764,7 @@ fun ThemeOptionCard(
 
                 var isDesktopMode = $isDesktop;
                 var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
+                var MOBILE_VIEWPORT = 'width=device-width, initial-scale=1.0';
                 var observer = window.__kaspa_desktop_observer;
                 if (observer) {
                     observer.disconnect();
@@ -9857,7 +9858,24 @@ fun ThemeOptionCard(
                         window.__kaspa_desktop_observer = mo;
                     }
                 } else {
+                    // Desktop mode is off: remove desktop overrides, then explicitly restore
+                    // the standard full-device-width responsive mobile viewport.
                     cleanupDesktopOverrides();
+                    var mobileHead = document.head;
+                    if (mobileHead) {
+                        var mobileMetas = document.querySelectorAll('meta[name="viewport"]');
+                        if (!mobileMetas.length) {
+                            var mobileMeta = document.createElement('meta');
+                            mobileMeta.name = 'viewport';
+                            mobileMeta.content = MOBILE_VIEWPORT;
+                            mobileMeta.setAttribute('data-kaspa-mobile', '1');
+                            mobileHead.insertBefore(mobileMeta, mobileHead.firstChild);
+                        } else {
+                            for (var j = 0; j < mobileMetas.length; j++) {
+                                mobileMetas[j].setAttribute('content', MOBILE_VIEWPORT);
+                            }
+                        }
+                    }
                 }
             } catch (_) {}
         })();
