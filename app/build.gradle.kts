@@ -98,6 +98,10 @@ android {
     minSdk = 24
     targetSdk = 36
 
+    // Blood owns only the optional Go control. If the Blood runtime cannot load,
+    // the existing Kotlin toolbar action remains active.
+    buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "true")
+
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
     
