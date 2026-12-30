@@ -912,7 +912,7 @@ object KaspaPrivacyEngine {
 
                     // Observe the document element, not only the current head: at
                     // document-start the head may be created after this script runs.
-                    var targetNode = document.documentElement;
+                    var targetNode = document; // Document exists before <html>/<head> during document-start injection.
                     if (targetNode && window.MutationObserver) {
                         var mo = new MutationObserver(function(records) {
                             if (isChallengeDocument()) {
