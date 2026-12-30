@@ -651,10 +651,27 @@ object KaspaPrivacyEngine {
         baseMeta: androidx.webkit.UserAgentMetadata,
         @Suppress("UNUSED_PARAMETER") isDesktop: Boolean
     ): androidx.webkit.UserAgentMetadata {
-        // Desktop-site mode is a content/layout preference. Preserve the actual Android
-        // WebView client hints (platform, model, architecture, form factor and mobile state)
-        // instead of fabricating Linux/x86 desktop hardware metadata.
-        return baseMeta
+        // Match Android Chrome's desktop-site behavior: signal a desktop browsing
+        // preference, but retain the real Android platform, model, CPU architecture,
+        // bitness and WebView brand. Never fabricate Linux/x86 hardware attributes.
+        val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
+            .setMobile(!isDesktop)
+        val supportsFormFactors = runCatching {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
+            )
+        }.getOrDefault(false)
+        if (supportsFormFactors) {
+            runCatching {
+                builder.setFormFactors(
+                    listOf(
+                        if (isDesktop) androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP
+                        else androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE
+                    )
+                )
+            }
+        }
+        return builder.build()
     }
 
     /**
