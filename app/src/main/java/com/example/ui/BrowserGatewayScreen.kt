@@ -1749,6 +1749,41 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     )
                                 }
 
+                                if (bloodGoHost != null) {
+                                    AndroidView(
+                                        factory = { bloodGoHost },
+                                        modifier = Modifier
+                                            .size(width = 56.dp, height = 40.dp)
+                                            .testTag("blood_go_control")
+                                    )
+                                } else {
+                                    // Exact Kotlin fallback while Blood is unavailable or disabled.
+                                    IconButton(
+                                        onClick = {
+                                            val input = textFieldValue.text.trim()
+                                            if (input == "/" || input.equals("/agent", ignoreCase = true) ||
+                                                input.equals("/ai", ignoreCase = true) ||
+                                                input.startsWith("/si", ignoreCase = true) ||
+                                                input.equals("agent", ignoreCase = true)
+                                            ) {
+                                                isInputFocused = false
+                                                focusManager.clearFocus()
+                                                viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                            } else if (input.isNotBlank()) {
+                                                isInputFocused = false
+                                                focusManager.clearFocus()
+                                                viewSourceMode = false
+                                                viewModel.onUserSubmitUrl(input)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(width = 48.dp, height = 40.dp)
+                                            .testTag("kotlin_go_fallback")
+                                    ) {
+                                        Text("Go", color = TextPrimary, fontSize = 13.sp)
+                                    }
+                                }
+
                                 if (textFieldValue.text.isNotEmpty()) {
                                     IconButton(
                                         onClick = {
