@@ -49,7 +49,7 @@ class BloodBrowserHostView private constructor(
                 android.text.InputType.TYPE_TEXT_VARIATION_URI
             setOnEditorActionListener { _, actionId, event ->
                 val enter = event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
-                    event.action == android.view.KeyEvent.ACTION_DOWN
+                    event?.action == android.view.KeyEvent.ACTION_DOWN
                 if (actionId == EditorInfo.IME_ACTION_GO || enter) {
                     submitAddress()
                     true
