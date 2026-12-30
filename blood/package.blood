@@ -1,7 +1,0 @@
-Package {
-    name: "kazium.browser_core"
-    src: "."
-    caps: []
-    test_caps: []
-    toolchain: "0.0.28"
-}
