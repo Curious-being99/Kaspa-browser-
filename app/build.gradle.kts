@@ -217,7 +217,7 @@ val prepareBloodAndroid = tasks.register<Exec>("prepareBloodAndroid") {
   commandLine("bash", "scripts/prepare-blood-android.sh")
   inputs.file(rootProject.file("scripts/prepare-blood-android.sh"))
   outputs.dir(layout.buildDirectory.dir("generated/bloodAndroid/java"))
-  outputs.dir(rootProject.layout.projectDirectory.dir("blood/android_app/android"))
+  outputs.dir(rootProject.layout.projectDirectory.dir("blood/android_app/pkg/ui"))
 }
 
 val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
