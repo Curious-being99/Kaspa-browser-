@@ -844,7 +844,7 @@ object KaspaPrivacyEngine {
                 }
 
                 var isDesktopMode = $isDesktop;
-                var DESKTOP_VIEWPORT = 'width=980, user-scalable=no';
+                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
                 var observer = window.__kaspa_desktop_observer;
                 if (observer) {
                     observer.disconnect();
