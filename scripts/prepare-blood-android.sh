@@ -38,7 +38,7 @@ pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
     mut app: A,
     ev: ui.engine.HostEvent,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
-    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
 ) {
     ui.android.route_with(mut s.inner.window, mut app, ev, draw, on)
 }
