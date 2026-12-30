@@ -3480,12 +3480,45 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         false
                                     }
                                     if (isCustomProxyActive) {
-                                        view?.evaluateJavascript(
-                                            "window.__kaspa_relay_shield = true;\n" +
-                                                KaspaPrivacyEngine.JS_PRIVACY_SHIELD_INJECTION + "\n" +
-                                                KaspaPrivacyRelayEngine.getWebRtcLeakShieldScript(),
-                                            null
-                                        )
+                                        // Do not patch WebRTC/geolocation APIs on pages embedding
+                                        // third-party verification widgets. Turnstile runs inside an
+                                        // iframe, but the parent page's modified APIs can still affect
+                                        // browser-integrity checks. Wait until load so dynamic widgets
+                                        // have a chance to appear before installing the relay shield.
+                                        val relayShieldScript = """
+                                            (function() {
+                                                if (window.__kaspa_relay_shield_schedule) return;
+                                                window.__kaspa_relay_shield_schedule = true;
+                                                var challengeSelector =
+                                                    'div.cf-turnstile, iframe[src*="challenges.cloudflare.com"], ' +
+                                                    '.g-recaptcha, iframe[src*="recaptcha"], .h-captcha, ' +
+                                                    'iframe[src*="hcaptcha"], script[src*="/cdn-cgi/challenge-platform"], ' +
+                                                    '#challenge-running, #challenge-stage';
+                                                function hasVerificationWidget() {
+                                                    try {
+                                                        return !!document.querySelector(challengeSelector);
+                                                    } catch (_) {
+                                                        return true;
+                                                    }
+                                                }
+                                                function installRelayShield() {
+                                                    if (window.__kaspa_relay_shield_active || hasVerificationWidget()) return;
+                                                    window.__kaspa_relay_shield = true;
+                                                    ${KaspaPrivacyEngine.JS_PRIVACY_SHIELD_INJECTION}
+                                                    ${KaspaPrivacyRelayEngine.getWebRtcLeakShieldScript()}
+                                                    window.__kaspa_relay_shield_active = true;
+                                                }
+                                                function scheduleInstall() {
+                                                    window.setTimeout(installRelayShield, 1500);
+                                                }
+                                                if (document.readyState === 'complete') {
+                                                    scheduleInstall();
+                                                } else {
+                                                    window.addEventListener('load', scheduleInstall, { once: true });
+                                                }
+                                            })();
+                                        """.trimIndent()
+                                        view?.evaluateJavascript(relayShieldScript, null)
                                     }
 
                                     if (backgroundPlaybackEnabled) {
