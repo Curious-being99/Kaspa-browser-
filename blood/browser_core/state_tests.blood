@@ -17,13 +17,17 @@ test "opening a host-created tab selects it" {
 test "invalid tab creation preserves prior state" {
     let initial = tab_opened(initial_state(), 4, 1)
     let invalid = tab_opened(initial, 0, 2)
-    assert invalid == initial
+    assert invalid.active_tab_id == initial.active_tab_id
+    assert invalid.tab_count == initial.tab_count
+    assert invalid.has_active_tab == initial.has_active_tab
 }
 
 test "selection requires host confirmation" {
     let initial = tab_opened(initial_state(), 4, 1)
     let rejected = tab_selected(initial, 9, false)
-    assert rejected == initial
+    assert rejected.active_tab_id == initial.active_tab_id
+    assert rejected.tab_count == initial.tab_count
+    assert rejected.has_active_tab == initial.has_active_tab
     let selected = tab_selected(initial, 9, true)
     assert selected.active_tab_id == 9
     assert selected.tab_count == 1
