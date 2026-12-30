@@ -34,13 +34,16 @@ jobs:
           printf '%s  %s\\n' "$BLOOD_SHA256" "$RUNNER_TEMP/$BLOOD_ARCHIVE" | sha256sum --check --status
 
           tar -xzf "$RUNNER_TEMP/$BLOOD_ARCHIVE" -C "$EXTRACT_DIR"
-          if [[ ! -x "$EXTRACT_DIR/blood" || ! -s "$EXTRACT_DIR/std-store/sysroot.k2" ]]; then
-            echo "::error::Verified Blood archive must contain executable blood and std-store/sysroot.k2 at its root."
-            find "$EXTRACT_DIR" -maxdepth 3 -type f -print
+          BLOOD_BINARY="$(find "$EXTRACT_DIR" -type f -name blood -perm -u+x -print -quit)"
+          SYSROOT_FILE="$(find "$EXTRACT_DIR" -type f -path '*/std-store/sysroot.k2' -print -quit)"
+          if [[ -z "$BLOOD_BINARY" || -z "$SYSROOT_FILE" ]]; then
+            echo "::error::Verified Blood archive must contain the blood executable and its std-store/sysroot.k2."
+            find "$EXTRACT_DIR" -maxdepth 5 -type f -print
             exit 1
           fi
-          install -m 0755 "$EXTRACT_DIR/blood" "$INSTALL_DIR/blood"
-          cp -a "$EXTRACT_DIR/std-store" "$INSTALL_DIR/std-store"
+          STD_STORE_DIR="$(dirname "$SYSROOT_FILE")"
+          install -m 0755 "$BLOOD_BINARY" "$INSTALL_DIR/blood"
+          cp -a "$STD_STORE_DIR" "$INSTALL_DIR/std-store"
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"
           "$INSTALL_DIR/blood" --version
 
