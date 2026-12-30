@@ -262,7 +262,6 @@ object KaspaWebViewConfigurator {
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = 100
-            applyViewportMode(this, isDesktop)
             cacheMode = WebSettings.LOAD_DEFAULT
             layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             loadsImagesAutomatically = true
