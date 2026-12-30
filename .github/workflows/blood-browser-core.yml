@@ -1,0 +1,46 @@
+name: Blood Browser Core
+
+on:
+  pull_request:
+    paths:
+      - "blood/**"
+      - "docs/BLOOD_BROWSER_MIGRATION.md"
+      - ".github/workflows/blood-browser-core.yml"
+  push:
+    branches:
+      - blood-browser-core-migration
+    paths:
+      - "blood/**"
+      - "docs/BLOOD_BROWSER_MIGRATION.md"
+      - ".github/workflows/blood-browser-core.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  blood-browser-core:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Install pinned Blood toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh -o /tmp/blood-install.sh
+          sh /tmp/blood-install.sh --version 0.0.27
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Verify Blood version
+        run: blood --version
+
+      - name: Check browser core
+        run: blood check blood/browser_core
+
+      - name: Test browser core
+        run: blood test blood/browser_core
+
+      - name: Lint browser core
+        run: blood lint blood/browser_core
