@@ -78,7 +78,7 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
 pub fn open(snapshot: [u8]) -> u64 {
     let _ = snapshot
     let host = BrowserHost {
-        surface: ui.android.Surface.new<Msg>(256u64, ui.tokens.Theme.dark()),
+        surface: ui.android.Surface.new<Msg>(256u64, .Dark),
         model: BrowserModel {},
     }
     match std.hot.try_box_new<BrowserHost>(move host) {
@@ -113,8 +113,8 @@ pub fn event(
             draw,
             on,
         )
-        if kind == ui.android.EV_TICK {
-            host.surface.show(handle)
+        if kind == ui.engine.EV_TICK {
+            host.surface.frame(host.model, handle)
         }
         host.surface.view_requests(handle, 0u32, true)
     }) {
