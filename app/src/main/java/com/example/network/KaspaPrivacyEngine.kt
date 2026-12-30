@@ -980,8 +980,10 @@ object KaspaPrivacyEngine {
         @Suppress("UNUSED_PARAMETER") isDesktop: Boolean = false,
         @Suppress("UNUSED_PARAMETER") baseUa: String? = null
     ): String {
-        val webglScript = getWebGlTextureStabilityScript(safeGpuMode)
-        return "$JS_PRIVACY_SHIELD_INJECTION\n$webglScript"
+        // Do not wrap Canvas/WebGL APIs in ordinary page contexts. Cloudflare Turnstile
+        // evaluates the top-level browser environment as well as its own challenge frame;
+        // prototype wrappers on the embedding page can cause a false bot classification.
+        return JS_PRIVACY_SHIELD_INJECTION
     }
 
     /**
