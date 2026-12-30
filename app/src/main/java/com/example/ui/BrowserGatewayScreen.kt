@@ -786,14 +786,31 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     }
 
     var textFieldValue by remember {
-    // Blood is an optional single-action enhancement. Kotlin remains the source
-    // of truth for the address value and all browser navigation behavior.
+        mutableStateOf(
+            androidx.compose.ui.text.input.TextFieldValue(
+                text = urlInput,
+                selection = androidx.compose.ui.text.TextRange(urlInput.length)
+            )
+        )
+    }
+
+    // Keep the native callback reading the latest Compose address text even
+    // though the native Blood view itself is remembered across recompositions.
+    val latestBloodAddress = androidx.compose.runtime.rememberUpdatedState(textFieldValue.text)
     val bloodGoHost = remember(context) {
         if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
             com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
                 if (command == com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE) {
-                    val submitted = payload.ifBlank { textFieldValue.text.trim() }
-                    if (submitted.isNotBlank()) {
+                    val submitted = payload.ifBlank { latestBloodAddress.value.trim() }
+                    if (submitted == "/" || submitted.equals("/agent", ignoreCase = true) ||
+                        submitted.equals("/ai", ignoreCase = true) ||
+                        submitted.startsWith("/si", ignoreCase = true) ||
+                        submitted.equals("agent", ignoreCase = true)
+                    ) {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                    } else if (submitted.isNotBlank()) {
                         isInputFocused = false
                         focusManager.clearFocus()
                         viewSourceMode = false
@@ -802,13 +819,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 }
             }
         } else null
-    }
-        mutableStateOf(
-            androidx.compose.ui.text.input.TextFieldValue(
-                text = urlInput,
-                selection = androidx.compose.ui.text.TextRange(urlInput.length)
-            )
-        )
     }
 
     LaunchedEffect(isInputFocused) {
