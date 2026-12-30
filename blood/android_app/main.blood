@@ -147,3 +147,7 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
     let _ = out
     0u64
 }
+
+/// Package entry required by Blood's check/build target. Native Android lifecycle
+/// is entered through the exported JNI functions below.
+pub fn main() {}
