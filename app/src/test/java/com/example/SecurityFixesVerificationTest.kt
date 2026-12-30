@@ -215,7 +215,7 @@ class SecurityFixesVerificationTest {
         )
         assertTrue("Privacy shield must exempt turnstile/stripe/paypal domains", shieldJs.contains("turnstile") && shieldJs.contains("stripe.com"))
 
-        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true, baseUa = baseUa)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue("Desktop viewport script must skip subframes (e.g., CAPTCHA iframes)", viewportScript.contains("window.top !== window.self"))
         assertTrue("Desktop viewport script must use the explicit saved desktop-mode toggle", viewportScript.contains("var isDesktopMode = true;") && !viewportScript.contains("ua.indexOf('Android') === -1"))
         assertTrue("Desktop viewport script must not contain frozen true || condition", !viewportScript.contains("true ||"))
@@ -379,7 +379,7 @@ class SecurityFixesVerificationTest {
 
     @Test
     fun desktopViewportAndMetadataApplyCleanlyAndSkipTurnstileChallenges() {
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue(
             "Viewport script must skip top-level Cloudflare challenge / Turnstile interstitials",
             viewportScript.contains("Just a moment") &&
@@ -407,8 +407,8 @@ class SecurityFixesVerificationTest {
             )
             assertTrue(webView.settings.userAgentString.contains("Android"))
             // Mobile mode keeps the normal mobile viewport scale; overview fitting is desktop-only.
-            assertTrue(webView.settings.useWideViewPort)
-            assertFalse(webView.settings.loadWithOverviewMode)
+            assertFalse("Privacy engine must not configure browser viewport width in mobile mode", webView.settings.useWideViewPort)
+            assertFalse("Privacy engine must not configure browser overview scaling in mobile mode", webView.settings.loadWithOverviewMode)
         } finally {
             webView.destroy()
         }
@@ -674,7 +674,7 @@ class SecurityFixesVerificationTest {
 
     @Test
     fun desktopModeAvoidsTurnstileLoopAndTriggersResponsiveDesktopBreakpoints() {
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue(
             "Desktop viewport must use the standard 980px virtual viewport for phone-sized desktop rendering",
             viewportScript.contains("width=980, user-scalable=yes") &&
