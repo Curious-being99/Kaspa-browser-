@@ -806,81 +806,120 @@ object KaspaPrivacyEngine {
                 var host = (window.location && window.location.hostname || '').toLowerCase();
                 var path = (window.location && window.location.pathname || '').toLowerCase();
                 var search = (window.location && window.location.search || '').toLowerCase();
-                if (host.indexOf('challenges.cloudflare.com') !== -1 ||
-                    host.indexOf('hcaptcha.com') !== -1 ||
-                    host.indexOf('recaptcha.net') !== -1 ||
-                    host.indexOf('arkoselabs.com') !== -1 ||
-                    host.indexOf('octocaptcha.com') !== -1 ||
-                    host.indexOf('geetest.com') !== -1 ||
-                    host.indexOf('friendlycaptcha.com') !== -1 ||
-                    host.indexOf('captcha-delivery.com') !== -1 ||
-                    host.indexOf('datadome.co') !== -1 ||
-                    host.indexOf('accounts.google.com') !== -1 ||
-                    path.indexOf('/cdn-cgi/') !== -1 ||
-                    path.indexOf('/recaptcha') !== -1 ||
-                    path.indexOf('/hcaptcha') !== -1 ||
-                    path.indexOf('/turnstile') !== -1 ||
-                    search.indexOf('__cf_chl_') !== -1) return;
+
+                function isChallengeDocument() {
+                    try {
+                        if (host.indexOf('challenges.cloudflare.com') !== -1 ||
+                            host.indexOf('hcaptcha.com') !== -1 ||
+                            host.indexOf('recaptcha.net') !== -1 ||
+                            host.indexOf('arkoselabs.com') !== -1 ||
+                            host.indexOf('octocaptcha.com') !== -1 ||
+                            host.indexOf('geetest.com') !== -1 ||
+                            host.indexOf('friendlycaptcha.com') !== -1 ||
+                            host.indexOf('captcha-delivery.com') !== -1 ||
+                            host.indexOf('datadome.co') !== -1 ||
+                            host.indexOf('accounts.google.com') !== -1 ||
+                            path.indexOf('/cdn-cgi/') !== -1 ||
+                            path.indexOf('/recaptcha') !== -1 ||
+                            path.indexOf('/hcaptcha') !== -1 ||
+                            path.indexOf('/turnstile') !== -1 ||
+                            search.indexOf('__cf_chl_') !== -1) return true;
+
+                        var title = (document.title || '').toLowerCase();
+                        return title.indexOf('just a moment') !== -1 ||
+                            title.indexOf('performing security verification') !== -1 ||
+                            title.indexOf('security verification') !== -1 ||
+                            title.indexOf('attention required') !== -1 ||
+                            !!document.getElementById('challenge-running') ||
+                            !!document.getElementById('challenge-form') ||
+                            !!document.getElementById('challenge-stage') ||
+                            !!document.getElementById('challenge-error-title') ||
+                            !!document.querySelector(
+                                'script[src*="/cdn-cgi/challenge-platform"], div.cf-turnstile, .g-recaptcha, .h-captcha'
+                            );
+                    } catch (_) {
+                        return true;
+                    }
+                }
 
                 var isDesktopMode = $isDesktop;
-                var desktopWidth = 'width=980, initial-scale=1.0, user-scalable=yes';
+                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
                 var observer = window.__kaspa_desktop_observer;
                 if (observer) {
                     observer.disconnect();
                     window.__kaspa_desktop_observer = null;
                 }
 
-                function applyViewport() {
+                function cleanupDesktopOverrides() {
                     try {
-                        if (window.top !== window.self) return;
-                        var head = document.head || document.documentElement;
-                        if (!head) return;
                         var metas = document.querySelectorAll('meta[name="viewport"]');
-                        if (isDesktopMode) {
-                            if (!metas.length) {
-                                var meta = document.createElement('meta');
-                                meta.name = 'viewport';
-                                meta.content = desktopWidth;
-                                meta.setAttribute('data-kaspa-created', '1');
-                                head.insertBefore(meta, head.firstChild);
+                        for (var i = metas.length - 1; i >= 0; i--) {
+                            if (metas[i].getAttribute('data-kaspa-created') === '1') {
+                                if (metas[i].parentNode) metas[i].parentNode.removeChild(metas[i]);
                             } else {
-                                for (var i = 0; i < metas.length; i++) {
-                                    if (metas[i].getAttribute('data-kaspa-orig-viewport') === null &&
-                                        metas[i].getAttribute('data-kaspa-created') !== '1') {
-                                        metas[i].setAttribute('data-kaspa-orig-viewport',
-                                            metas[i].getAttribute('content') || '');
-                                    }
-                                    if (metas[i].getAttribute('content') !== desktopWidth) {
-                                        metas[i].setAttribute('content', desktopWidth);
-                                    }
-                                }
-                            }
-                        } else {
-                            for (var j = metas.length - 1; j >= 0; j--) {
-                                if (metas[j].getAttribute('data-kaspa-created') === '1') {
-                                    metas[j].parentNode && metas[j].parentNode.removeChild(metas[j]);
-                                } else {
-                                    var original = metas[j].getAttribute('data-kaspa-orig-viewport');
-                                    if (original !== null) {
-                                        metas[j].setAttribute('content', original);
-                                        metas[j].removeAttribute('data-kaspa-orig-viewport');
-                                    }
+                                var original = metas[i].getAttribute('data-kaspa-orig-viewport');
+                                if (original !== null) {
+                                    metas[i].setAttribute('content', original);
+                                    metas[i].removeAttribute('data-kaspa-orig-viewport');
                                 }
                             }
                         }
                     } catch (_) {}
                 }
 
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', applyViewport, { once: true });
-                } else {
-                    applyViewport();
+                function applyViewport() {
+                    try {
+                        if (window.top !== window.self || isChallengeDocument()) return;
+                        // A viewport meta element belongs in <head>. At document-start
+                        // document.head may not exist yet; never insert it under <html>.
+                        var head = document.head;
+                        if (!head) return;
+                        var metas = document.querySelectorAll('meta[name="viewport"]');
+
+                        if (isDesktopMode) {
+                            if (!metas.length) {
+                                var meta = document.createElement('meta');
+                                meta.name = 'viewport';
+                                meta.content = DESKTOP_VIEWPORT;
+                                meta.setAttribute('data-kaspa-created', '1');
+                                head.insertBefore(meta, head.firstChild);
+                            } else {
+                                for (var i = 0; i < metas.length; i++) {
+                                    if (metas[i].getAttribute('data-kaspa-orig-viewport') === null &&
+                                        metas[i].getAttribute('data-kaspa-created') !== '1') {
+                                        metas[i].setAttribute(
+                                            'data-kaspa-orig-viewport',
+                                            metas[i].getAttribute('content') || ''
+                                        );
+                                    }
+                                    if (metas[i].getAttribute('content') !== DESKTOP_VIEWPORT) {
+                                        metas[i].setAttribute('content', DESKTOP_VIEWPORT);
+                                    }
+                                }
+                            }
+                        } else {
+                            cleanupDesktopOverrides();
+                        }
+                    } catch (_) {}
                 }
 
-                if (isDesktopMode && document.documentElement) {
-                    var target = document.head || document.documentElement;
-                    if (target && window.MutationObserver) {
+                if (isDesktopMode) {
+                    if (document.readyState === 'loading') {
+                        document.addEventListener('DOMContentLoaded', applyViewport, { once: true });
+                    } else {
+                        applyViewport();
+                    }
+
+                    // Observe the document element, not only the current head: at
+                    // document-start the head may be created after this script runs.
+                    var targetNode = document.documentElement;
+                    if (targetNode && window.MutationObserver) {
                         var mo = new MutationObserver(function(records) {
+                            if (isChallengeDocument()) {
+                                mo.disconnect();
+                                window.__kaspa_desktop_observer = null;
+                                return;
+                            }
                             for (var i = 0; i < records.length; i++) {
                                 var record = records[i];
                                 if (record.type === 'childList' || record.type === 'attributes') {
@@ -889,7 +928,7 @@ object KaspaPrivacyEngine {
                                 }
                             }
                         });
-                        mo.observe(target, {
+                        mo.observe(targetNode, {
                             childList: true,
                             subtree: true,
                             attributes: true,
@@ -897,6 +936,8 @@ object KaspaPrivacyEngine {
                         });
                         window.__kaspa_desktop_observer = mo;
                     }
+                } else {
+                    cleanupDesktopOverrides();
                 }
             } catch (_) {}
         })();
