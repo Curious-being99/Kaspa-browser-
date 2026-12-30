@@ -15,16 +15,11 @@ tar -xzf "${TMP}/blood.tar.gz" -C "${TMP}"
 SRC="$(find "${TMP}" -mindepth 1 -maxdepth 1 -type d -name 'blood-*' -print -quit)"
 test -n "${SRC}"
 
-# Keep the exact relative include layout expected by the official upstream C sources.
-rm -rf "${PACKAGE}/pkg" "${PACKAGE}/mac" "${PACKAGE}/android"
-mkdir -p "${PACKAGE}/pkg" "${PACKAGE}/mac" "${PACKAGE}/android/host"
-cp "${SRC}/pkg/ui/ui_host_abi.h" "${PACKAGE}/pkg/"
-cp "${SRC}/pkg/ui/ui_host_abi_gen.h" "${PACKAGE}/pkg/"
-cp "${SRC}/pkg/ui/ui_clips.h" "${PACKAGE}/pkg/"
-cp "${SRC}/pkg/ui/ui_icons.h" "${PACKAGE}/pkg/"
-cp "${SRC}/pkg/ui/mac/ui_types.h" "${PACKAGE}/mac/"
-cp "${SRC}/pkg/ui/android/AndroidApp.h" "${PACKAGE}/android/"
-cp "${SRC}"/pkg/ui/android/host/* "${PACKAGE}/android/host/"
+# Preserve the full upstream pkg/ui tree so every relative C include and generated
+# UI ABI header resolves exactly as it does in the Blood repository.
+rm -rf "${PACKAGE}/pkg"
+mkdir -p "${PACKAGE}/pkg"
+cp -a "${SRC}/pkg/ui" "${PACKAGE}/pkg/ui"
 
 # Official BloodView and native editor classes are generated under build/ and
 # are never committed as copied third-party source.
