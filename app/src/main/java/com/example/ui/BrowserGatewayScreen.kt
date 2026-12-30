@@ -9782,6 +9782,10 @@ fun ThemeOptionCard(
 
                 function cleanupDesktopOverrides() {
                     try {
+                        var desktopStyle = document.getElementById('__kaspa_desktop_css');
+                        if (desktopStyle && desktopStyle.parentNode) {
+                            desktopStyle.parentNode.removeChild(desktopStyle);
+                        }
                         var metas = document.querySelectorAll('meta[name="viewport"]');
                         for (var i = metas.length - 1; i >= 0; i--) {
                             if (metas[i].getAttribute('data-kaspa-created') === '1') {
@@ -9846,6 +9850,7 @@ fun ThemeOptionCard(
                     if (targetNode && window.MutationObserver) {
                         var mo = new MutationObserver(function(records) {
                             if (isChallengeDocument()) {
+                                cleanupDesktopOverrides();
                                 mo.disconnect();
                                 window.__kaspa_desktop_observer = null;
                                 return;
