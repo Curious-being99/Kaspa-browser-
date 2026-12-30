@@ -676,9 +676,9 @@ class SecurityFixesVerificationTest {
     fun desktopModeAvoidsTurnstileLoopAndTriggersResponsiveDesktopBreakpoints() {
         val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
         assertTrue(
-            "Desktop viewport must use >=1280px width so modern responsive desktop breakpoints activate",
-            viewportScript.contains("width=1280, user-scalable=yes") &&
-                viewportScript.contains("min-width: 1280px !important")
+            "Desktop viewport must use the standard 980px virtual viewport for phone-sized desktop rendering",
+            viewportScript.contains("width=980, user-scalable=yes") &&
+                !viewportScript.contains("min-width: 1280px !important")
         )
         assertTrue(
             "Desktop viewport must wait for DOMContentLoaded before mutating DOM so Cloudflare challenges are untouched at boot",
