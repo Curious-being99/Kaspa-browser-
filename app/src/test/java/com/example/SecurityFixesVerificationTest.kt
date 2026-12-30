@@ -912,9 +912,12 @@ class SecurityFixesVerificationTest {
     }
 
     @Test
-    fun desktopViewportDoesNotShrinkDesktopPagesToFitPhoneWidth() {
-        assertTrue(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = true))
-        assertFalse(com.example.util.KaspaWebViewConfigurator.shouldUseOverviewMode(isDesktop = false))
+    fun desktopViewportUses980AndMobileModeRestoresDeviceWidth() {
+        val desktopScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
+        val mobileScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = false)
+
+        assertTrue(desktopScript.contains("width=980, user-scalable=yes"))
+        assertTrue(mobileScript.contains("width=device-width, initial-scale=1.0"))
     }
 
     @Test
