@@ -1,0 +1,125 @@
+namespace kazium_blood_browser
+
+@derive(Copy, Eq, Show)
+pub enum Msg {
+    NewTab
+    Back
+    Forward
+    Reload
+}
+
+@derive(Copy)
+pub struct BrowserModel {
+    pub tab_count: u64 = 1u64
+    pub active_tab: u64 = 1u64
+    pub status: u8 = 0u8
+}
+
+pub struct BrowserHost {
+    pub surface: ui.android.Surface<Msg>
+    pub model: BrowserModel
+}
+
+priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
+    let bg = ui.Color.srgb(13u8, 19u8, 32u8, 1.0)
+    let panel = ui.Color.srgb(24u8, 34u8, 52u8, 1.0)
+    let accent = ui.Color.srgb(0u8, 190u8, 210u8, 1.0)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(12.0) }), gap: 10.0 }) { mut v =>
+        v.row("top", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 8.0 }) { mut v =>
+            v.text("brand", "KASPA BROWSER", v.style(ui.Style { color: .Some(accent), font: ui.Font { scale: 1.1, face: ui.FACE_REGULAR } }))
+            v.text("tabs", model.tab_count.to_str(), ui.StyleId.none())
+        }
+        v.row("address-row", ui.Box { w: .Fill, h: .Fixed(48.0), gap: 6.0, align: .Center }) { mut v =>
+            let address = v.style(ui.Style { bg: .Some(panel), color: .Some(ui.Color.srgb(225u8, 233u8, 244u8, 1.0)), radius: 12.0, pad: ui.Insets.all(12.0) })
+            v.col("address", ui.Box { w: .Fill, h: .Fixed(44.0), style: address }) { mut v =>
+                v.text("address-placeholder", "Search or enter website", ui.StyleId.none())
+            }
+            let action = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(accent) })
+            v.button_box("new-tab", "+", .Fixed(44.0), .Fixed(44.0), action, .NewTab)
+        }
+        v.row("navigation", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0 }) { mut v =>
+            let button = v.style(ui.Style { bg: .Some(panel), radius: 10.0 })
+            v.button_box("back", "‹", .Fixed(52.0), .Fixed(40.0), button, .Back)
+            v.button_box("forward", "›", .Fixed(52.0), .Fixed(40.0), button, .Forward)
+            v.button_box("reload", "↻", .Fixed(52.0), .Fixed(40.0), button, .Reload)
+        }
+        v.col("page", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(panel), radius: 14.0, pad: ui.Insets.all(16.0) }) }) { mut v =>
+            v.text("page-title", "Your browser, powered by Kaspa", ui.StyleId.none())
+            v.text("page-caption", "Blood interface preview — website rendering remains in Android WebView.", ui.StyleId.none())
+        }
+    }
+}
+
+priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .NewTab => { model.tab_count += 1u64; model.active_tab = model.tab_count }
+        .Back => { model.status = 1u8 }
+        .Forward => { model.status = 2u8 }
+        .Reload => { model.status = 3u8 }
+    }
+}
+
+impl ui.App<Msg> for BrowserModel {
+    fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
+    fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) { on(mut model, move msg, mut cmds) }
+}
+
+extern service Bridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view";
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let _ = snapshot
+    let host = BrowserHost {
+        surface: ui.android.Surface.new<Msg>(256u64, .Dark),
+        model: BrowserModel {},
+    }
+    match std.hot.try_box_new<BrowserHost>(move host) {
+        .Ok(handle) => handle,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool {
+    std.hot.try_box_drop<BrowserHost>(handle)
+}
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { ui.WindowHost, ui.AndroidViewHost } {
+    let _ = text
+    match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
+        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+        ui.android.route(mut host.surface.inner.window, mut host.model, ev)
+        if kind == ui.android.EV_TICK {
+            host.surface.frame(host.model, handle)
+        }
+        host.surface.view_requests(handle, 0u32, true)
+    }) {
+        .Some(flags) => flags,
+        .None => 0u32,
+    }
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let _ = handle
+    let _ = out
+    0u64
+}
