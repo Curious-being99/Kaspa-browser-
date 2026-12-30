@@ -223,32 +223,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Desktop viewport scripts are browser presentation state, not privacy-engine behavior.
-private val browserDesktopViewportScriptHandlers =
-    java.util.Collections.synchronizedMap(
-        java.util.WeakHashMap<android.webkit.WebView, androidx.webkit.ScriptHandler>()
-    )
-
-private fun installBrowserDesktopViewportAtDocumentStart(
-    webView: android.webkit.WebView,
-    isDesktop: Boolean
-) {
-    try {
-        browserDesktopViewportScriptHandlers.remove(webView)?.remove()
-        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
-            )
-        ) return
-        val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
-            webView,
-            getBrowserDesktopViewportScript(isDesktop),
-            setOf("*")
-        )
-        browserDesktopViewportScriptHandlers[webView] = handler
-    } catch (_: Throwable) {
-        // onPageFinished applies the same viewport script as a compatibility fallback.
-    }
-}
 
 import coil.compose.AsyncImage
 
@@ -302,6 +276,33 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+
+// Desktop viewport scripts are browser presentation state, not privacy-engine behavior.
+private val browserDesktopViewportScriptHandlers =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<android.webkit.WebView, androidx.webkit.ScriptHandler>()
+    )
+
+private fun installBrowserDesktopViewportAtDocumentStart(
+    webView: android.webkit.WebView,
+    isDesktop: Boolean
+) {
+    try {
+        browserDesktopViewportScriptHandlers.remove(webView)?.remove()
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) return
+        val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+            webView,
+            getBrowserDesktopViewportScript(isDesktop),
+            setOf("*")
+        )
+        browserDesktopViewportScriptHandlers[webView] = handler
+    } catch (_: Throwable) {
+        // onPageFinished applies the same viewport script as a compatibility fallback.
+    }
+}
 
 data class BrowserTab(
     val id: String = java.util.UUID.randomUUID().toString(),
