@@ -786,6 +786,23 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     }
 
     var textFieldValue by remember {
+    // Blood is an optional single-action enhancement. Kotlin remains the source
+    // of truth for the address value and all browser navigation behavior.
+    val bloodGoHost = remember(context) {
+        if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
+            com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
+                if (command == com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE) {
+                    val submitted = payload.ifBlank { textFieldValue.text.trim() }
+                    if (submitted.isNotBlank()) {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        viewSourceMode = false
+                        viewModel.onUserSubmitUrl(submitted)
+                    }
+                }
+            }
+        } else null
+    }
         mutableStateOf(
             androidx.compose.ui.text.input.TextFieldValue(
                 text = urlInput,
