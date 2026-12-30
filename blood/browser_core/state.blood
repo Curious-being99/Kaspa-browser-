@@ -74,5 +74,5 @@ pub fn tab_closed(
     }
 }
 
-/// Keep the active tab's navigation capability flags in the Android host.
-/// Blood does not issue WebView back/forward commands.
+// Keep the active tab's navigation capability flags in the Android host.
+// Blood does not issue WebView back/forward commands.
