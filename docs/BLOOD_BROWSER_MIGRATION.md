@@ -28,7 +28,7 @@ These remain owned by the existing Android/Kotlin implementation until separatel
 2. Keep Android WebView and all Android framework interactions in Kotlin.
 3. Expose a small, versioned C ABI from Blood for browser-state operations only.
 4. Use Blood's `ui.android` package and its documented `BloodView` Android View integration for the new browser UI on API 28+. The existing Activity/Compose shell may host that View through Android's View interop; do not replace the app's Activity or other app screens in this migration.
-5. Keep the current Kotlin/Compose browser UI as the runtime fallback on API 24–27 and as a rollback path on all versions until the Blood screen passes device regression testing.
+5. Keep the current Kotlin/Compose browser UI as a rollback path on API 28+ until the Blood screen passes device regression testing. Retain it as the active UI on ABIs for which the pinned Blood release has no supported Android target.
 6. Kotlin remains the WebView adapter: it creates/configures WebViews, owns cookies/storage/permissions/lifecycle, invokes navigation, and forwards trusted tab/page events to Blood. Blood must never create or retain Android WebView objects.
 7. Migrate one isolated browser surface at a time, with parity tests against existing behaviour.
 
@@ -48,7 +48,7 @@ After the state module passes Blood checks:
 - Add a Blood browser-screen package using the official `ui.android` `Surface`/scene APIs.
 - Add the official `BloodView` Java helper sources and C23 Android host integration exactly as documented by the pinned Blood release; do not hand-roll JNI.
 - Host the BloodView inside the existing Activity/Compose interop on API 28+ only.
-- Keep API 24–27 on the Kotlin browser UI.
+- Keep unsupported ABIs on the Kotlin browser UI until a Blood Android target for those ABIs is available and verified.
 - Connect address bar, toolbar, tabs and menus to typed Blood messages; route navigation requests back to Kotlin's WebView adapter.
 - Do not touch the current desktop toggle, viewport scripts, User-Agent, Cloudflare/captcha, cookies or WebView configuration while introducing the new UI.
 
