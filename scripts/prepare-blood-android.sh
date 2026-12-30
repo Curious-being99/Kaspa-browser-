@@ -21,6 +21,30 @@ rm -rf "${PACKAGE}/pkg"
 mkdir -p "${PACKAGE}/pkg"
 cp -a "${SRC}/pkg/ui" "${PACKAGE}/pkg/ui"
 
+# Blood v0.0.27 exposes route_with(Scene, ...) but keeps the Scene inside
+# ui.ios.Surface private. Add a narrow public Android Surface adapter in the
+# copied upstream module, where that private field is legitimately accessible.
+# Keep the patch deterministic and fail closed if the upstream API changes.
+readonly ANDROID_BLOOD="${PACKAGE}/pkg/ui/android/android.blood"
+if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${ANDROID_BLOOD}"; then
+  cat >> "${ANDROID_BLOOD}" <<'BLOOD_SURFACE_ROUTE_ADAPTER'
+
+namespace ui.android
+
+/// Route one host event through the retained Android Surface without exposing
+/// ui.ios.Surface's private Scene field to application packages.
+pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    ev: ui.engine.HostEvent,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { on },
+) {
+    ui.android.route_with(mut s.inner.window, mut app, ev, draw, on)
+}
+BLOOD_SURFACE_ROUTE_ADAPTER
+fi
+
 # Official BloodView and native editor classes are generated under build/ and
 # are never committed as copied third-party source.
 rm -rf "${GENERATED_JAVA}"
