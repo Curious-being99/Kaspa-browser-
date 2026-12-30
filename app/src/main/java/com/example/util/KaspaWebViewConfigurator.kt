@@ -18,14 +18,6 @@ import com.example.engine.BrowserEngineManager
 import com.example.network.KaspaPrivacyEngine
 
 object KaspaWebViewConfigurator {
-    /** Desktop pages keep their wide layout viewport and are initially fitted to the screen. */
-    fun shouldUseOverviewMode(isDesktop: Boolean): Boolean = isDesktop
-
-    fun applyViewportMode(settings: WebSettings, isDesktop: Boolean) {
-        settings.useWideViewPort = true
-        settings.loadWithOverviewMode = shouldUseOverviewMode(isDesktop)
-    }
-
     private val appliedWebAuthState = java.util.Collections.synchronizedMap(java.util.WeakHashMap<WebSettings, Boolean>())
     private val appliedWebAuthLevel = java.util.Collections.synchronizedMap(java.util.WeakHashMap<WebSettings, Int>())
 
