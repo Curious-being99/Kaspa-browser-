@@ -844,7 +844,7 @@ object KaspaPrivacyEngine {
                 }
 
                 var isDesktopMode = $isDesktop;
-                var DESKTOP_VIEWPORT = 'width=1280, user-scalable=yes';
+                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
                 var observer = window.__kaspa_desktop_observer;
                 if (observer) {
                     observer.disconnect();
@@ -853,8 +853,6 @@ object KaspaPrivacyEngine {
 
                 function cleanupDesktopOverrides() {
                     try {
-                        var desktopStyle = document.getElementById('kaspa-desktop-min-width');
-                        if (desktopStyle && desktopStyle.parentNode) desktopStyle.parentNode.removeChild(desktopStyle);
                         var metas = document.querySelectorAll('meta[name="viewport"]');
                         for (var i = metas.length - 1; i >= 0; i--) {
                             if (metas[i].getAttribute('data-kaspa-created') === '1') {
@@ -880,13 +878,6 @@ object KaspaPrivacyEngine {
                         var metas = document.querySelectorAll('meta[name="viewport"]');
 
                         if (isDesktopMode) {
-                            var desktopStyle = document.getElementById('kaspa-desktop-min-width');
-                            if (!desktopStyle) {
-                                desktopStyle = document.createElement('style');
-                                desktopStyle.id = 'kaspa-desktop-min-width';
-                                desktopStyle.textContent = 'html, body { min-width: 1280px !important; }';
-                                head.appendChild(desktopStyle);
-                            }
                             if (!metas.length) {
                                 var meta = document.createElement('meta');
                                 meta.name = 'viewport';
