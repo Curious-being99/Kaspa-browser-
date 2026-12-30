@@ -31,7 +31,7 @@ jobs:
 
           mkdir -p "$INSTALL_DIR" "$EXTRACT_DIR"
           curl --proto '=https' --tlsv1.2 -fL "$BLOOD_URL" -o "$RUNNER_TEMP/$BLOOD_ARCHIVE"
-          printf '%s  %s\\n' "$BLOOD_SHA256" "$RUNNER_TEMP/$BLOOD_ARCHIVE" | sha256sum --check --status
+          printf '%s  %s\n' "$BLOOD_SHA256" "$RUNNER_TEMP/$BLOOD_ARCHIVE" | sha256sum --check --status
 
           tar -xzf "$RUNNER_TEMP/$BLOOD_ARCHIVE" -C "$EXTRACT_DIR"
           BLOOD_BINARY="$(find "$EXTRACT_DIR" -type f -name blood -perm -u+x -print -quit)"
