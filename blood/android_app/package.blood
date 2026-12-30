@@ -10,6 +10,7 @@ Package {
         symbols: [
             "JNI_OnLoad",
             "blood_browser_dispatch",
+            "blood_android_register_view",
             "blood_android_open",
             "blood_android_close",
             "blood_android_event",
