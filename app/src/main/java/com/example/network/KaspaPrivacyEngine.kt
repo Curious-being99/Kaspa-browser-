@@ -649,31 +649,12 @@ object KaspaPrivacyEngine {
     @androidx.annotation.VisibleForTesting
     internal fun buildUserAgentMetadata(
         baseMeta: androidx.webkit.UserAgentMetadata,
-        isDesktop: Boolean
+        @Suppress("UNUSED_PARAMETER") isDesktop: Boolean
     ): androidx.webkit.UserAgentMetadata {
-        // Desktop mode changes the site-facing layout preference, not the device.
-        // Keep Chromium's real WebView brand, Android platform, model and CPU metadata.
-        // Spoofing these as Linux/x86/Google Chrome creates contradictory signals
-        // (desktop UA versus fabricated hardware metadata) for security-sensitive sites.
-        val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
-        if (isDesktop) {
-            builder.setMobile(false)
-        } else {
-            val baseIsAndroid = baseMeta.platform.equals("Android", ignoreCase = true)
-            val mobilePlatformVersion = (if (baseIsAndroid) baseMeta.platformVersion else null)
-                ?.takeIf { it.isNotBlank() }
-                ?: android.os.Build.VERSION.RELEASE.orEmpty()
-            val mobileModel = (if (baseIsAndroid) baseMeta.model else null)
-                ?.takeIf { it.isNotBlank() }
-                ?: android.os.Build.MODEL.orEmpty()
-            builder
-                .setPlatform("Android")
-                .setPlatformVersion(mobilePlatformVersion)
-                .setModel(mobileModel)
-                .setMobile(true)
-                .setWow64(false)
-        }
-        return builder.build()
+        // Desktop-site mode is a content/layout preference. Preserve the actual Android
+        // WebView client hints (platform, model, architecture, form factor and mobile state)
+        // instead of fabricating Linux/x86 desktop hardware metadata.
+        return baseMeta
     }
 
     /**
