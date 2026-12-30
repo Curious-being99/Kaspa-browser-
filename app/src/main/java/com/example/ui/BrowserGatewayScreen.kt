@@ -9387,9 +9387,10 @@ fun YouTubeVideoCard(
 
                                 val cookieManager = android.webkit.CookieManager.getInstance()
                                 cookieManager.setAcceptCookie(true)
-                                // Respect the browser's third-party-cookie preference at creation.
-                                // Challenge-specific exceptions are enabled by the navigation callbacks.
-                                cookieManager.setAcceptThirdPartyCookies(this, thirdPartyCookies)
+                                // This standalone YouTube player has no access to the browser
+                                // screen's cookie-preference state. Keep third-party cookies disabled
+                                // here rather than referencing an out-of-scope preference.
+                                cookieManager.setAcceptThirdPartyCookies(this, false)
 
                                 settings.apply {
                                     javaScriptEnabled = true
