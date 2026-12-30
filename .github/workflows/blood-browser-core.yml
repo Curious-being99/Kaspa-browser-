@@ -36,11 +36,16 @@ jobs:
       - name: Verify Blood version
         run: blood --version
 
+      # Blood resolves package.blood from the current directory. The package
+      # path is a working directory, not a project argument to these commands.
       - name: Check browser core
-        run: blood check blood/browser_core
+        working-directory: blood/browser_core
+        run: blood check
 
       - name: Test browser core
-        run: blood test blood/browser_core
+        working-directory: blood/browser_core
+        run: blood test
 
       - name: Lint browser core
-        run: blood lint blood/browser_core
+        working-directory: blood/browser_core
+        run: blood lint
