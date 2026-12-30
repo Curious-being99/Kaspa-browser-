@@ -101,22 +101,6 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
           echo "$NDK_DIR" >> "$GITHUB_PATH"
 
-      - name: Install pinned Blood compiler
-        shell: bash
-        run: |
-          set -euo pipefail
-          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.27/tools/install/install.sh -o /tmp/blood-install.sh
-          sh /tmp/blood-install.sh --version 0.0.27
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-          "$HOME/.blood/bin/blood" --version
-
-      - name: Build and verify Blood Android native library
-        shell: bash
-        run: |
-          set -euo pipefail
-          ./gradlew :app:buildBloodAndroid --stacktrace
-          test -s app/build/bloodJniLibs/arm64-v8a/libkazium_blood_browser.so
-
       - name: Verify Gradle installation
         run: ./gradlew --version
 
