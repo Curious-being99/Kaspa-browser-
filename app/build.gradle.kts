@@ -224,15 +224,25 @@ val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
   group = "build"
   description = "Builds the Blood browser UI shared library for Android arm64-v8a."
   dependsOn(prepareBloodAndroid)
-  workingDir(rootProject.projectDir.resolve("blood/android_app"))
-  val outputDir = layout.buildDirectory.dir("bloodJniLibs/arm64-v8a").get().asFile
-  val outputFile = File(outputDir, "libkazium_blood_browser.so")
-  commandLine(
-    "bash",
-    "-c",
-    """
-      set -euo pipefail
-      BLOOD="${'
+  workingDir(rootProject.projectDir)
+  val outputFile = layout.buildDirectory.file("bloodJniLibs/arm64-v8a/libkazium_blood_browser.so").get().asFile
+  doFirst {
+    outputFile.parentFile.mkdirs()
+    val ndk = System.getenv("ANDROID_NDK_HOME")
+      ?: System.getenv("ANDROID_NDK_ROOT")
+      ?: sdkRootPath?.let { File(it, "ndk/28.2.13676358").absolutePath }
+    if (ndk.isNullOrBlank() || !File(ndk).isDirectory) {
+      throw GradleException("Android NDK 28.2.13676358 is required to build BloodView.")
+    }
+    environment("ANDROID_NDK_HOME", ndk)
+    environment("ANDROID_NDK_ROOT", ndk)
+  }
+  commandLine("bash", "scripts/build-blood-android.sh", outputFile.absolutePath)
+  inputs.file(rootProject.file("blood/android_app/package.blood"))
+  inputs.file(rootProject.file("blood/android_app/main.blood"))
+  inputs.file(rootProject.file("scripts/build-blood-android.sh"))
+  outputs.file(outputFile)
+}
 
 tasks.configureEach {
   if (name.startsWith("compile") && name.endsWith("JavaWithJavac")) dependsOn(prepareBloodAndroid)
