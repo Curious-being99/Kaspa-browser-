@@ -410,7 +410,7 @@ jobs:
                 DEX_FOUND=true
                 break
               fi
-            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\.dex || true)
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\\.dex$' || true)
             if [ "$DEX_FOUND" != true ]; then
               echo "::error::BloodView Java class was not found in unsigned APK DEX."
               exit 1
@@ -421,33 +421,30 @@ jobs:
           fi
 
       - name: Generate and verify APK SHA-256 checksums
+        shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
           apks=(release-artifacts/Kazium-release-*.apk)
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No release APKs found; refusing to upload artifacts."
+            echo "::error::No release APKs found; refusing to upload artifacts."
             exit 1
           fi
-
           for apk in "${apks[@]}"; do
             apk_dir="$(dirname "$apk")"
             apk_name="$(basename "$apk")"
-            checksum_name="${apk_name}.sha256"
-            echo "Generating SHA-256 for ${apk}"
             (
               cd "$apk_dir"
-              sha256sum "$apk_name" > "$checksum_name"
-              echo "Verifying ${checksum_name}"
-              sha256sum --check "$checksum_name"
+              sha256sum "$apk_name" > "$apk_name.sha256"
+              sha256sum --check "$apk_name.sha256"
             )
           done
 
-          echo "All APK SHA-256 checksums verified successfully."
-
       - name: Determine Release Tag & Title
         id: release_info
+        shell: bash
         run: |
+          set -euo pipefail
           if [ -n "${{ github.event.inputs.tag_name }}" ]; then
             TAG="${{ github.event.inputs.tag_name }}"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -456,250 +453,6 @@ jobs:
             TAG="v1.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-
-          if [ -n "${{ github.event.inputs.release_title }}" ]; then
-            TITLE="${{ github.event.inputs.release_title }}"
-          else
-            TITLE="Kazium ${TAG}"
-          fi
-          echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
-
-      - name: Publish to GitHub Releases
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.release_info.outputs.TAG }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ steps.release_info.outputs.TITLE }}
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          body: |
-            Kazium Android Release
-
-            - Android release APK
-            - Built from commit ${{ github.sha }}
-          files: |
-            release-artifacts/Kazium-release-signed.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload Artifacts to Workflow Run
-        uses: actions/upload-artifact@v7
-        with:
-          name: kazium-release-apk
-          path: |
-            release-artifacts/Kazium-release-*.apk
-            release-artifacts/Kazium-release-*.apk.sha256
-          if-no-files-found: error || true)
-            if [ "$DEX_FOUND" != true ]; then
-              echo "::error::BloodView Java class was not found in unsigned APK DEX."
-              exit 1
-            fi
-
-            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-          fi
-
-      - name: Generate and verify APK SHA-256 checksums
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          apks=(release-artifacts/Kazium-release-*.apk)
-          if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No release APKs found; refusing to upload artifacts."
-            exit 1
-          fi
-
-          for apk in "${apks[@]}"; do
-            apk_dir="$(dirname "$apk")"
-            apk_name="$(basename "$apk")"
-            checksum_name="${apk_name}.sha256"
-            echo "Generating SHA-256 for ${apk}"
-            (
-              cd "$apk_dir"
-              sha256sum "$apk_name" > "$checksum_name"
-              echo "Verifying ${checksum_name}"
-              sha256sum --check "$checksum_name"
-            )
-          done
-
-          echo "All APK SHA-256 checksums verified successfully."
-
-      - name: Determine Release Tag & Title
-        id: release_info
-        run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            TAG="${{ github.event.inputs.tag_name }}"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-
-          if [ -n "${{ github.event.inputs.release_title }}" ]; then
-            TITLE="${{ github.event.inputs.release_title }}"
-          else
-            TITLE="Kazium ${TAG}"
-          fi
-          echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
-
-      - name: Publish to GitHub Releases
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.release_info.outputs.TAG }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ steps.release_info.outputs.TITLE }}
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          body: |
-            Kazium Android Release
-
-            - Android release APK
-            - Built from commit ${{ github.sha }}
-          files: |
-            release-artifacts/Kazium-release-signed.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload Artifacts to Workflow Run
-        uses: actions/upload-artifact@v7
-        with:
-          name: kazium-release-apk
-          path: |
-            release-artifacts/Kazium-release-*.apk
-            release-artifacts/Kazium-release-*.apk.sha256
-          if-no-files-found: error || true)
-            if [ "$DEX_FOUND" != true ]; then
-              echo "::error::BloodView Java class was not found in unsigned APK DEX."
-              exit 1
-            fi
-
-            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-          fi
-
-      - name: Generate and verify APK SHA-256 checksums
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          apks=(release-artifacts/Kazium-release-*.apk)
-          if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No release APKs found; refusing to upload artifacts."
-            exit 1
-          fi
-
-          for apk in "${apks[@]}"; do
-            apk_dir="$(dirname "$apk")"
-            apk_name="$(basename "$apk")"
-            checksum_name="${apk_name}.sha256"
-            echo "Generating SHA-256 for ${apk}"
-            (
-              cd "$apk_dir"
-              sha256sum "$apk_name" > "$checksum_name"
-              echo "Verifying ${checksum_name}"
-              sha256sum --check "$checksum_name"
-            )
-          done
-
-          echo "All APK SHA-256 checksums verified successfully."
-
-      - name: Determine Release Tag & Title
-        id: release_info
-        run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            TAG="${{ github.event.inputs.tag_name }}"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-
-          if [ -n "${{ github.event.inputs.release_title }}" ]; then
-            TITLE="${{ github.event.inputs.release_title }}"
-          else
-            TITLE="Kazium ${TAG}"
-          fi
-          echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
-
-      - name: Publish to GitHub Releases
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.release_info.outputs.TAG }}
-          target_commitish: ${{ github.sha }}
-          name: ${{ steps.release_info.outputs.TITLE }}
-          draft: false
-          prerelease: false
-          generate_release_notes: false
-          body: |
-            Kazium Android Release
-
-            - Android release APK
-            - Built from commit ${{ github.sha }}
-          files: |
-            release-artifacts/Kazium-release-signed.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Upload Artifacts to Workflow Run
-        uses: actions/upload-artifact@v7
-        with:
-          name: kazium-release-apk
-          path: |
-            release-artifacts/Kazium-release-*.apk
-            release-artifacts/Kazium-release-*.apk.sha256
-          if-no-files-found: error || true)
-            if [ "$DEX_FOUND" != true ]; then
-              echo "::error::BloodView Java class was not found in unsigned APK DEX."
-              exit 1
-            fi
-
-            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-          fi
-
-      - name: Generate and verify APK SHA-256 checksums
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          apks=(release-artifacts/Kazium-release-*.apk)
-          if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No release APKs found; refusing to upload artifacts."
-            exit 1
-          fi
-
-          for apk in "${apks[@]}"; do
-            apk_dir="$(dirname "$apk")"
-            apk_name="$(basename "$apk")"
-            checksum_name="${apk_name}.sha256"
-            echo "Generating SHA-256 for ${apk}"
-            (
-              cd "$apk_dir"
-              sha256sum "$apk_name" > "$checksum_name"
-              echo "Verifying ${checksum_name}"
-              sha256sum --check "$checksum_name"
-            )
-          done
-
-          echo "All APK SHA-256 checksums verified successfully."
-
-      - name: Determine Release Tag & Title
-        id: release_info
-        run: |
-          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
-            TAG="${{ github.event.inputs.tag_name }}"
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-
           if [ -n "${{ github.event.inputs.release_title }}" ]; then
             TITLE="${{ github.event.inputs.release_title }}"
           else
