@@ -29,26 +29,26 @@ cp "${SRC}"/pkg/ui/android/java/org/bloodlang/ui/*.java "${GENERATED_JAVA}/org/b
 
 # Fail closed if the pinned upstream snapshot changes required integration files.
 for required in \
-  android/AndroidApp.h \
-  android/host/native_activity.c \
-  android/host/view_jni.inc \
-  android/host/android_renderer.h \
-  android/host/vulkan_android.c \
-  android/host/vulkan_android.h \
-  android/host/vulkan_text_android.c \
-  android/host/vulkan_text_android.h \
-  android/host/text_android.c \
-  android/host/text_android.h \
-  android/host/text_atlas_android.c \
-  android/host/text_atlas_android.h \
-  android/host/shaders_spv.h \
-  android/host/shaders_text_spv.h \
-  android/host/shaders_card_spv.h \
-  pkg/ui_host_abi.h \
-  pkg/ui_host_abi_gen.h \
-  pkg/ui_clips.h \
-  pkg/ui_icons.h \
-  mac/ui_types.h; do
+  pkg/ui/  android/AndroidApp.h \
+  pkg/ui/  android/host/native_activity.c \
+  pkg/ui/  android/host/view_jni.inc \
+  pkg/ui/  android/host/android_renderer.h \
+  pkg/ui/  android/host/vulkan_android.c \
+  pkg/ui/  android/host/vulkan_android.h \
+  pkg/ui/  android/host/vulkan_text_android.c \
+  pkg/ui/  android/host/vulkan_text_android.h \
+  pkg/ui/  android/host/text_android.c \
+  pkg/ui/  android/host/text_android.h \
+  pkg/ui/  android/host/text_atlas_android.c \
+  pkg/ui/  android/host/text_atlas_android.h \
+  pkg/ui/  android/host/shaders_spv.h \
+  pkg/ui/  android/host/shaders_text_spv.h \
+  pkg/ui/  android/host/shaders_card_spv.h \
+  pkg/ui/  pkg/ui_host_abi.h \
+  pkg/ui/  pkg/ui_host_abi_gen.h \
+  pkg/ui/  pkg/ui_clips.h \
+  pkg/ui/  pkg/ui_icons.h \
+  pkg/ui/  mac/ui_types.h; do
   test -s "${PACKAGE}/${required}" || {
     echo "::error::Pinned Blood Android source is missing: ${required}"
     exit 1
