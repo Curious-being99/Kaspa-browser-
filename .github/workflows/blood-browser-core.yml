@@ -47,6 +47,11 @@ jobs:
       - name: Verify Blood version
         run: blood --version
 
+      # Populate the pinned standard-library store before resolving test assertions.
+      - name: Load Blood standard library and package
+        working-directory: blood/browser_core
+        run: blood load .
+
       # Blood resolves package.blood from the current directory. The package
       # path is a working directory, not a project argument to these commands.
       - name: Check browser core
