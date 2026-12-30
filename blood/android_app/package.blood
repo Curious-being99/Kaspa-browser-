@@ -17,6 +17,7 @@ Package {
         common: Link {
             c_sources: [
                 "pkg/ui/android/host/native_activity.c",
+                "pkg/ui/android/host/bootstrap_android.c",
                 "pkg/ui/android/host/vulkan_android.c",
                 "pkg/ui/android/host/vulkan_text_android.c",
                 "pkg/ui/android/host/text_android.c",
