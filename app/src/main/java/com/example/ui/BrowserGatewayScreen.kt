@@ -1239,11 +1239,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             // BrowserGatewayScreen owns desktop viewport behavior; the privacy engine only
             // applies User-Agent and Client Hints.
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
-            // Keep the 980 CSS-pixel desktop viewport at natural scale. Do not use
-            // overview mode: that would zoom the entire desktop page out to fit the phone.
+            // Match Android Chrome desktop-site behavior: fit the 980px layout initially.
+            // Pinch zoom remains available because the viewport does not disable user scaling.
             wv.settings.useWideViewPort = true
-            wv.settings.loadWithOverviewMode = false
-            wv.setInitialScale(if (newMode) 100 else 0)
+            wv.settings.loadWithOverviewMode = true
+            wv.setInitialScale(0)
             wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
                 KaspaPrivacyEngine.convertMobileUrlToDesktop(rawUrl)
@@ -2712,11 +2712,12 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     safeBrowsingEnabled = true
                                 }
                                 layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
-                                // Desktop mode uses a 980px layout viewport at 100% scale;
-                                // mobile mode retains the normal device-width responsive viewport.
+                                // Match Chrome's initial overview fit for the 980px desktop viewport.
+                                // User zoom remains enabled; the mobile viewport is restored by the
+                                // browser-owned viewport script when desktop mode is disabled.
                                 useWideViewPort = true
-                                loadWithOverviewMode = false
-                                setInitialScale(if (viewModel.desktopModeEnabled.value) 100 else 0)
+                                loadWithOverviewMode = true
+                                setInitialScale(0)
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 loadsImagesAutomatically = true
                                 blockNetworkImage = false
