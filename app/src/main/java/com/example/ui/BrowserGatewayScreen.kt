@@ -1208,7 +1208,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             )
             wv.stopLoading()
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
-            com.example.util.KaspaWebViewConfigurator.applyViewportMode(wv.settings, newMode)
             // Reset Chromium's cached scale so the new desktop viewport is fitted on first render.
             // Pinch zoom and horizontal panning remain available after the initial fit.
             wv.setInitialScale(0)
@@ -2664,7 +2663,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 setSupportZoom(true)
                                 builtInZoomControls = true
                                 displayZoomControls = false
-                                com.example.util.KaspaWebViewConfigurator.applyViewportMode(this, desktopModeEnabled)
                                 textZoom = 100
                                 javaScriptCanOpenWindowsAutomatically = false
                                 setSupportMultipleWindows(true)
@@ -2686,7 +2684,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 blockNetworkImage = false
                                 blockNetworkLoads = false
                                 KaspaPrivacyEngine.applyUserAgentAndMetadata(this, desktopModeEnabled, defaultDeviceUa)
-                                com.example.util.KaspaWebViewConfigurator.applyViewportMode(this, desktopModeEnabled)
                             }
 
                             // Install a replaceable document-start script tied to the persisted mode.
