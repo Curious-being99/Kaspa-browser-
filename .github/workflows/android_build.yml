@@ -121,8 +121,10 @@ jobs:
           cp -a "$(dirname "$SYSROOT_FILE")" "$INSTALL_DIR/std-store"
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"
           # GITHUB_PATH updates subsequent workflow steps, not this running shell.
-          "$INSTALL_DIR/blood" --version
-          "$INSTALL_DIR/blood" --version | grep -F "0.0.27"
+          # Read the compiler version once, then validate the captured output.
+          BLOOD_VERSION_OUTPUT="$("$INSTALL_DIR/blood" --version)"
+          printf '%s\n' "$BLOOD_VERSION_OUTPUT"
+          grep -F "0.0.27" <<< "$BLOOD_VERSION_OUTPUT" >/dev/null
 
       - name: Compile the actual Blood Android application
         shell: bash
