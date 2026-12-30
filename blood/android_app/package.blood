@@ -13,6 +13,8 @@ Package {
             "blood_android_close",
             "blood_android_event",
             "blood_android_snapshot",
+            "Java_com_example_blood_BloodBrowserHostView_nativeBindHost",
+            "Java_com_example_blood_BloodBrowserHostView_nativeUnbindHost",
         ]
         common: Link {
             c_sources: [
@@ -22,6 +24,7 @@ Package {
                 "pkg/ui/android/host/vulkan_text_android.c",
                 "pkg/ui/android/host/text_android.c",
                 "pkg/ui/android/host/text_atlas_android.c",
+                "browser_host_bridge.c",
             ]
             include_dirs: ["pkg/ui", "pkg/ui/android", "pkg/ui/android/host", "pkg/ui/mac"]
             c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
