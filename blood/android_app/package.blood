@@ -20,15 +20,15 @@ Package {
         ]
         common: Link {
             c_sources: [
-                "pkg/ui/android/host/native_activity.c",
-                "pkg/ui/android/host/bootstrap_android.c",
-                "pkg/ui/android/host/vulkan_android.c",
-                "pkg/ui/android/host/vulkan_text_android.c",
-                "pkg/ui/android/host/text_android.c",
-                "pkg/ui/android/host/text_atlas_android.c",
+                "native/ui/android/host/native_activity.c",
+                "native/ui/android/host/bootstrap_android.c",
+                "native/ui/android/host/vulkan_android.c",
+                "native/ui/android/host/vulkan_text_android.c",
+                "native/ui/android/host/text_android.c",
+                "native/ui/android/host/text_atlas_android.c",
                 "browser_host_bridge.c",
             ]
-            include_dirs: ["pkg/ui", "pkg/ui/android", "pkg/ui/android/host", "pkg/ui/mac"]
+            include_dirs: ["native/ui", "native/ui/android", "native/ui/android/host", "native/ui/mac"]
             c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
             libs: ["android", "log", "m", "dl"]
         }
