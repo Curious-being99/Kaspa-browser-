@@ -215,7 +215,7 @@ class SecurityFixesVerificationTest {
         )
         assertTrue("Privacy shield must exempt turnstile/stripe/paypal domains", shieldJs.contains("turnstile") && shieldJs.contains("stripe.com"))
 
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true, baseUa = baseUa)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true, baseUa = baseUa)
         assertTrue("Desktop viewport script must skip subframes (e.g., CAPTCHA iframes)", viewportScript.contains("window.top !== window.self"))
         assertTrue("Desktop viewport script must use the explicit saved desktop-mode toggle", viewportScript.contains("var isDesktopMode = true;") && !viewportScript.contains("ua.indexOf('Android') === -1"))
         assertTrue("Desktop viewport script must not contain frozen true || condition", !viewportScript.contains("true ||"))
@@ -397,8 +397,8 @@ class SecurityFixesVerificationTest {
                 baseUa = baseUa
             )
             assertTrue(webView.settings.userAgentString.contains("X11; Linux x86_64"))
-            assertTrue(webView.settings.useWideViewPort)
-            assertTrue(webView.settings.loadWithOverviewMode)
+            assertFalse("Privacy engine must not configure browser viewport width", webView.settings.useWideViewPort)
+            assertFalse("Privacy engine must not enable desktop overview scaling", webView.settings.loadWithOverviewMode)
 
             com.example.network.KaspaPrivacyEngine.applyUserAgentAndMetadata(
                 webView.settings,
@@ -566,7 +566,7 @@ class SecurityFixesVerificationTest {
         assertTrue(privacy.isEssentialAuthOrCaptchaUrl("https://api.geetest.com/get.php"))
         assertTrue(privacy.isEssentialAuthOrCaptchaUrl("https://cdn.friendlycaptcha.com/widget.js"))
 
-        val script = privacy.getDesktopViewportScript(isDesktop = true)
+        val script = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue("Must not patch HTMLMetaElement.prototype.setAttribute", !script.contains("HTMLMetaElement.prototype.setAttribute"))
         assertTrue("Must not redefine HTMLMetaElement.prototype properties", !script.contains("Object.defineProperty(HTMLMetaElement.prototype"))
         assertTrue("Must skip /recaptcha and __cf_chl_ at document-start", script.contains("/recaptcha") && script.contains("__cf_chl_"))
