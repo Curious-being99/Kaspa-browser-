@@ -9688,7 +9688,7 @@ fun ThemeOptionCard(
      * minimum width. WebView's loadWithOverviewMode performs the initial fit-to-screen;
      * pinch zoom and horizontal panning remain available to the user.
      */
-    private fun getBrowserDesktopViewportScript(isDesktop: Boolean): String {
+    internal fun getBrowserDesktopViewportScript(isDesktop: Boolean): String {
         return """
         (function() {
             try {
