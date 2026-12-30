@@ -50,18 +50,19 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
     }
 }
 
-priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
         .NewTab => { model.tab_count += 1u64; model.active_tab = model.tab_count }
         .Back => { model.status = 1u8 }
         .Forward => { model.status = 2u8 }
         .Reload => { model.status = 3u8 }
     }
+    cmds
 }
 
 impl ui.App<Msg> for BrowserModel {
     fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
-    fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) { on(mut model, move msg, mut cmds) }
+    fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = on(mut model, move msg, move cmds) }
 }
 
 extern service Bridge {
