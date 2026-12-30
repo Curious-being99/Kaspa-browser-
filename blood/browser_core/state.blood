@@ -5,7 +5,7 @@ namespace browser_core
 /// The Android host remains authoritative for tab objects, ordering, WebView
 /// instances, navigation, cookies, and persistence. Blood only computes the
 /// small state transition needed by the Compose presentation layer.
-@derive(Copy, Eq)
+@derive(Copy)
 pub struct BrowserState {
     pub active_tab_id: u64,
     pub tab_count: u64,
