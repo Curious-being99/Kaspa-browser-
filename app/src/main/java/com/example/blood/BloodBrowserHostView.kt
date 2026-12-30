@@ -97,6 +97,28 @@ class BloodBrowserHostView private constructor(
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
 
         /**
+         * Cheap availability gate used by Compose before inserting the optional native
+         * surface. This does not load the library or mutate browser state.
+         */
+        @JvmStatic
+        fun isAvailable(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+            if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) return false
+            val library = File(context.applicationInfo.nativeLibraryDir, BLOOD_LIBRARY)
+            if (!library.isFile || library.length() <= 0L) return false
+            return try {
+                Class.forName(BLOOD_VIEW_CLASS, false, context.classLoader)
+                true
+            } catch (_: ReflectiveOperationException) {
+                false
+            } catch (_: LinkageError) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+
+        /**
          * Creates the Blood host only on the ABI/API combination that has a built
          * Blood library and generated official BloodView Java class.
          *
