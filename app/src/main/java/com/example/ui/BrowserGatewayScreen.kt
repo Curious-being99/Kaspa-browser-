@@ -3869,13 +3869,15 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             challengeCookieHosts.add(topHost)
                                         }
                                         if (view != null) {
-                                            view.post {
-                                                try {
-                                                    val cm = android.webkit.CookieManager.getInstance()
-                                                    cm.setAcceptCookie(true)
-                                                    cm.setAcceptThirdPartyCookies(view, true)
-                                                } catch (_: Throwable) {}
-                                            }
+                                            // shouldInterceptRequest runs before Chromium sends this request.
+                                            // Apply the CAPTCHA cookie exception synchronously here; posting it
+                                            // to the UI thread races the challenge request and can drop its
+                                            // cross-site cookies before the setting takes effect.
+                                            try {
+                                                val cm = android.webkit.CookieManager.getInstance()
+                                                cm.setAcceptCookie(true)
+                                                cm.setAcceptThirdPartyCookies(view, true)
+                                            } catch (_: Throwable) {}
                                         }
                                         return null
                                     }
