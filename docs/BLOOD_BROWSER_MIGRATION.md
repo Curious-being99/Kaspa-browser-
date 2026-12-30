@@ -129,3 +129,41 @@ newer device/emulator. Device verification must include successful native
 library loading, BloodView construction/rendering, address submission through
 the existing ViewModel path, and a regression check of the existing browser
 navigation and desktop-mode behaviour.
+
+## Blood-owned browser chrome and Android command bridge
+
+The Blood package owns the browser chrome: the address field, Go action, Back,
+Forward, Reload, and New Tab controls are declared in
+`blood/android_app/main.blood`. Kotlin `BloodBrowserHostView` is a host
+adapter only; it must not recreate the address field.
+
+The JNI command bridge in `blood/android_app/browser_host_bridge.c` forwards
+Blood commands to `BloodBrowserHostView.onBloodCommand(command, payload)`:
+
+| Command | Meaning |
+|---:|---|
+| 1 | Navigate using raw address-bar text |
+| 2 | Back |
+| 3 | Forward |
+| 4 | Reload |
+| 5 | New tab |
+
+The JNI callback posts to Android's main thread. The screen integration must map
+command 1 directly to `viewModel.onUserSubmitUrl(rawInput)`. Do not normalize
+or rewrite the input in Blood or in the adapter. Commands 2–5 must map to the
+existing browser host operations rather than creating parallel tab or history
+state in Kotlin.
+
+This remains a migration scaffold until the pinned Blood package and JNI bridge
+compile and pass runtime tests. Android System WebView remains the page renderer
+and retains its existing desktop/mobile mode, User-Agent, viewport,
+Cloudflare/CAPTCHA, cookie/storage, permissions, and lifecycle behaviour.
+The wallet, signer, key handling, seed phrase handling, transaction
+construction, and all wallet-related Kotlin/Rust code are explicitly out of
+scope and must not be edited.
+
+Do not mount Blood over the page viewport. The eventual screen integration must
+be feature-gated and render Blood chrome only in its reserved toolbar region,
+falling back to the existing Kotlin toolbar if native loading fails. Completion
+requires Blood compiler and Android Gradle builds, APK native-library
+inspection, and Android 9+ runtime tests on an ABI-compatible device/emulator.
