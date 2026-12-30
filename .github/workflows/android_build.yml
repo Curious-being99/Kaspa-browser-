@@ -125,8 +125,9 @@ jobs:
           install -m 0755 "$BLOOD_BINARY" "$INSTALL_DIR/blood"
           cp -a "$(dirname "$SYSROOT_FILE")" "$INSTALL_DIR/std-store"
           echo "$INSTALL_DIR" >> "$GITHUB_PATH"
-          blood --version
-          blood --version | grep -F "0.0.27"
+          # GITHUB_PATH updates subsequent workflow steps, not this running shell.
+          "$INSTALL_DIR/blood" --version
+          "$INSTALL_DIR/blood" --version | grep -F "0.0.27"
 
       - name: Compile the actual Blood Android application
         shell: bash
