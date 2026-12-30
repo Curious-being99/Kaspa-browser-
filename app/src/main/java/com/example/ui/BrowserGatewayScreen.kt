@@ -1239,10 +1239,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             // BrowserGatewayScreen owns desktop viewport behavior; the privacy engine only
             // applies User-Agent and Client Hints.
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
+            // Keep the 980 CSS-pixel desktop viewport at natural scale. Do not use
+            // overview mode: that would zoom the entire desktop page out to fit the phone.
             wv.settings.useWideViewPort = true
-            wv.settings.loadWithOverviewMode = newMode
-            // Let Chromium fit the desktop layout initially while preserving pinch zoom.
-            wv.setInitialScale(0)
+            wv.settings.loadWithOverviewMode = false
+            wv.setInitialScale(if (newMode) 100 else 0)
             wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
                 KaspaPrivacyEngine.convertMobileUrlToDesktop(rawUrl)
@@ -2711,6 +2712,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     safeBrowsingEnabled = true
                                 }
                                 layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
+                                // Desktop mode uses a 980px layout viewport at 100% scale;
+                                // mobile mode retains the normal device-width responsive viewport.
+                                useWideViewPort = true
+                                loadWithOverviewMode = false
+                                setInitialScale(if (viewModel.desktopModeEnabled.value) 100 else 0)
                                 cacheMode = WebSettings.LOAD_DEFAULT
                                 loadsImagesAutomatically = true
                                 blockNetworkImage = false
