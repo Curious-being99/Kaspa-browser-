@@ -21,18 +21,17 @@ rm -rf "${PACKAGE}/pkg"
 mkdir -p "${PACKAGE}/pkg"
 cp -a "${SRC}/pkg/ui" "${PACKAGE}/pkg/ui"
 
-# Blood v0.0.27 exposes route_with(Scene, ...) but keeps the Scene inside
-# ui.ios.Surface private. Add a narrow public Android Surface adapter in the
-# copied upstream module, where that private field is legitimately accessible.
-# Keep the patch deterministic and fail closed if the upstream API changes.
+# The pinned Android Surface wraps ui.ios.Surface, whose Scene field is
+# private. Add the routing adapter inside ui.ios (where that field is visible),
+# then expose it through the Android wrapper. This avoids reaching through a
+# private field from the application package.
+readonly IOS_BLOOD="${PACKAGE}/pkg/ui/ios/surface.blood"
 readonly ANDROID_BLOOD="${PACKAGE}/pkg/ui/android/android.blood"
-if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${ANDROID_BLOOD}"; then
-  cat >> "${ANDROID_BLOOD}" <<'BLOOD_SURFACE_ROUTE_ADAPTER'
+if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${IOS_BLOOD}"; then
+  cat >> "${IOS_BLOOD}" <<'BLOOD_IOS_SURFACE_ROUTE_ADAPTER'
 
-namespace ui.android
-
-/// Route one host event through the retained Android Surface without exposing
-/// ui.ios.Surface's private Scene field to application packages.
+/// Route one host event through the retained iOS scene. Kept here so the
+/// private Scene field remains encapsulated within ui.ios.
 pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
     mut s: Surface<Msg>,
     mut app: A,
@@ -40,9 +39,24 @@ pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
 ) {
-    ui.ios.route_with(mut s.inner.window, mut app, ev, draw, on)
+    route_with(mut s.window, mut app, ev, draw, on)
 }
-BLOOD_SURFACE_ROUTE_ADAPTER
+BLOOD_IOS_SURFACE_ROUTE_ADAPTER
+fi
+if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${ANDROID_BLOOD}"; then
+  cat >> "${ANDROID_BLOOD}" <<'BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER'
+
+/// Route one host event through the retained Android Surface.
+pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
+    mut s: Surface<Msg>,
+    mut app: A,
+    ev: ui.engine.HostEvent,
+    draw: |A, mut ui.View<Msg>| -> () from { draw },
+    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
+) {
+    s.inner.route_with(mut app, ev, draw, on)
+}
+BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER
 fi
 
 # Official BloodView and native editor classes are generated under build/ and
