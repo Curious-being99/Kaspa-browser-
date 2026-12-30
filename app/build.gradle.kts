@@ -224,7 +224,7 @@ val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
   group = "build"
   description = "Builds the Blood browser UI shared library for Android arm64-v8a."
   dependsOn(prepareBloodAndroid)
-  workingDir(rootProject.projectDir)
+  workingDir(rootProject.projectDir.resolve("blood/android_app"))
   val outputDir = layout.buildDirectory.dir("bloodJniLibs/arm64-v8a").get().asFile
   doFirst {
     outputDir.mkdirs()
@@ -235,7 +235,16 @@ val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
     ).filterNotNull().firstOrNull { it.isFile && it.canExecute() }
     if (blood == null) throw GradleException("Blood compiler 0.0.27 not found. Install it or set BLOOD_BIN.")
     environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT") ?: "")
-    commandLine(blood.absolutePath, "build", "kazium_blood_browser.main", "--emit", "cdylib", "--target", "android-arm64", "-o", File(outputDir, "libkazium_blood_browser.so").absolutePath)
+    execOperations.exec {
+      environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT") ?: "")
+      workingDir(rootProject.projectDir.resolve("blood/android_app"))
+      commandLine(blood.absolutePath, "pkg", "lock")
+    }
+    execOperations.exec {
+      environment("ANDROID_NDK_HOME", System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_ROOT") ?: "")
+      workingDir(rootProject.projectDir.resolve("blood/android_app"))
+      commandLine(blood.absolutePath, "build", "kazium_blood_browser.main", "--emit", "cdylib", "--target", "android-arm64", "-o", File(outputDir, "libkazium_blood_browser.so").absolutePath)
+    }
   }
   outputs.file(layout.buildDirectory.file("bloodJniLibs/arm64-v8a/libkazium_blood_browser.so"))
 }
