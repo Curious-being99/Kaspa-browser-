@@ -59,6 +59,14 @@ pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
 BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER
 fi
 
+# Native linker inputs must be owned by this application package. Blood rejects
+# C source paths that enter the nested pkg/ui dependency directory. Keep the
+# dependency tree intact for Blood imports, and mirror it under native/ui so
+# relative C includes resolve without linking through a nested package path.
+rm -rf "${PACKAGE}/native"
+mkdir -p "${PACKAGE}/native"
+cp -a "${PACKAGE}/pkg/ui" "${PACKAGE}/native/ui"
+
 # Official BloodView and native editor classes are generated under build/ and
 # are never committed as copied third-party source.
 rm -rf "${GENERATED_JAVA}"
