@@ -2686,6 +2686,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 blockNetworkImage = false
                                 blockNetworkLoads = false
                                 KaspaPrivacyEngine.applyUserAgentAndMetadata(this, desktopModeEnabled, defaultDeviceUa)
+                                com.example.util.KaspaWebViewConfigurator.applyViewportMode(this, desktopModeEnabled)
                             }
 
                             // Install a replaceable document-start script tied to the persisted mode.
