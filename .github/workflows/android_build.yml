@@ -101,6 +101,41 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
           echo "$NDK_DIR" >> "$GITHUB_PATH"
 
+      - name: Install checksum-verified Blood Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly BLOOD_VERSION="0.0.27"
+          readonly BLOOD_ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          readonly BLOOD_SHA256="cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
+          readonly BLOOD_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${BLOOD_ARCHIVE}"
+          readonly INSTALL_DIR="$HOME/.blood"
+          readonly EXTRACT_DIR="$RUNNER_TEMP/blood-${BLOOD_VERSION}"
+          mkdir -p "$INSTALL_DIR" "$EXTRACT_DIR"
+          curl --proto '=https' --tlsv1.2 -fL "$BLOOD_URL" -o "$RUNNER_TEMP/$BLOOD_ARCHIVE"
+          printf '%s  %s\\n' "$BLOOD_SHA256" "$RUNNER_TEMP/$BLOOD_ARCHIVE" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$BLOOD_ARCHIVE" -C "$EXTRACT_DIR"
+          BLOOD_BINARY="$(find "$EXTRACT_DIR" -type f -name blood -perm -u+x -print -quit)"
+          SYSROOT_FILE="$(find "$EXTRACT_DIR" -type f -path '*/std-store/sysroot.k2' -print -quit)"
+          if [[ -z "$BLOOD_BINARY" || -z "$SYSROOT_FILE" ]]; then
+            echo "::error::Verified Blood archive is missing the compiler or standard library."
+            find "$EXTRACT_DIR" -maxdepth 5 -type f -print
+            exit 1
+          fi
+          install -m 0755 "$BLOOD_BINARY" "$INSTALL_DIR/blood"
+          cp -a "$(dirname "$SYSROOT_FILE")" "$INSTALL_DIR/std-store"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+          blood --version
+          blood --version | grep -F "0.0.27"
+
+      - name: Compile the actual Blood Android application
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:buildBloodAndroid --no-daemon --stacktrace
+          test -s app/build/bloodJniLibs/arm64-v8a/libkazium_blood_browser.so
+          test -s app/build/generated/bloodAndroid/java/org/bloodlang/ui/BloodView.java
+          test -s app/build/generated/bloodAndroid/java/org/bloodlang/ui/BloodEditor.java
       - name: Verify Gradle installation
         run: ./gradlew --version
 
