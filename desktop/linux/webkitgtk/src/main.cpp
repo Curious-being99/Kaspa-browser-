@@ -128,6 +128,31 @@ static void update_progress_for_view(WebKitWebView* web_view) {
     }
 }
 
+static bool is_http_url(const std::string& raw_url) {
+    auto has_prefix_ci = [&](const char* prefix) {
+        size_t len = strlen(prefix);
+        if (raw_url.size() < len) return false;
+        return g_ascii_strncasecmp(raw_url.c_str(), prefix, len) == 0;
+    };
+    return has_prefix_ci("https://") || has_prefix_ci("http://");
+}
+
+static std::string html_escape(const std::string& input) {
+    std::string out;
+    out.reserve(input.size());
+    for (char c : input) {
+        switch (c) {
+            case '&': out += "&amp;"; break;
+            case '<': out += "&lt;"; break;
+            case '>': out += "&gt;"; break;
+            case '"': out += "&quot;"; break;
+            case '\'': out += "&#39;"; break;
+            default: out += c; break;
+        }
+    }
+    return out;
+}
+
 static void on_url_activate(GtkEntry* entry, gpointer) {
     auto* web_view = get_active_web_view();
     if (!web_view) return;
@@ -136,8 +161,11 @@ static void on_url_activate(GtkEntry* entry, gpointer) {
     std::string url(text ? text : "");
     if (url.empty()) return;
 
-    if (url.find("://") == std::string::npos && url.find("kaspa:") == std::string::npos) {
+    if (url.find("://") == std::string::npos) {
         url = "https://" + url;
+    }
+    if (!is_http_url(url)) {
+        return;
     }
     webkit_web_view_load_uri(web_view, url.c_str());
 }
@@ -216,7 +244,9 @@ static gboolean on_load_failed(
     gpointer
 ) {
     const char* msg = (error && error->message) ? error->message : "Unable to load page";
-    const char* safe_uri = failing_uri ? failing_uri : "https://kaspa.org";
+    const char* raw_uri = (failing_uri && is_http_url(failing_uri)) ? failing_uri : "https://kaspa.org";
+    const std::string escaped_msg = html_escape(msg);
+    const std::string escaped_uri = html_escape(raw_uri);
     std::string html =
         "<!DOCTYPE html><html><head><meta charset='utf-8'>"
         "<style>body{background:#08090C;color:#E2E8F0;font-family:sans-serif;display:flex;"
@@ -224,11 +254,32 @@ static gboolean on_load_failed(
         ".card{background:#11141C;border:1px solid #23283A;border-radius:14px;padding:24px;"
         "max-width:440px;width:90%;}.btn{display:inline-block;margin-top:16px;padding:10px 18px;"
         "background:#00E5FF;color:#08090C;font-weight:700;border-radius:8px;text-decoration:none;}</style>"
-        "</head><body><div class='card'><h2>Connection Interrupted</h2><p>" + std::string(msg) +
-        "</p><p style='color:#00E5FF;word-break:break-all;'>" + std::string(safe_uri) +
-        "</p><a class='btn' href='" + std::string(safe_uri) + "'>Retry</a></div></body></html>";
-    webkit_web_view_load_alternate_html(web_view, html.c_str(), safe_uri, nullptr);
+        "</head><body><div class='card'><h2>Connection Interrupted</h2><p>" + escaped_msg +
+        "</p><p style='color:#00E5FF;word-break:break-all;'>" + escaped_uri +
+        "</p><a class='btn' href='" + escaped_uri + "'>Retry</a></div></body></html>";
+    webkit_web_view_load_alternate_html(web_view, html.c_str(), raw_uri, nullptr);
     return TRUE;
+}
+
+static gboolean on_decide_policy(
+    WebKitWebView*,
+    WebKitPolicyDecision* decision,
+    WebKitPolicyDecisionType decision_type,
+    gpointer
+) {
+    if (decision_type != WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION &&
+        decision_type != WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
+        return FALSE;
+    }
+    WebKitNavigationPolicyDecision* nav_decision = WEBKIT_NAVIGATION_POLICY_DECISION(decision);
+    WebKitNavigationAction* action = webkit_navigation_policy_decision_get_navigation_action(nav_decision);
+    WebKitURIRequest* request = action ? webkit_navigation_action_get_request(action) : nullptr;
+    const char* uri = request ? webkit_uri_request_get_uri(request) : nullptr;
+    if (!uri || !is_http_url(uri)) {
+        webkit_policy_decision_ignore(decision);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void create_new_tab(const char* initial_url) {
@@ -267,13 +318,16 @@ static void create_new_tab(const char* initial_url) {
     g_signal_connect(web_view, "notify::estimated-load-progress", G_CALLBACK(on_progress_changed), nullptr);
     g_signal_connect(web_view, "load-changed", G_CALLBACK(on_load_changed), nullptr);
     g_signal_connect(web_view, "load-failed", G_CALLBACK(on_load_failed), nullptr);
+    g_signal_connect(web_view, "decide-policy", G_CALLBACK(on_decide_policy), nullptr);
 
     gtk_widget_show(web_view);
     int index = gtk_notebook_append_page(GTK_NOTEBOOK(g_app.notebook), web_view, tab_box);
     gtk_notebook_set_tab_reorderable(GTK_NOTEBOOK(g_app.notebook), web_view, TRUE);
     gtk_notebook_set_current_page(GTK_NOTEBOOK(g_app.notebook), index);
 
-    const char* target = (initial_url && strlen(initial_url) > 0) ? initial_url : "https://kaspa.org";
+    const char* target = (initial_url && strlen(initial_url) > 0 && is_http_url(initial_url))
+        ? initial_url
+        : "https://kaspa.org";
     webkit_web_view_load_uri(WEBKIT_WEB_VIEW(web_view), target);
 }
 

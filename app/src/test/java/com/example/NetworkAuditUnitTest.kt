@@ -625,10 +625,7 @@ class NetworkAuditUnitTest {
     }
     @Test
     fun desktopViewportScriptAvoidsRepeatedObserversAndWholeDomScans() {
-        val script = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(
-            isDesktop = true,
-            baseUa = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36"
-        )
+        val script = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
 
         assertFalse(script.contains("HTMLMetaElement.prototype.setAttribute"))
         assertFalse(script.contains("Object.defineProperty(HTMLMetaElement.prototype"))

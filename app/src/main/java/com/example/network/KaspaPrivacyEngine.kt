@@ -564,12 +564,52 @@ object KaspaPrivacyEngine {
     @Volatile
     private var defaultMobileMetadata: androidx.webkit.UserAgentMetadata? = null
 
+    private val documentStartScripts = java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<android.webkit.WebView, androidx.webkit.ScriptHandler>()
+    )
+
+    /**
+     * Replace the document-start script whenever the persisted desktop toggle changes.
+     * A script captured when the WebView was first created must not keep applying the
+     * old mode after a user toggles desktop/mobile and the page reloads.
+     */
+    fun installPrivacyShieldAtDocumentStart(
+        webView: android.webkit.WebView,
+        isDesktop: Boolean,
+        baseUa: String? = null,
+        safeGpuMode: Boolean = !isDrmRendernodeAvailable
+    ): Boolean {
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) return false
+
+        return try {
+            synchronized(documentStartScripts) {
+                documentStartScripts.remove(webView)?.remove()
+                val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    getPrivacyShieldScript(
+                        safeGpuMode = safeGpuMode,
+                        isDesktop = isDesktop,
+                        baseUa = baseUa
+                    ),
+                    setOf("*")
+                )
+                documentStartScripts[webView] = handler
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     private val appliedUaSettingsMode = java.util.Collections.synchronizedMap(
         java.util.WeakHashMap<android.webkit.WebSettings, Pair<Boolean, String>>()
     )
 
     /**
-     * Synchronizes WebSettings.userAgentString, viewport settings, and Chromium's native C++
+     * Synchronizes WebSettings.userAgentString and Chromium's native C++
      * Client-Hint UserAgentMetadata (Sec-CH-UA-Platform, Sec-CH-UA-Mobile, Sec-CH-UA-Model,
      * Sec-CH-UA-Arch, Sec-CH-UA-Bitness, and Sec-CH-UA brands) so HTTP headers and
      * navigator.userAgentData match navigator.userAgent seamlessly across all requests & iframes.
@@ -589,14 +629,9 @@ object KaspaPrivacyEngine {
         if (settings.userAgentString != targetUa) {
             settings.userAgentString = targetUa
         }
-        settings.useWideViewPort = isDesktop
-        settings.loadWithOverviewMode = isDesktop
-
-        val desiredState = Pair(isDesktop, targetUa)
-        if (appliedUaSettingsMode[settings] == desiredState) {
-            return
-        }
-
+        // Reapply metadata every time. WebView may reset Chromium UA metadata during
+        // redirects or renderer/process recreation even when the User-Agent string is unchanged.
+        // A per-WebSettings cache here can therefore leave desktop mode half-applied.
         try {
             if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.USER_AGENT_METADATA)) {
                 val current = androidx.webkit.WebSettingsCompat.getUserAgentMetadata(settings)
@@ -606,7 +641,7 @@ object KaspaPrivacyEngine {
                 val baseMeta = defaultMobileMetadata ?: current
                 val builtMeta = buildUserAgentMetadata(baseMeta, isDesktop)
                 androidx.webkit.WebSettingsCompat.setUserAgentMetadata(settings, builtMeta)
-                appliedUaSettingsMode[settings] = desiredState
+                appliedUaSettingsMode[settings] = Pair(isDesktop, targetUa)
             }
         } catch (_: Throwable) {}
     }
@@ -616,64 +651,35 @@ object KaspaPrivacyEngine {
         baseMeta: androidx.webkit.UserAgentMetadata,
         isDesktop: Boolean
     ): androidx.webkit.UserAgentMetadata {
-        val cleanedBrands = baseMeta.brandVersionList.map { bv ->
-            if (bv.brand.contains("Android WebView", ignoreCase = true)) {
-                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
-                    .setBrand("Google Chrome")
-                    .setMajorVersion(bv.majorVersion)
-                    .setFullVersion(bv.fullVersion)
-                    .build()
-            } else {
-                bv
-            }
-        }
+        // Match Chromium's Android "Request desktop site" UA-CH profile. The desktop
+        // User-Agent above identifies Linux x86_64, so its Client Hints must not continue
+        // advertising an Android model/ARM device. Chromium's desktop-mode profile uses
+        // Linux, x86, 64-bit, an empty model/platform version, and ?0 for mobile.
         val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
-        if (cleanedBrands.isNotEmpty()) {
-            builder.setBrandVersionList(cleanedBrands)
-        }
-        val supportsFormFactors = try {
-            androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
-            )
-        } catch (_: Throwable) {
-            false
-        }
+            .setMobile(!isDesktop)
+
         if (isDesktop) {
             builder
                 .setPlatform("Linux")
                 .setPlatformVersion("")
                 .setModel("")
-                .setMobile(false)
                 .setArchitecture("x86")
                 .setBitness(64)
-                .setWow64(false)
-            if (supportsFormFactors) {
-                runCatching {
-                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP))
-                }
-            }
-        } else {
-            val baseIsAndroid = baseMeta.platform.equals("Android", ignoreCase = true)
-            val mobilePlatformVersion = (if (baseIsAndroid) baseMeta.platformVersion else null)
-                ?.takeIf { it.isNotBlank() }
-                ?: android.os.Build.VERSION.RELEASE.orEmpty()
-            val mobileModel = (if (baseIsAndroid) baseMeta.model else null)
-                ?.takeIf { it.isNotBlank() }
-                ?: android.os.Build.MODEL.orEmpty()
-            val mobileArch = if (baseIsAndroid) baseMeta.architecture else ""
-            val mobileBitness = if (baseIsAndroid) baseMeta.bitness else 0
-            builder
-                .setPlatform("Android")
-                .setPlatformVersion(mobilePlatformVersion)
-                .setModel(mobileModel)
-                .setMobile(true)
-                .setArchitecture(mobileArch)
-                .setBitness(mobileBitness)
-                .setWow64(false)
-            if (supportsFormFactors) {
-                runCatching {
-                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE))
-                }
+        }
+
+        val supportsFormFactors = runCatching {
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
+            )
+        }.getOrDefault(false)
+        if (supportsFormFactors) {
+            runCatching {
+                builder.setFormFactors(
+                    listOf(
+                        if (isDesktop) androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP
+                        else androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE
+                    )
+                )
             }
         }
         return builder.build()
@@ -743,246 +749,6 @@ object KaspaPrivacyEngine {
      */
     fun getDesktopHeaders(@Suppress("UNUSED_PARAMETER") isDesktop: Boolean, @Suppress("UNUSED_PARAMETER") baseUa: String? = null): Map<String, String> {
         return emptyMap()
-    }
-
-    /**
-     * Dynamic top-frame viewport layout helper for Desktop mode presentation.
-     * Evaluates desktop mode from runtime navigator.userAgent so WebView reloads after toggling
-     * Desktop Mode ON/OFF take effect cleanly, skips subframes and CAPTCHA/challenge pages
-     * (by URL at document-start AND dynamically if a widget mounts later), and never tampers
-     * with native HTMLMetaElement / navigator prototypes.
-     */
-    fun getDesktopViewportScript(isDesktop: Boolean = false, @Suppress("UNUSED_PARAMETER") baseUa: String? = null): String {
-        return """
-        (function() {
-            try {
-                // Never modify viewport or inject desktop layout CSS inside subframes/CAPTCHAs/verification iframes
-                if (window.top !== window.self) return;
-
-                var host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : '';
-                var path = (window.location && window.location.pathname) ? window.location.pathname.toLowerCase() : '';
-                var search = (window.location && window.location.search) ? window.location.search.toLowerCase() : '';
-                if (host.indexOf('challenges.cloudflare.com') !== -1 ||
-                    host.indexOf('hcaptcha.com') !== -1 ||
-                    host.indexOf('recaptcha.net') !== -1 ||
-                    host.indexOf('arkoselabs.com') !== -1 ||
-                    host.indexOf('octocaptcha.com') !== -1 ||
-                    host.indexOf('geetest.com') !== -1 ||
-                    host.indexOf('friendlycaptcha.com') !== -1 ||
-                    host.indexOf('captcha-delivery.com') !== -1 ||
-                    host.indexOf('datadome.co') !== -1 ||
-                    host.indexOf('accounts.google.com') !== -1 ||
-                    path.indexOf('/cdn-cgi/') !== -1 ||
-                    path.indexOf('/recaptcha') !== -1 ||
-                    path.indexOf('/hcaptcha') !== -1 ||
-                    path.indexOf('/turnstile') !== -1 ||
-                    search.indexOf('__cf_chl_') !== -1) {
-                    return;
-                }
-
-                function cleanupDesktopOverrides() {
-                    try {
-                        if (window.__kaspa_desktop_observer) {
-                            window.__kaspa_desktop_observer.disconnect();
-                            window.__kaspa_desktop_observer = null;
-                        }
-                        var metas = document.querySelectorAll('meta[name="viewport"]');
-                        for (var i = 0; i < metas.length; i++) {
-                            if (metas[i].getAttribute('data-kaspa-created') === '1') {
-                                if (metas[i].parentNode) {
-                                    metas[i].parentNode.removeChild(metas[i]);
-                                }
-                            } else {
-                                var origContent = metas[i].getAttribute('data-kaspa-orig-viewport');
-                                if (origContent !== null) {
-                                    metas[i].setAttribute('content', origContent);
-                                    metas[i].removeAttribute('data-kaspa-orig-viewport');
-                                } else {
-                                    var content = metas[i].getAttribute('content') || '';
-                                    if (content.indexOf('width=1280') !== -1 || content.indexOf('width=980') !== -1) {
-                                        metas[i].setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
-                                    }
-                                }
-                            }
-                        }
-                        var styleEl = document.getElementById('__kaspa_desktop_css');
-                        if (styleEl && styleEl.parentNode) {
-                            styleEl.parentNode.removeChild(styleEl);
-                        }
-                    } catch (_) {}
-                }
-
-                function hasChallengeContent() {
-                    try {
-                        // Top-level interstitial challenge pages take over the entire document (e.g. Cloudflare "Just a moment", "Performing security verification", or challenge-form).
-                        // Standard pages embedding cf-turnstile, g-recaptcha, or h-captcha widgets must maintain desktop layout,
-                        // while the subframe iframe itself is already protected by window.top !== window.self.
-                        var title = document.title || '';
-                        if (title.indexOf('Just a moment') !== -1 ||
-                            title.indexOf('Performing security verification') !== -1 ||
-                            title.indexOf('Security Verification') !== -1 ||
-                            title.indexOf('Attention Required') !== -1 ||
-                            document.getElementById('challenge-running') ||
-                            document.getElementById('challenge-form') ||
-                            document.getElementById('challenge-stage') ||
-                            document.getElementById('challenge-error-title') ||
-                            document.querySelector('script[src*="/cdn-cgi/challenge-platform"]')) {
-                            return true;
-                        }
-                        if (document.body && document.body.innerText) {
-                            var bodyText = document.body.innerText;
-                            if (bodyText.indexOf('Performing security verification') !== -1 &&
-                                bodyText.indexOf('Cloudflare') !== -1) {
-                                return true;
-                            }
-                        }
-                    } catch (_) {}
-                    return false;
-                }
-
-                var ua = navigator.userAgent || '';
-                var isDesktopMode = ua.length > 0 ? (ua.indexOf('Android') === -1 && ua.indexOf('Mobile') === -1) : $isDesktop;
-
-                if (!isDesktopMode) {
-                    cleanupDesktopOverrides();
-                    return;
-                }
-
-                var DESKTOP_VIEWPORT = 'width=1280, user-scalable=yes';
-                var isSanitizingMeta = false;
-                var dispatchedResize = false;
-
-                function sanitizeMeta(el) {
-                    try {
-                        if (isSanitizingMeta || !el || el.nodeType !== 1 || el.nodeName !== 'META') return;
-                        var n = (el.getAttribute('name') || el.name || '').toLowerCase();
-                        if (n === 'viewport' && el.getAttribute('content') !== DESKTOP_VIEWPORT) {
-                            isSanitizingMeta = true;
-                            try {
-                                if (el.getAttribute('data-kaspa-orig-viewport') === null && el.getAttribute('data-kaspa-created') !== '1') {
-                                    el.setAttribute('data-kaspa-orig-viewport', el.getAttribute('content') || '');
-                                }
-                                el.setAttribute('content', DESKTOP_VIEWPORT);
-                            } finally {
-                                isSanitizingMeta = false;
-                            }
-                        }
-                    } catch (_) {
-                        isSanitizingMeta = false;
-                    }
-                }
-
-                function enforceDesktopLayout() {
-                    try {
-                        if (hasChallengeContent()) {
-                            cleanupDesktopOverrides();
-                            return;
-                        }
-                        var target = document.head || document.documentElement;
-                        if (!target) return;
-
-                        var metas = document.querySelectorAll('meta[name="viewport"]');
-                        var changed = false;
-                        if (metas.length === 0) {
-                            var meta = document.createElement('meta');
-                            meta.name = 'viewport';
-                            meta.content = DESKTOP_VIEWPORT;
-                            meta.setAttribute('data-kaspa-created', '1');
-                            target.insertBefore(meta, target.firstChild);
-                            changed = true;
-                        } else {
-                            for (var j = 0; j < metas.length; j++) {
-                                if (metas[j].getAttribute('content') !== DESKTOP_VIEWPORT) {
-                                    changed = true;
-                                }
-                                sanitizeMeta(metas[j]);
-                            }
-                        }
-
-                        if (!document.getElementById('__kaspa_desktop_css')) {
-                            var style = document.createElement('style');
-                            style.id = '__kaspa_desktop_css';
-                            style.textContent = 'html, body { min-width: 1280px !important; }';
-                            target.insertBefore(style, target.firstChild);
-                            changed = true;
-                        }
-
-                        if (changed && !dispatchedResize) {
-                            dispatchedResize = true;
-                            try {
-                                window.dispatchEvent(new Event('resize'));
-                            } catch (_) {}
-                        }
-                    } catch (_) {}
-                }
-
-                function attachDesktopObserver() {
-                    try {
-                        if (window.__kaspa_desktop_observer || hasChallengeContent()) return;
-                        var observeTarget = document.head || document.documentElement;
-                        if (!observeTarget) return;
-                        var observer = new MutationObserver(function(mutations) {
-                            if (isSanitizingMeta) return;
-                            if (hasChallengeContent()) {
-                                cleanupDesktopOverrides();
-                                return;
-                            }
-                            for (var m = 0; m < mutations.length; m++) {
-                                var mut = mutations[m];
-                                if (mut.type === 'attributes' && mut.target && mut.target.nodeName === 'META') {
-                                    sanitizeMeta(mut.target);
-                                    continue;
-                                }
-                                var added = mut.addedNodes;
-                                if (!added) continue;
-                                for (var k = 0; k < added.length; k++) {
-                                    var node = added[k];
-                                    if (node.nodeType === 1) {
-                                        if (node.nodeName === 'HEAD') {
-                                            enforceDesktopLayout();
-                                        } else if (node.nodeName === 'META') {
-                                            sanitizeMeta(node);
-                                        } else if (node.getElementsByTagName) {
-                                            var childMetas = node.getElementsByTagName('meta');
-                                            for (var c = 0; c < childMetas.length; c++) {
-                                                sanitizeMeta(childMetas[c]);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                        observer.observe(observeTarget, {
-                            childList: true,
-                            subtree: true,
-                            attributes: true,
-                            attributeFilter: ['content', 'name']
-                        });
-                        window.__kaspa_desktop_observer = observer;
-                    } catch (_) {}
-                }
-
-                function startDesktopMode() {
-                    if (hasChallengeContent()) {
-                        cleanupDesktopOverrides();
-                        return;
-                    }
-                    enforceDesktopLayout();
-                    attachDesktopObserver();
-                    window.addEventListener('load', enforceDesktopLayout, { once: true });
-                }
-
-                // Wait until initial HTML (<head>, challenge scripts, and body markers) is parsed
-                // so Cloudflare Managed Challenges never experience document-start DOM/style mutations.
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', startDesktopMode, { once: true });
-                } else {
-                    startDesktopMode();
-                }
-
-            } catch (_) {}
-        })();
-        """.trimIndent()
     }
 
     val isDrmRendernodeAvailable: Boolean by lazy {
@@ -1180,10 +946,15 @@ object KaspaPrivacyEngine {
         """.trimIndent()
     }
 
-    fun getPrivacyShieldScript(safeGpuMode: Boolean = !isDrmRendernodeAvailable, isDesktop: Boolean = false, baseUa: String? = null): String {
-        val viewportScript = getDesktopViewportScript(isDesktop, baseUa)
-        val webglScript = getWebGlTextureStabilityScript(safeGpuMode)
-        return "$JS_PRIVACY_SHIELD_INJECTION\n$viewportScript\n$webglScript"
+    fun getPrivacyShieldScript(
+        safeGpuMode: Boolean = !isDrmRendernodeAvailable,
+        @Suppress("UNUSED_PARAMETER") isDesktop: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") baseUa: String? = null
+    ): String {
+        // Do not wrap Canvas/WebGL APIs in ordinary page contexts. Cloudflare Turnstile
+        // evaluates the top-level browser environment as well as its own challenge frame;
+        // prototype wrappers on the embedding page can cause a false bot classification.
+        return JS_PRIVACY_SHIELD_INJECTION
     }
 
     /**

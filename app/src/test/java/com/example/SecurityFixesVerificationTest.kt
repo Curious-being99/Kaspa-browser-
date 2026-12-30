@@ -215,10 +215,16 @@ class SecurityFixesVerificationTest {
         )
         assertTrue("Privacy shield must exempt turnstile/stripe/paypal domains", shieldJs.contains("turnstile") && shieldJs.contains("stripe.com"))
 
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true, baseUa = baseUa)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue("Desktop viewport script must skip subframes (e.g., CAPTCHA iframes)", viewportScript.contains("window.top !== window.self"))
-        assertTrue("Desktop viewport script must compute isDesktopMode dynamically from navigator.userAgent", viewportScript.contains("ua.indexOf('Android') === -1"))
+        assertTrue("Desktop viewport script must use the explicit saved desktop-mode toggle", viewportScript.contains("var isDesktopMode = true;") && !viewportScript.contains("ua.indexOf('Android') === -1"))
         assertTrue("Desktop viewport script must not contain frozen true || condition", !viewportScript.contains("true ||"))
+        assertTrue(
+            "Desktop mode changes must replace the document-start privacy script before reload",
+            com.example.network.KaspaPrivacyEngine::class.java.declaredMethods.any {
+                it.name == "installPrivacyShieldAtDocumentStart"
+            }
+        )
         assertTrue("Desktop viewport script must not spoof navigator.userAgentData or Win32 platform", !viewportScript.contains("userAgentData") && !viewportScript.contains("Win32"))
     }
 
@@ -373,7 +379,7 @@ class SecurityFixesVerificationTest {
 
     @Test
     fun desktopViewportAndMetadataApplyCleanlyAndSkipTurnstileChallenges() {
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue(
             "Viewport script must skip top-level Cloudflare challenge / Turnstile interstitials",
             viewportScript.contains("Just a moment") &&
@@ -391,8 +397,8 @@ class SecurityFixesVerificationTest {
                 baseUa = baseUa
             )
             assertTrue(webView.settings.userAgentString.contains("X11; Linux x86_64"))
-            assertTrue(webView.settings.useWideViewPort)
-            assertTrue(webView.settings.loadWithOverviewMode)
+            assertFalse("Privacy engine must not configure browser viewport width", webView.settings.useWideViewPort)
+            assertFalse("Privacy engine must not enable desktop overview scaling", webView.settings.loadWithOverviewMode)
 
             com.example.network.KaspaPrivacyEngine.applyUserAgentAndMetadata(
                 webView.settings,
@@ -400,8 +406,9 @@ class SecurityFixesVerificationTest {
                 baseUa = baseUa
             )
             assertTrue(webView.settings.userAgentString.contains("Android"))
-            assertTrue(!webView.settings.useWideViewPort)
-            assertTrue(!webView.settings.loadWithOverviewMode)
+            // Mobile mode keeps the normal mobile viewport scale; overview fitting is desktop-only.
+            assertFalse("Privacy engine must not configure browser viewport width in mobile mode", webView.settings.useWideViewPort)
+            assertFalse("Privacy engine must not configure browser overview scaling in mobile mode", webView.settings.loadWithOverviewMode)
         } finally {
             webView.destroy()
         }
@@ -559,7 +566,7 @@ class SecurityFixesVerificationTest {
         assertTrue(privacy.isEssentialAuthOrCaptchaUrl("https://api.geetest.com/get.php"))
         assertTrue(privacy.isEssentialAuthOrCaptchaUrl("https://cdn.friendlycaptcha.com/widget.js"))
 
-        val script = privacy.getDesktopViewportScript(isDesktop = true)
+        val script = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue("Must not patch HTMLMetaElement.prototype.setAttribute", !script.contains("HTMLMetaElement.prototype.setAttribute"))
         assertTrue("Must not redefine HTMLMetaElement.prototype properties", !script.contains("Object.defineProperty(HTMLMetaElement.prototype"))
         assertTrue("Must skip /recaptcha and __cf_chl_ at document-start", script.contains("/recaptcha") && script.contains("__cf_chl_"))
@@ -661,17 +668,16 @@ class SecurityFixesVerificationTest {
             webglScript.contains("cloudflare.com") && webglScript.contains("/turnstile") && webglScript.contains("/recaptcha"))
 
         val fullShield = privacy.getPrivacyShieldScript(safeGpuMode = true, isDesktop = false, baseUa = null)
-        assertTrue("getPrivacyShieldScript must include WebGL texture stability guard",
+        assertFalse("Privacy shield must not wrap WebGL APIs on pages that may embed third-party challenges",
             fullShield.contains("__kaspa_webgl_tex_guard"))
     }
 
     @Test
     fun desktopModeAvoidsTurnstileLoopAndTriggersResponsiveDesktopBreakpoints() {
-        val viewportScript = com.example.network.KaspaPrivacyEngine.getDesktopViewportScript(isDesktop = true)
+        val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue(
-            "Desktop viewport must use >=1280px width so modern responsive desktop breakpoints activate",
-            viewportScript.contains("width=1280, user-scalable=yes") &&
-                viewportScript.contains("min-width: 1280px !important")
+            "Desktop viewport must use the standard 980px virtual viewport for phone-sized desktop rendering",
+            viewportScript.contains("width=980, user-scalable=yes")
         )
         assertTrue(
             "Desktop viewport must wait for DOMContentLoaded before mutating DOM so Cloudflare challenges are untouched at boot",
@@ -742,11 +748,17 @@ class SecurityFixesVerificationTest {
         if (supportsFormFactors) {
             assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP), desktopMeta.formFactors)
         }
-        assertTrue(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
-        assertFalse(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
+        // Keep the real WebView brand/version list; only the desktop-mode platform
+        // identity changes to match Chromium's documented Android desktop UA profile.
+        assertTrue(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
+        assertFalse(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
 
         val mobileMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = false)
         assertEquals("Android", mobileMeta.platform)
+        assertEquals("15", mobileMeta.platformVersion)
+        assertEquals("Pixel 8", mobileMeta.model)
+        assertEquals("arm", mobileMeta.architecture)
+        assertEquals(64, mobileMeta.bitness)
         assertTrue(mobileMeta.isMobile)
         if (supportsFormFactors) {
             assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), mobileMeta.formFactors)
@@ -808,6 +820,22 @@ class SecurityFixesVerificationTest {
             assertNotNull("Expected KaspaWalletMasterKey_v2_auth key spec to be generated", authSpec)
             assertTrue("KeyGenParameterSpec must require user authentication", authSpec!!.isUserAuthenticationRequired)
             assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(optInCipher))
+
+            // Startup identity repair must retain the exact authenticated ciphertext
+            // instead of creating a new key or silently migrating the wallet.
+            val repairedAuthBoundAccount = CryptoUtils.deriveDecentralizedAccount(
+                customHandle = "Repaired Auth-Bound Wallet",
+                seedMnemonic = optInCipher,
+                networkPrefix = "kaspa",
+                preserveExistingSeedCiphertext = true
+            )
+            assertEquals(
+                "Startup repair must preserve the original authenticated ciphertext byte-for-byte",
+                optInCipher,
+                repairedAuthBoundAccount.seedPhrase
+            )
+            assertTrue(CryptoUtils.isAuthBoundKeystoreCiphertext(repairedAuthBoundAccount.seedPhrase))
+            assertEquals(mnemonic, CryptoUtils.getDecryptedSeed(repairedAuthBoundAccount.seedPhrase))
 
             // Simulate switching back to normal hw2:
             val backToNormalCipher = CryptoUtils.reencryptSeedWithKeystore(
@@ -887,6 +915,15 @@ class SecurityFixesVerificationTest {
             java.security.Security.removeProvider("AndroidKeyStore")
             TestAndroidKeyStoreState.reset()
         }
+    }
+
+    @Test
+    fun desktopViewportUses980AndMobileModeRestoresDeviceWidth() {
+        val desktopScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
+        val mobileScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = false)
+
+        assertTrue(desktopScript.contains("width=980, user-scalable=yes"))
+        assertTrue(mobileScript.contains("width=device-width, initial-scale=1.0"))
     }
 
     @Test

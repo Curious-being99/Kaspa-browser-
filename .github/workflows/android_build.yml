@@ -160,20 +160,18 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
 
-      - name: Verify or sync Cargo.lock with workspace manifests
+      - name: Verify locked Rust dependency graph
         shell: bash
-        env:
-          REF_TYPE: ${{ github.ref_type }}
         run: |
           set -euo pipefail
-          if ! cargo metadata --locked --format-version 1 > /dev/null 2>&1 || ! grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock; then
-            if [ "$REF_TYPE" = "tag" ]; then
-              echo "::error::Cargo.lock is out of sync on a release tag. Commit the regenerated Cargo.lock first."
-              exit 1
-            fi
-            echo "::warning::Cargo.lock is out of sync with workspace manifests; regenerating for this build. Run 'Regenerate and verify Rust security dependencies' to commit the updated Cargo.lock."
-            cargo metadata --format-version 1 > /dev/null
-            grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          # Cargo.lock is intentionally regenerated for the workspace manifests and
+          # local hexplay patch by regenerate-rust-lock.yml. Do not pin its Git blob
+          # to an older baseline: that causes valid bot-generated lockfiles to fail.
+          grep -q 'name = "rustls-platform-verifier-android"' Cargo.lock
+          cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --locked --format-version 1 > /dev/null
+          if cargo tree --manifest-path kaspawallet-signer/Cargo.toml --locked --target all | grep -Eq '(^| )atty v'; then
+            echo "::error::The locked Rust dependency graph still contains unmaintained atty."
+            exit 1
           fi
 
       - name: Run wallet signer Rust tests
@@ -189,11 +187,11 @@ jobs:
           export CARGO_NDK_ANDROID_PLATFORM=24
           test -d "$ANDROID_NDK_HOME"
           cargo ndk -t arm64-v8a -t armeabi-v7a \
-            -o app/build/rustJniLibs build --release --manifest-path kaspawallet-signer/Cargo.toml
+            -o app/build/rustJniLibs build --locked --release --manifest-path kaspawallet-signer/Cargo.toml
           # Build the host JNI library into Cargo's resolved workspace target directory.
           cargo build --release --target x86_64-unknown-linux-gnu --locked --lib \
             --manifest-path kaspawallet-signer/Cargo.toml
-          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          CARGO_TARGET_DIR_RESOLVED="$(cargo metadata --manifest-path kaspawallet-signer/Cargo.toml --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
           HOST_SIGNER_SOURCE="$CARGO_TARGET_DIR_RESOLVED/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
           test -s "$HOST_SIGNER_SOURCE" || {
             echo "::error::Cargo completed but the host signer artifact is missing at $HOST_SIGNER_SOURCE"
@@ -328,40 +326,26 @@ jobs:
             rm -f "${GITHUB_WORKSPACE}/release.keystore"
           else
             echo "=== Building Unsigned Release APK ==="
-            keytool -genkey -v \
-              -keystore "${GITHUB_WORKSPACE}/my-upload-key.jks" \
-              -alias upload \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 1 \
-              -storepass \
-              -keypass  \
-              -dname "CN=Temporary, OU=Temp, O=Temp, L=Temp, S=Temp, C=US"
-
-            export STORE_PASSWORD=temp1234
-            export KEY_PASSWORD=temp1234
-
+            # Do not generate a dummy keystore or inject placeholder credentials.
+            # Gradle's release build is explicitly configured to remain unsigned.
             $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
 
             RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
             if [ -z "$RAW_APK" ]; then
-              echo "Error: Release APK not found after assembleRelease task!"
+              echo "::error::Release APK not found after assembleRelease task."
               exit 1
             fi
 
             echo "=== Verifying signer libraries packaged in APK ==="
             for abi in arm64-v8a armeabi-v7a; do
               unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
-                echo "Missing wallet signer library for ABI: $abi"
+                echo "::error::Missing wallet signer library for ABI: $abi"
                 exit 1
               }
             done
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
-            zip -d "release-artifacts/Kazium-release-unsigned.apk" "META-INF/*.SF" "META-INF/*.RSA" "META-INF/*.DSA" "META-INF/MANIFEST.MF" "META-INF/SIG-*" || true
-
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
-            rm -f "${GITHUB_WORKSPACE}/my-upload-key.jks"
           fi
 
       - name: Generate and verify APK SHA-256 checksums

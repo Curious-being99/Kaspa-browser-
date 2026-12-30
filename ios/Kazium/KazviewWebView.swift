@@ -107,6 +107,7 @@ struct KazviewWebView: UIViewRepresentable {
         var progressObservation: NSKeyValueObservation?
         var lastHandledActionNonce: UUID?
         var lastLoadedUrl: String?
+        var lastDesktopMode: Bool?
 
         init(_ parent: KazviewWebView) {
             self.parent = parent
@@ -131,6 +132,22 @@ struct KazviewWebView: UIViewRepresentable {
             }
         }
 
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            preferences: WKWebpagePreferences,
+            decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
+        ) {
+            preferences.preferredContentMode = parent.isDesktopMode ? .desktop : .mobile
+            guard let url = navigationAction.request.url,
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "https" || scheme == "http" || url.absoluteString == "about:blank" else {
+                decisionHandler(.cancel, preferences)
+                return
+            }
+            decisionHandler(.allow, preferences)
+        }
+
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             DispatchQueue.main.async {
                 self.parent.isLoading = true
@@ -151,6 +168,18 @@ struct KazviewWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if parent.isDesktopMode {
+                let desktopScript = """
+                (function() {
+                    if (window.top !== window.self) return;
+                    var metas = document.querySelectorAll('meta[name="viewport"]');
+                    for (var i = 0; i < metas.length; i++) {
+                        metas[i].setAttribute('content', 'width=980, user-scalable=yes');
+                    }
+                })();
+                """
+                webView.evaluateJavaScript(desktopScript, completionHandler: nil)
+            }
             DispatchQueue.main.async {
                 self.parent.isLoading = false
                 self.parent.estimatedProgress = 1.0
@@ -176,7 +205,10 @@ struct KazviewWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil {
+            if navigationAction.targetFrame == nil,
+               let url = navigationAction.request.url,
+               let scheme = url.scheme?.lowercased(),
+               scheme == "https" || scheme == "http" {
                 webView.load(navigationAction.request)
             }
             return nil
@@ -192,24 +224,13 @@ struct KazviewWebView: UIViewRepresentable {
         configuration.processPool = Self.sharedProcessPool
         configuration.websiteDataStore = .default()
         let contentController = WKUserContentController()
-
-        let desktopScriptSource = """
-        (function() {
-            if (window.top !== window.self) return;
-            var metas = document.querySelectorAll('meta[name="viewport"]');
-            for (var i = 0; i < metas.length; i++) {
-                metas[i].setAttribute('content', 'width=980, user-scalable=yes');
-            }
-        })();
-        """
-        let userScript = WKUserScript(source: desktopScriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        contentController.addUserScript(userScript)
         contentController.add(context.coordinator, name: "kazviewBridge")
         KazviewPreloadCoordinator.shared.applyRulesIfReady(to: contentController)
         configuration.userContentController = contentController
 
-        configuration.preferences.javaScriptCanOpenWindowsAutomatically = true
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
+        configuration.defaultWebpagePreferences.preferredContentMode = isDesktopMode ? .desktop : .mobile
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.isOpaque = false
@@ -220,11 +241,14 @@ struct KazviewWebView: UIViewRepresentable {
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         context.coordinator.webView = webView
+        context.coordinator.lastDesktopMode = isDesktopMode
         context.coordinator.attachProgressObserver(to: webView)
 
         applyEngineSettings(webView)
 
-        if let url = URL(string: urlString) {
+        if let url = URL(string: urlString),
+           let scheme = url.scheme?.lowercased(),
+           scheme == "https" || scheme == "http" {
             context.coordinator.lastLoadedUrl = urlString
             webView.load(URLRequest(url: url))
         }
@@ -235,6 +259,11 @@ struct KazviewWebView: UIViewRepresentable {
     func updateUIView(_ uiView: WKWebView, context: Context) {
         context.coordinator.parent = self
         applyEngineSettings(uiView)
+        let desktopModeChanged = context.coordinator.lastDesktopMode != isDesktopMode
+        if desktopModeChanged {
+            context.coordinator.lastDesktopMode = isDesktopMode
+            uiView.reload()
+        }
 
         if let action = pendingNavAction {
             switch action {
@@ -253,6 +282,8 @@ struct KazviewWebView: UIViewRepresentable {
         }
 
         if let targetUrl = URL(string: urlString),
+           let scheme = targetUrl.scheme?.lowercased(),
+           scheme == "https" || scheme == "http",
            context.coordinator.lastLoadedUrl != urlString,
            uiView.url?.absoluteString != urlString {
             context.coordinator.lastLoadedUrl = urlString
@@ -262,10 +293,8 @@ struct KazviewWebView: UIViewRepresentable {
 
     private func applyEngineSettings(_ webView: WKWebView) {
         if isDesktopMode {
-            webView.configuration.defaultWebpagePreferences.preferredContentMode = .desktop
             webView.customUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
         } else {
-            webView.configuration.defaultWebpagePreferences.preferredContentMode = .mobile
             webView.customUserAgent = nil
         }
     }

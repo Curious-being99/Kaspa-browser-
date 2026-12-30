@@ -262,8 +262,6 @@ object KaspaWebViewConfigurator {
             builtInZoomControls = true
             displayZoomControls = false
             textZoom = 100
-            useWideViewPort = true
-            loadWithOverviewMode = true
             cacheMode = WebSettings.LOAD_DEFAULT
             layoutAlgorithm = WebSettings.LayoutAlgorithm.NORMAL
             loadsImagesAutomatically = true
@@ -298,11 +296,6 @@ object KaspaWebViewConfigurator {
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
                     KaspaPrivacyEngine.JS_PRIVACY_SHIELD_INJECTION,
-                    setOf("*")
-                )
-                WebViewCompat.addDocumentStartJavaScript(
-                    webView,
-                    KaspaPrivacyEngine.getWebGlTextureStabilityScript(),
                     setOf("*")
                 )
                 WebViewCompat.addDocumentStartJavaScript(

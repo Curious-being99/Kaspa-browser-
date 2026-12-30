@@ -11,3 +11,6 @@ lto = "thin"
 opt-level = 3
 codegen-units = 1
 strip = "symbols"
+
+[patch.crates-io]
+hexplay = { path = "vendor/hexplay" }
