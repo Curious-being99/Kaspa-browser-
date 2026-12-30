@@ -1,0 +1,54 @@
+namespace kazium_browser_core
+
+test "new browser state starts empty" {
+    let state = new_state()
+    assert tab_count(state) == 0
+    assert active_tab_id(state).is_none()
+}
+
+test "create tabs assigns unique IDs and activates newest" {
+    let state = new_state()
+    let state = create_tab(state)?
+    let first = active_tab_id(state) ?? 0
+    let state = create_tab(state)?
+    let second = active_tab_id(state) ?? 0
+    assert first != 0
+    assert second != 0
+    assert first != second
+    assert tab_count(state) == 2
+    assert contains_tab(state, first)
+    assert contains_tab(state, second)
+}
+
+test "select tab changes active tab without removing either tab" {
+    let state = new_state()
+    let state = create_tab(state)?
+    let first = active_tab_id(state) ?? 0
+    let state = create_tab(state)?
+    let second = active_tab_id(state) ?? 0
+    let state = select_tab(state, first)?
+    assert active_tab_id(state) == .Some(first)
+    assert contains_tab(state, second)
+    assert tab_count(state) == 2
+}
+
+test "closing active tab chooses a remaining tab" {
+    let state = new_state()
+    let state = create_tab(state)?
+    let first = active_tab_id(state) ?? 0
+    let state = create_tab(state)?
+    let second = active_tab_id(state) ?? 0
+    let state = close_tab(state, second)?
+    assert tab_count(state) == 1
+    assert active_tab_id(state) == .Some(first)
+    assert !contains_tab(state, second)
+}
+
+test "closing last tab leaves no active tab" {
+    let state = new_state()
+    let state = create_tab(state)?
+    let only = active_tab_id(state) ?? 0
+    let state = close_tab(state, only)?
+    assert tab_count(state) == 0
+    assert active_tab_id(state).is_none()
+}
