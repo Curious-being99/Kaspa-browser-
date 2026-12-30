@@ -1,0 +1,87 @@
+/// Platform-independent browser tab state.
+/// Android/Kotlin remains responsible for WebView instances and navigation.
+namespace kazium_browser_core
+
+@derive(Copy, Eq, Show)
+pub struct BrowserTab {
+    pub id: u64
+}
+
+/// Browser state contains identities only; it never owns Android/WebView objects.
+pub struct BrowserState {
+    priv tabs: Map<u64, BrowserTab>,
+    priv active_tab_id: Option<u64>,
+    priv next_tab_id: u64
+}
+
+pub enum BrowserStateError {
+    NoSuchTab,
+    NoActiveTab,
+    TabIdExhausted
+}
+
+pub fn new_state() -> BrowserState {
+    BrowserState {
+        tabs: Map.new<u64, BrowserTab>(),
+        active_tab_id: .None,
+        next_tab_id: 1
+    }
+}
+
+pub fn tab_count(state: view BrowserState) -> u64 {
+    state.tabs.len()
+}
+
+pub fn active_tab_id(state: view BrowserState) -> Option<u64> {
+    state.active_tab_id
+}
+
+pub fn contains_tab(state: view BrowserState, id: u64) -> bool {
+    state.tabs.contains(id)
+}
+
+/// Creates a new tab and makes it active. The caller creates its WebView separately.
+pub fn create_tab(mut state: BrowserState) -> BrowserState fails { BrowserStateError } {
+    if state.next_tab_id == std.u64.MAX {
+        fail .TabIdExhausted
+    }
+    let id = state.next_tab_id
+    state.next_tab_id += 1
+    state.tabs.insert(id, BrowserTab { id })
+    state.active_tab_id = .Some(id)
+    state
+}
+
+/// Selects an existing tab. Unknown IDs are rejected without changing state.
+pub fn select_tab(mut state: BrowserState, id: u64) -> BrowserState fails { BrowserStateError } {
+    if !state.tabs.contains(id) {
+        fail .NoSuchTab
+    }
+    state.active_tab_id = .Some(id)
+    state
+}
+
+/// Closes the requested tab. If it was active, selects the most recently
+/// inserted remaining tab; if no tabs remain, active_tab_id becomes None.
+pub fn close_tab(mut state: BrowserState, id: u64) -> BrowserState fails { BrowserStateError } {
+    if !state.tabs.contains(id) {
+        fail .NoSuchTab
+    }
+    state.tabs.remove(id)
+    if state.active_tab_id is .Some(active) && active == id {
+        state.active_tab_id = .None
+        state.tabs.for_each { (other_id, _) =>
+            state.active_tab_id = .Some(other_id)
+        }
+    }
+    state
+}
+
+/// Updates the active tab only after the host confirms the ID is still present.
+pub fn update_active_tab(mut state: BrowserState, id: u64) -> BrowserState fails { BrowserStateError } {
+    if !state.tabs.contains(id) {
+        fail .NoSuchTab
+    }
+    state.active_tab_id = .Some(id)
+    state
+}
