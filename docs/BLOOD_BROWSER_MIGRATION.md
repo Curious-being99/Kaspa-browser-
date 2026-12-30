@@ -27,24 +27,30 @@ These remain owned by the existing Android/Kotlin implementation until separatel
 1. Add a standalone Blood package for platform-independent browser domain logic.
 2. Keep Android WebView and all Android framework interactions in Kotlin.
 3. Expose a small, versioned C ABI from Blood for browser-state operations only.
-4. Add a Kotlin adapter that calls Blood when the native library is available and falls back to the existing Kotlin implementation otherwise.
-5. Keep Compose as the Android presentation host initially. Blood can own browser state transitions and produce typed view models; Compose renders those models using Android-native controls. Do not assume Blood's desktop/native UI renderer can be embedded as an Android Activity UI without a proven Android backend.
-6. Migrate one isolated feature at a time, with parity tests against the existing behaviour.
+4. Use Blood's `ui.android` package and its documented `BloodView` Android View integration for the new browser UI on API 28+. The existing Activity/Compose shell may host that View through Android's View interop; do not replace the app's Activity or other app screens in this migration.
+5. Keep the current Kotlin/Compose browser UI as the runtime fallback on API 24–27 and as a rollback path on all versions until the Blood screen passes device regression testing.
+6. Kotlin remains the WebView adapter: it creates/configures WebViews, owns cookies/storage/permissions/lifecycle, invokes navigation, and forwards trusted tab/page events to Blood. Blood must never create or retain Android WebView objects.
+7. Migrate one isolated browser surface at a time, with parity tests against existing behaviour.
 
 ## Android compatibility
 
-Blood's documented Android target currently requires Android API 28 or newer. The app supports API 24+, so the Blood backend must be optional and runtime-gated. API 24-27 must continue using the Kotlin implementation. Build and test the exact Android ABIs and minimum runtime requirements before enabling the Blood backend by default.
+Blood's Android target is `aarch64-unknown-linux-android28` (API 28+) and emits `cdylib`, `dylib`, and `ir`, but not `staticlib`. The official `ui.android` package documents both a native Activity host and an embeddable `BloodView` Android View (with Java helper sources); the embedded View path requires minimum API 28. The app supports API 24+, so the Blood UI must be runtime-gated: API 28+ can use BloodView after ABI/build/device validation, while API 24–27 keep the existing Kotlin/Compose browser UI. Build and test arm64-v8a and every ABI actually shipped before enabling Blood by default.
 
 ## First milestone
 
-Implement and test a pure browser-state module with no WebView, Android, wallet, cryptography, networking, or filesystem responsibilities. Initial state operations:
-- Create, select, and close tabs.
-- Track active tab identity.
-- Update a tab's URL and title from trusted host callbacks.
-- Back/forward capability flags supplied by the Android WebView host.
-- Preserve stable tab ordering and reject invalid tab identifiers.
+Implement and test a pure browser-state module with no WebView, Android, wallet, cryptography, networking, or filesystem responsibilities. The initial module accepts host-confirmed tab transitions and tracks active tab identity/count. Kotlin remains authoritative for actual tab ordering, URL/title, navigation history, and WebView lifecycle until the UI bridge is integrated.
 
 Do not move navigation execution into Blood in this milestone. Kotlin remains responsible for invoking WebView navigation and receiving WebView callbacks.
+
+## Blood UI integration milestone
+
+After the state module passes Blood checks:
+- Add a Blood browser-screen package using the official `ui.android` `Surface`/scene APIs.
+- Add the official `BloodView` Java helper sources and C23 Android host integration exactly as documented by the pinned Blood release; do not hand-roll JNI.
+- Host the BloodView inside the existing Activity/Compose interop on API 28+ only.
+- Keep API 24–27 on the Kotlin browser UI.
+- Connect address bar, toolbar, tabs and menus to typed Blood messages; route navigation requests back to Kotlin's WebView adapter.
+- Do not touch the current desktop toggle, viewport scripts, User-Agent, Cloudflare/captcha, cookies or WebView configuration while introducing the new UI.
 
 ## Validation gates
 
