@@ -356,7 +356,11 @@ jobs:
                 DEX_FOUND=true
                 break
               fi
-            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\\.dex
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\.dex$' || true)
+            if [ "$DEX_FOUND" != true ]; then
+              echo "::error::BloodView Java class was not found in any APK DEX file."
+              exit 1
+            fi
 
             echo "=== Aligning and Signing Release APK with apksigner ==="
             "$APKSIGNER" sign \
@@ -395,8 +399,18 @@ jobs:
                 exit 1
               }
             done
-
-            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
+            unzip -Z1 "$RAW_APK" | grep -Fx "lib/arm64-v8a/libkazium_blood_browser.so" >/dev/null || {
+              echo "::error::Blood Android native library is missing from the unsigned APK."
+              exit 1
+            }
+            DEX_FOUND=false
+            while IFS= read -r dex_entry; do
+              [ -n "$dex_entry" ] || continue
+              if unzip -p "$RAW_APK" "$dex_entry" | strings | grep -Fq 'Lorg/bloodlang/ui/BloodView;'; then
+                DEX_FOUND=true
+                break
+              fi
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\.dex
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
           fi
 
@@ -471,50 +485,11 @@ jobs:
           path: |
             release-artifacts/Kazium-release-*.apk
             release-artifacts/Kazium-release-*.apk.sha256
-          if-no-files-found: error
- || true)
+          if-no-files-found: error || true)
             if [ "$DEX_FOUND" != true ]; then
-              echo "::error::BloodView Java class was not found in any APK DEX file."
+              echo "::error::BloodView Java class was not found in unsigned APK DEX."
               exit 1
             fi
-
-            echo "=== Aligning and Signing Release APK with apksigner ==="
-            "$APKSIGNER" sign \
-              --ks "${GITHUB_WORKSPACE}/release.keystore" \
-              --ks-pass "pass:${KEYSTORE_PASSWORD}" \
-              --key-pass "pass:${KEY_PASSWORD}" \
-              --ks-key-alias "${KEY_ALIAS}" \
-              --v1-signing-enabled true \
-              --v2-signing-enabled true \
-              --v3-signing-enabled true \
-              --out "release-artifacts/Kazium-release-signed.apk" \
-              "$RAW_APK"
-
-            echo "=== Verifying Signed APK ==="
-            "$APKSIGNER" verify --verbose "release-artifacts/Kazium-release-signed.apk"
-            echo "Signed Release APK successfully generated: release-artifacts/Kazium-release-signed.apk"
-
-            # Remove sensitive keystore from disk
-            rm -f "${GITHUB_WORKSPACE}/release.keystore"
-          else
-            echo "=== Building Unsigned Release APK ==="
-            # Do not generate a dummy keystore or inject placeholder credentials.
-            # Gradle's release build is explicitly configured to remain unsigned.
-            $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
-
-            RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
-            if [ -z "$RAW_APK" ]; then
-              echo "::error::Release APK not found after assembleRelease task."
-              exit 1
-            fi
-
-            echo "=== Verifying signer libraries packaged in APK ==="
-            for abi in arm64-v8a armeabi-v7a; do
-              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
-                echo "::error::Missing wallet signer library for ABI: $abi"
-                exit 1
-              }
-            done
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
