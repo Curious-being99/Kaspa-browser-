@@ -33,38 +33,10 @@ priv const CMD_RELOAD: u32 = 4u32
 priv const CMD_NEW_TAB: u32 = 5u32
 
 priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
-    let bg = ui.Color.srgb(13u8, 19u8, 32u8, 1.0)
     let panel = ui.Color.srgb(24u8, 34u8, 52u8, 1.0)
     let accent = ui.Color.srgb(0u8, 190u8, 210u8, 1.0)
-    let text = ui.Color.srgb(225u8, 233u8, 244u8, 1.0)
-    v.col("root", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(bg), pad: ui.Insets.all(12.0) }), gap: 10.0 }) { mut v =>
-        v.row("top", ui.Box { w: .Fill, h: .Fixed(44.0), align: .Center, gap: 8.0 }) { mut v =>
-            v.text("brand", "KASPA BROWSER", v.style(ui.Style { color: .Some(accent), font: ui.Font { scale: 1.1, face: ui.FACE_REGULAR } }))
-            v.spacer("brand-spacer", .Fill, .Fixed(1.0))
-            v.text("tabs", model.tab_count.to_str(), ui.StyleId.none())
-            let action = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(accent) })
-            v.button_box("new-tab", "+", .Fixed(40.0), .Fixed(40.0), action, .NewTab)
-        }
-        v.row("address-row", ui.Box { w: .Fill, h: .Fixed(48.0), gap: 6.0, align: .Center }) { mut v =>
-            let field_style = v.style(ui.Style { bg: .Some(panel), color: .Some(text), radius: 12.0, pad: ui.Insets.all(10.0) })
-            v.field("address", "Search or enter website", model.address, ui.FieldSpec { w: .Fill, h: .Fixed(44.0), style: field_style }) { move value =>
-                .AddressChanged(move value)
-            }
-            let go_style = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(accent) })
-            v.button_box("go", "Go", .Fixed(52.0), .Fixed(44.0), go_style, .Submit)
-        }
-        v.row("navigation", ui.Box { w: .Fill, h: .Fixed(44.0), gap: 8.0, align: .Center }) { mut v =>
-            let button = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(text) })
-            v.button_box("back", "‹", .Fixed(52.0), .Fixed(40.0), button, .Back)
-            v.button_box("forward", "›", .Fixed(52.0), .Fixed(40.0), button, .Forward)
-            v.button_box("reload", "↻", .Fixed(52.0), .Fixed(40.0), button, .Reload)
-            v.text("status", if model.status == 1u8 { "Command sent" } else if model.status == 2u8 { "Host unavailable" } else { "Ready" }, ui.StyleId.none())
-        }
-        v.col("page", ui.Box { w: .Fill, h: .Fill, style: v.style(ui.Style { bg: .Some(panel), radius: 14.0, pad: ui.Insets.all(16.0) }) }) { mut v =>
-            v.text("page-title", "Kaspa Browser", ui.StyleId.none())
-            v.text("page-caption", "Web pages continue to render in the existing Android WebView. Blood owns this browser chrome and its command state.", ui.StyleId.none())
-        }
-    }
+    let style = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(accent), pad: ui.Insets.all(4.0) })
+    v.button_box("blood-go", "Go", .Fixed(52.0), .Fixed(40.0), style, .Submit)
 }
 
 priv fn dispatch(command: u32, input: str, mut model: BrowserModel) {
@@ -79,10 +51,9 @@ priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> ui
     match move msg {
         .AddressChanged(value) => { model.address = move value }
         .Submit => {
-            let raw_input = model.address.trim()
-            if raw_input.len > 0u64 {
-                dispatch(CMD_NAVIGATE, raw_input, mut model)
-            }
+            // The Android host owns the existing Kotlin address field. An empty
+            // payload means submit that exact field value without Blood rewriting it.
+            dispatch(CMD_NAVIGATE, "", mut model)
         }
         .Back => { dispatch(CMD_BACK, "", mut model) }
         .Forward => { dispatch(CMD_FORWARD, "", mut model) }
