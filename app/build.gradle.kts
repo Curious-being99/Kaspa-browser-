@@ -92,8 +92,6 @@ tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach 
 // Generated native and Java outputs are project-level providers so task
 // registrations outside the Android DSL can reference them without scope errors.
 val generatedSignerJniDir = layout.buildDirectory.dir("rustJniLibs").get().asFile
-val generatedBloodJniDir = layout.buildDirectory.dir("bloodJniLibs").get().asFile
-val generatedBloodJavaDir = layout.buildDirectory.dir("generated/bloodAndroid/java")
 val signerAbis = listOf("arm64-v8a", "armeabi-v7a")
 
 val prepareBloodAndroid = tasks.register<Exec>("prepareBloodAndroid") {
@@ -102,7 +100,7 @@ val prepareBloodAndroid = tasks.register<Exec>("prepareBloodAndroid") {
   commandLine("bash", "${rootDir}/scripts/prepare-blood-android.sh")
   inputs.file("${rootDir}/scripts/prepare-blood-android.sh")
   inputs.file("${rootDir}/blood/android_app/package.blood")
-  outputs.dir(generatedBloodJavaDir)
+  outputs.dir(layout.buildDirectory.dir("generated/bloodAndroid/java"))
   outputs.dir("${rootDir}/blood/android_app/pkg")
 }
 
@@ -110,7 +108,7 @@ val buildBloodAndroid = tasks.register<Exec>("buildBloodAndroid") {
   group = "build"
   description = "Builds the Blood browser native library for Android arm64."
   dependsOn(prepareBloodAndroid)
-  val bloodOutput = File(generatedBloodJniDir, "arm64-v8a/libkazium_blood_browser.so")
+  val bloodOutput = layout.buildDirectory.file("bloodJniLibs/arm64-v8a/libkazium_blood_browser.so").get().asFile
   commandLine("bash", "${rootDir}/scripts/build-blood-android.sh", bloodOutput.absolutePath)
   inputs.dir("${rootDir}/blood/android_app")
   inputs.file("${rootDir}/scripts/build-blood-android.sh")
@@ -198,8 +196,8 @@ android {
     getByName("main") {
       jniLibs.directories.clear()
       jniLibs.directories.add(generatedSignerJniDir.absolutePath)
-      jniLibs.directories.add(generatedBloodJniDir.absolutePath)
-      java.directories.add(generatedBloodJavaDir.get().asFile.absolutePath)
+      jniLibs.directories.add(layout.buildDirectory.dir("bloodJniLibs").get().asFile.absolutePath)
+      java.directories.add(layout.buildDirectory.dir("generated/bloodAndroid/java").get().asFile.absolutePath)
     }
   }
 
@@ -484,9 +482,9 @@ val verifyRustSignerJniLibs = tasks.register("verifyRustSignerJniLibs") {
 val verifyBloodAndroidArtifacts = tasks.register("verifyBloodAndroidArtifacts") {
     group = "verification"
     description = "Verifies the Blood Android native library and generated Java host classes before APK packaging."
-    dependsOn(buildBloodAndroid, prepareBloodAndroid)
-    val bloodLibrary = File(generatedBloodJniDir, "arm64-v8a/libkazium_blood_browser.so")
-    val bloodJavaDir = generatedBloodJavaDir.get().asFile
+    dependsOn("buildBloodAndroid", "prepareBloodAndroid")
+    val bloodLibrary = layout.buildDirectory.file("bloodJniLibs/arm64-v8a/libkazium_blood_browser.so").get().asFile
+    val bloodJavaDir = layout.buildDirectory.dir("generated/bloodAndroid/java").get().asFile
     doLast {
         if (!bloodLibrary.isFile || bloodLibrary.length() == 0L) {
             throw GradleException("Blood Android native library is missing or empty: ${bloodLibrary.absolutePath}")
