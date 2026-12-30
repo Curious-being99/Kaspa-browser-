@@ -924,7 +924,7 @@ object KaspaPrivacyEngine {
                             for (var i = 0; i < records.length; i++) {
                                 var record = records[i];
                                 if (record.type === 'childList' || record.type === 'attributes') {
-                                    applyViewport();
+                                    startDesktopMode();
                                     break;
                                 }
                             }
