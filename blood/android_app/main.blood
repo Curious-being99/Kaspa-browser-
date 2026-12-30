@@ -1,6 +1,6 @@
 namespace kazium_blood_browser
 
-@derive(std.Storable)
+@derive(std.Clone, std.Storable)
 pub enum Msg {
     NewTab
     Back
