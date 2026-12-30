@@ -13,7 +13,6 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 if !isStandalonePwaMode {
-                    // Top Address Bar
                     HStack(spacing: 8) {
                         TextField("Search or enter Kaspa / Web URL...", text: $urlInput, onCommit: {
                             var formatted = urlInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,7 +82,6 @@ struct ContentView: View {
                 .edgesIgnoringSafeArea(.bottom)
 
                 if !isStandalonePwaMode {
-                    // Bottom Multi-Tab Navigation Bar
                     HStack {
                         Button(action: {
                             tabManager.goBackActiveTab()
