@@ -1,0 +1,54 @@
+namespace browser_core
+
+test "initial state has no active tab" {
+    let state = initial_state()
+    assert state.active_tab_id == 0
+    assert state.tab_count == 0
+    assert !state.has_active_tab
+}
+
+test "opening a host-created tab selects it" {
+    let state = tab_opened(initial_state(), 7, 1)
+    assert state.active_tab_id == 7
+    assert state.tab_count == 1
+    assert state.has_active_tab
+}
+
+test "invalid tab creation preserves prior state" {
+    let initial = tab_opened(initial_state(), 4, 1)
+    let invalid = tab_opened(initial, 0, 2)
+    assert invalid == initial
+}
+
+test "selection requires host confirmation" {
+    let initial = tab_opened(initial_state(), 4, 1)
+    let rejected = tab_selected(initial, 9, false)
+    assert rejected == initial
+    let selected = tab_selected(initial, 9, true)
+    assert selected.active_tab_id == 9
+    assert selected.tab_count == 1
+}
+
+test "closing active tab adopts host replacement" {
+    let initial = tab_opened(initial_state(), 4, 2)
+    let closed = tab_closed(initial, 4, 8, 1)
+    assert closed.active_tab_id == 8
+    assert closed.tab_count == 1
+    assert closed.has_active_tab
+}
+
+test "closing last active tab clears active state" {
+    let initial = tab_opened(initial_state(), 4, 1)
+    let closed = tab_closed(initial, 4, 0, 0)
+    assert closed.active_tab_id == 0
+    assert closed.tab_count == 0
+    assert !closed.has_active_tab
+}
+
+test "closing inactive tab does not change active identity" {
+    let initial = tab_opened(initial_state(), 4, 2)
+    let closed = tab_closed(initial, 9, 0, 1)
+    assert closed.active_tab_id == 4
+    assert closed.tab_count == 1
+    assert closed.has_active_tab
+}
