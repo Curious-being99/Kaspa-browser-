@@ -1207,13 +1207,12 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 resourceUrl = currentResource?.url
             )
             wv.stopLoading()
-            // KaspaPrivacyEngine owns viewport metadata: Desktop ON uses width=980 and
-            // user-scalable=yes; Desktop OFF restores the page's original responsive viewport.
-            // Keep WebView's wide viewport enabled and use overview mode only for desktop.
+            // BrowserGatewayScreen owns desktop viewport behavior; the privacy engine only
+            // applies User-Agent and Client Hints.
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
-            // Let Chromium fit the 980 CSS-pixel desktop layout on first render without
-            // disabling pinch zoom or horizontal panning.
-            wv.setInitialScale(0)
+            wv.settings.useWideViewPort = true
+            wv.settings.loadWithOverviewMode = newMode
+            // Let Chromium fit the desktop layout initially while preserving pinch zoom.
             wv.setInitialScale(0)
             wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
@@ -3536,7 +3535,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         )
                                         if (desktopModeForPage) {
                                             view.evaluateJavascript(
-                                                KaspaPrivacyEngine.getDesktopViewportScript(
+                                                getBrowserDesktopViewportScript(
                                                     isDesktop = true,
                                                     baseUa = defaultDeviceUa
                                                 ),
@@ -9677,3 +9676,162 @@ fun ThemeOptionCard(
     }
 }
 
+/**
+     * Dynamic top-frame viewport layout helper for Desktop mode presentation.
+     * Evaluates desktop mode from runtime navigator.userAgent so WebView reloads after toggling
+     * Desktop Mode ON/OFF take effect cleanly, skips subframes and CAPTCHA/challenge pages
+     * (by URL at document-start AND dynamically if a widget mounts later), and never tampers
+     * with native HTMLMetaElement / navigator prototypes.
+     */
+    /**
+     * Applies a conventional desktop layout viewport without forcing an oversized CSS
+     * minimum width. WebView's loadWithOverviewMode performs the initial fit-to-screen;
+     * pinch zoom and horizontal panning remain available to the user.
+     */
+    private fun getBrowserDesktopViewportScript(isDesktop: Boolean): String {
+        return """
+        (function() {
+            try {
+                if (window.top !== window.self) return;
+
+                var host = (window.location && window.location.hostname || '').toLowerCase();
+                var path = (window.location && window.location.pathname || '').toLowerCase();
+                var search = (window.location && window.location.search || '').toLowerCase();
+
+                function isChallengeDocument() {
+                    try {
+                        if (host.indexOf('challenges.cloudflare.com') !== -1 ||
+                            host.indexOf('hcaptcha.com') !== -1 ||
+                            host.indexOf('recaptcha.net') !== -1 ||
+                            host.indexOf('arkoselabs.com') !== -1 ||
+                            host.indexOf('octocaptcha.com') !== -1 ||
+                            host.indexOf('geetest.com') !== -1 ||
+                            host.indexOf('friendlycaptcha.com') !== -1 ||
+                            host.indexOf('captcha-delivery.com') !== -1 ||
+                            host.indexOf('datadome.co') !== -1 ||
+                            host.indexOf('accounts.google.com') !== -1 ||
+                            path.indexOf('/cdn-cgi/') !== -1 ||
+                            path.indexOf('/recaptcha') !== -1 ||
+                            path.indexOf('/hcaptcha') !== -1 ||
+                            path.indexOf('/turnstile') !== -1 ||
+                            search.indexOf('__cf_chl_') !== -1) return true;
+
+                        var title = (document.title || '').toLowerCase();
+                        var managedChallengeTitle = 'Performing security verification';
+                        return title.indexOf('just a moment') !== -1 ||
+                            title.indexOf(managedChallengeTitle.toLowerCase()) !== -1 ||
+                            title.indexOf('security verification') !== -1 ||
+                            title.indexOf('attention required') !== -1 ||
+                            !!document.getElementById('challenge-running') ||
+                            !!document.getElementById('challenge-form') ||
+                            !!document.getElementById('challenge-stage') ||
+                            !!document.getElementById('challenge-error-title') ||
+                            !!document.querySelector(
+                                'script[src*="/cdn-cgi/challenge-platform"], div.cf-turnstile, .g-recaptcha, .h-captcha'
+                            );
+                    } catch (_) {
+                        return true;
+                    }
+                }
+
+                var isDesktopMode = $isDesktop;
+                var DESKTOP_VIEWPORT = 'width=980, user-scalable=yes';
+                var observer = window.__kaspa_desktop_observer;
+                if (observer) {
+                    observer.disconnect();
+                    window.__kaspa_desktop_observer = null;
+                }
+
+                function cleanupDesktopOverrides() {
+                    try {
+                        var metas = document.querySelectorAll('meta[name="viewport"]');
+                        for (var i = metas.length - 1; i >= 0; i--) {
+                            if (metas[i].getAttribute('data-kaspa-created') === '1') {
+                                if (metas[i].parentNode) metas[i].parentNode.removeChild(metas[i]);
+                            } else {
+                                var original = metas[i].getAttribute('data-kaspa-orig-viewport');
+                                if (original !== null) {
+                                    metas[i].setAttribute('content', original);
+                                    metas[i].removeAttribute('data-kaspa-orig-viewport');
+                                }
+                            }
+                        }
+                    } catch (_) {}
+                }
+
+                function startDesktopMode() {
+                    try {
+                        if (window.top !== window.self || isChallengeDocument()) return;
+                        // A viewport meta element belongs in <head>. At document-start
+                        // document.head may not exist yet; never insert it under <html>.
+                        var head = document.head;
+                        if (!head) return;
+                        var metas = document.querySelectorAll('meta[name="viewport"]');
+
+                        if (isDesktopMode) {
+                            if (!metas.length) {
+                                var meta = document.createElement('meta');
+                                meta.name = 'viewport';
+                                meta.content = DESKTOP_VIEWPORT;
+                                meta.setAttribute('data-kaspa-created', '1');
+                                head.insertBefore(meta, head.firstChild);
+                            } else {
+                                for (var i = 0; i < metas.length; i++) {
+                                    if (metas[i].getAttribute('data-kaspa-orig-viewport') === null &&
+                                        metas[i].getAttribute('data-kaspa-created') !== '1') {
+                                        metas[i].setAttribute(
+                                            'data-kaspa-orig-viewport',
+                                            metas[i].getAttribute('content') || ''
+                                        );
+                                    }
+                                    if (metas[i].getAttribute('content') !== DESKTOP_VIEWPORT) {
+                                        metas[i].setAttribute('content', DESKTOP_VIEWPORT);
+                                    }
+                                }
+                            }
+                        } else {
+                            cleanupDesktopOverrides();
+                        }
+                    } catch (_) {}
+                }
+
+                if (isDesktopMode) {
+                    if (document.readyState === 'loading') {
+                        document.addEventListener('DOMContentLoaded', startDesktopMode, { once: true });
+                    } else {
+                        startDesktopMode();
+                    }
+
+                    // Observe the document element, not only the current head: at
+                    // document-start the head may be created after this script runs.
+                    var targetNode = document; // Document exists before <html>/<head> during document-start injection.
+                    if (targetNode && window.MutationObserver) {
+                        var mo = new MutationObserver(function(records) {
+                            if (isChallengeDocument()) {
+                                mo.disconnect();
+                                window.__kaspa_desktop_observer = null;
+                                return;
+                            }
+                            for (var i = 0; i < records.length; i++) {
+                                var record = records[i];
+                                if (record.type === 'childList' || record.type === 'attributes') {
+                                    startDesktopMode();
+                                    break;
+                                }
+                            }
+                        });
+                        mo.observe(targetNode, {
+                            childList: true,
+                            subtree: true,
+                            attributes: true,
+                            attributeFilter: ['name', 'content']
+                        });
+                        window.__kaspa_desktop_observer = mo;
+                    }
+                } else {
+                    cleanupDesktopOverrides();
+                }
+            } catch (_) {}
+        })();
+        """.trimIndent()
+    }
