@@ -341,6 +341,142 @@ jobs:
               }
             done
 
+            echo "=== Verifying Blood Android library packaged in APK ==="
+            unzip -Z1 "$RAW_APK" | grep -Fx "lib/arm64-v8a/libkazium_blood_browser.so" >/dev/null || {
+              echo "::error::Blood Android native library is missing from the APK."
+              exit 1
+            }
+
+            echo "=== Verifying Blood Java classes packaged in DEX ==="
+            DEX_FOUND=false
+            while IFS= read -r dex_entry; do
+              [ -n "$dex_entry" ] || continue
+              if unzip -p "$RAW_APK" "$dex_entry" | strings | grep -Fq 'Lorg/bloodlang/ui/BloodView;'; then
+                DEX_FOUND=true
+                break
+              fi
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\\.dex
+
+            echo "=== Aligning and Signing Release APK with apksigner ==="
+            "$APKSIGNER" sign \
+              --ks "${GITHUB_WORKSPACE}/release.keystore" \
+              --ks-pass "pass:${KEYSTORE_PASSWORD}" \
+              --key-pass "pass:${KEY_PASSWORD}" \
+              --ks-key-alias "${KEY_ALIAS}" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "release-artifacts/Kazium-release-signed.apk" \
+              "$RAW_APK"
+
+            echo "=== Verifying Signed APK ==="
+            "$APKSIGNER" verify --verbose "release-artifacts/Kazium-release-signed.apk"
+            echo "Signed Release APK successfully generated: release-artifacts/Kazium-release-signed.apk"
+
+            # Remove sensitive keystore from disk
+            rm -f "${GITHUB_WORKSPACE}/release.keystore"
+          else
+            echo "=== Building Unsigned Release APK ==="
+            # Do not generate a dummy keystore or inject placeholder credentials.
+            # Gradle's release build is explicitly configured to remain unsigned.
+            $GRADLE_BIN :app:assembleRelease --no-daemon --stacktrace
+
+            RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+            if [ -z "$RAW_APK" ]; then
+              echo "::error::Release APK not found after assembleRelease task."
+              exit 1
+            fi
+
+            echo "=== Verifying signer libraries packaged in APK ==="
+            for abi in arm64-v8a armeabi-v7a; do
+              unzip -Z1 "$RAW_APK" | grep -Fx "lib/$abi/libkaspawallet_signer.so" >/dev/null || {
+                echo "::error::Missing wallet signer library for ABI: $abi"
+                exit 1
+              }
+            done
+
+            cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
+            echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
+          fi
+
+      - name: Generate and verify APK SHA-256 checksums
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(release-artifacts/Kazium-release-*.apk)
+          if [ "${#apks[@]}" -eq 0 ]; then
+            echo "No release APKs found; refusing to upload artifacts."
+            exit 1
+          fi
+
+          for apk in "${apks[@]}"; do
+            apk_dir="$(dirname "$apk")"
+            apk_name="$(basename "$apk")"
+            checksum_name="${apk_name}.sha256"
+            echo "Generating SHA-256 for ${apk}"
+            (
+              cd "$apk_dir"
+              sha256sum "$apk_name" > "$checksum_name"
+              echo "Verifying ${checksum_name}"
+              sha256sum --check "$checksum_name"
+            )
+          done
+
+          echo "All APK SHA-256 checksums verified successfully."
+
+      - name: Determine Release Tag & Title
+        id: release_info
+        run: |
+          if [ -n "${{ github.event.inputs.tag_name }}" ]; then
+            TAG="${{ github.event.inputs.tag_name }}"
+          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
+
+          if [ -n "${{ github.event.inputs.release_title }}" ]; then
+            TITLE="${{ github.event.inputs.release_title }}"
+          else
+            TITLE="Kazium ${TAG}"
+          fi
+          echo "TITLE=$TITLE" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GitHub Releases
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))) || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag_name, 'v'))
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.release_info.outputs.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: ${{ steps.release_info.outputs.TITLE }}
+          draft: false
+          prerelease: false
+          generate_release_notes: false
+          body: |
+            Kazium Android Release
+
+            - Android release APK
+            - Built from commit ${{ github.sha }}
+          files: |
+            release-artifacts/Kazium-release-signed.apk
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload Artifacts to Workflow Run
+        uses: actions/upload-artifact@v7
+        with:
+          name: kazium-release-apk
+          path: |
+            release-artifacts/Kazium-release-*.apk
+            release-artifacts/Kazium-release-*.apk.sha256
+          if-no-files-found: error
+ || true)
+            if [ "$DEX_FOUND" != true ]; then
+              echo "::error::BloodView Java class was not found in any APK DEX file."
+              exit 1
+            fi
+
             echo "=== Aligning and Signing Release APK with apksigner ==="
             "$APKSIGNER" sign \
               --ks "${GITHUB_WORKSPACE}/release.keystore" \
