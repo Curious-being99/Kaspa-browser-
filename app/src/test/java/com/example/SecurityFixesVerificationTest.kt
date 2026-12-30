@@ -738,21 +738,27 @@ class SecurityFixesVerificationTest {
         val baseArmMobileMeta = baseBuilder.build()
 
         val desktopMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = true)
-        assertEquals("Android", desktopMeta.platform)
-        assertEquals("15", desktopMeta.platformVersion)
-        assertEquals("Pixel 8", desktopMeta.model)
-        assertEquals("arm", desktopMeta.architecture)
+        assertEquals("Linux", desktopMeta.platform)
+        assertEquals("", desktopMeta.platformVersion)
+        assertEquals("", desktopMeta.model)
+        assertEquals("x86", desktopMeta.architecture)
         assertEquals(64, desktopMeta.bitness)
         assertFalse(desktopMeta.isMobile)
         assertFalse(desktopMeta.isWow64)
         if (supportsFormFactors) {
-            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), desktopMeta.formFactors)
+            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP), desktopMeta.formFactors)
         }
+        // Keep the real WebView brand/version list; only the desktop-mode platform
+        // identity changes to match Chromium's documented Android desktop UA profile.
         assertTrue(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
         assertFalse(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
 
         val mobileMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = false)
         assertEquals("Android", mobileMeta.platform)
+        assertEquals("15", mobileMeta.platformVersion)
+        assertEquals("Pixel 8", mobileMeta.model)
+        assertEquals("arm", mobileMeta.architecture)
+        assertEquals(64, mobileMeta.bitness)
         assertTrue(mobileMeta.isMobile)
         if (supportsFormFactors) {
             assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), mobileMeta.formFactors)
