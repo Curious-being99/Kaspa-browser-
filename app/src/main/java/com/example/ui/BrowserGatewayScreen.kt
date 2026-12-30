@@ -1209,8 +1209,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             wv.stopLoading()
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
             com.example.util.KaspaWebViewConfigurator.applyViewportMode(wv.settings, newMode)
-            // Reset Chromium's cached scale after changing viewport/UA; desktop mode deliberately
-            // avoids overview scaling so the page opens at readable 1:1 scale with horizontal pan.
+            // Reset Chromium's cached scale so the new desktop viewport is fitted on first render.
+            // Pinch zoom and horizontal panning remain available after the initial fit.
             wv.setInitialScale(0)
             wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
