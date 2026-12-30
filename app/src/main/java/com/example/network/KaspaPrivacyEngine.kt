@@ -792,16 +792,20 @@ object KaspaPrivacyEngine {
      * (by URL at document-start AND dynamically if a widget mounts later), and never tampers
      * with native HTMLMetaElement / navigator prototypes.
      */
+    /**
+     * Applies a conventional desktop layout viewport without forcing an oversized CSS
+     * minimum width. WebView's loadWithOverviewMode performs the initial fit-to-screen;
+     * pinch zoom and horizontal panning remain available to the user.
+     */
     fun getDesktopViewportScript(isDesktop: Boolean = false, @Suppress("UNUSED_PARAMETER") baseUa: String? = null): String {
         return """
         (function() {
             try {
-                // Never modify viewport or inject desktop layout CSS inside subframes/CAPTCHAs/verification iframes
                 if (window.top !== window.self) return;
 
-                var host = (window.location && window.location.hostname) ? window.location.hostname.toLowerCase() : '';
-                var path = (window.location && window.location.pathname) ? window.location.pathname.toLowerCase() : '';
-                var search = (window.location && window.location.search) ? window.location.search.toLowerCase() : '';
+                var host = (window.location && window.location.hostname || '').toLowerCase();
+                var path = (window.location && window.location.pathname || '').toLowerCase();
+                var search = (window.location && window.location.search || '').toLowerCase();
                 if (host.indexOf('challenges.cloudflare.com') !== -1 ||
                     host.indexOf('hcaptcha.com') !== -1 ||
                     host.indexOf('recaptcha.net') !== -1 ||
@@ -816,211 +820,84 @@ object KaspaPrivacyEngine {
                     path.indexOf('/recaptcha') !== -1 ||
                     path.indexOf('/hcaptcha') !== -1 ||
                     path.indexOf('/turnstile') !== -1 ||
-                    search.indexOf('__cf_chl_') !== -1) {
-                    return;
-                }
+                    search.indexOf('__cf_chl_') !== -1) return;
 
-                function cleanupDesktopOverrides() {
-                    try {
-                        if (window.__kaspa_desktop_observer) {
-                            window.__kaspa_desktop_observer.disconnect();
-                            window.__kaspa_desktop_observer = null;
-                        }
-                        var metas = document.querySelectorAll('meta[name="viewport"]');
-                        for (var i = 0; i < metas.length; i++) {
-                            if (metas[i].getAttribute('data-kaspa-created') === '1') {
-                                if (metas[i].parentNode) {
-                                    metas[i].parentNode.removeChild(metas[i]);
-                                }
-                            } else {
-                                var origContent = metas[i].getAttribute('data-kaspa-orig-viewport');
-                                if (origContent !== null) {
-                                    metas[i].setAttribute('content', origContent);
-                                    metas[i].removeAttribute('data-kaspa-orig-viewport');
-                                } else {
-                                    var content = metas[i].getAttribute('content') || '';
-                                    if (content.indexOf('width=1280') !== -1 || content.indexOf('width=980') !== -1) {
-                                        metas[i].setAttribute('content', 'width=device-width, initial-scale=1.0, user-scalable=yes');
-                                    }
-                                }
-                            }
-                        }
-                        var styleEl = document.getElementById('__kaspa_desktop_css');
-                        if (styleEl && styleEl.parentNode) {
-                            styleEl.parentNode.removeChild(styleEl);
-                        }
-                    } catch (_) {}
-                }
-
-                function hasChallengeContent() {
-                    try {
-                        // Top-level interstitial challenge pages take over the entire document (e.g. Cloudflare "Just a moment", "Performing security verification", or challenge-form).
-                        // Standard pages embedding cf-turnstile, g-recaptcha, or h-captcha widgets must maintain desktop layout,
-                        // while the subframe iframe itself is already protected by window.top !== window.self.
-                        var title = document.title || '';
-                        if (title.indexOf('Just a moment') !== -1 ||
-                            title.indexOf('Performing security verification') !== -1 ||
-                            title.indexOf('Security Verification') !== -1 ||
-                            title.indexOf('Attention Required') !== -1 ||
-                            document.getElementById('challenge-running') ||
-                            document.getElementById('challenge-form') ||
-                            document.getElementById('challenge-stage') ||
-                            document.getElementById('challenge-error-title') ||
-                            document.querySelector('script[src*="/cdn-cgi/challenge-platform"]')) {
-                            return true;
-                        }
-                        if (document.body && document.body.innerText) {
-                            var bodyText = document.body.innerText;
-                            if (bodyText.indexOf('Performing security verification') !== -1 &&
-                                bodyText.indexOf('Cloudflare') !== -1) {
-                                return true;
-                            }
-                        }
-                    } catch (_) {}
-                    return false;
-                }
-
-                // The persisted browser toggle is authoritative. Do not infer the selected
-                // mode from UA text: desktop-mode UA metadata can temporarily be reset by WebView.
                 var isDesktopMode = $isDesktop;
-
-                if (!isDesktopMode) {
-                    cleanupDesktopOverrides();
-                    return;
+                var desktopWidth = 'width=980, initial-scale=1.0, user-scalable=yes';
+                var observer = window.__kaspa_desktop_observer;
+                if (observer) {
+                    observer.disconnect();
+                    window.__kaspa_desktop_observer = null;
                 }
 
-                var DESKTOP_VIEWPORT = 'width=1280, user-scalable=yes';
-                var isSanitizingMeta = false;
-                var dispatchedResize = false;
-
-                function sanitizeMeta(el) {
+                function applyViewport() {
                     try {
-                        if (isSanitizingMeta || !el || el.nodeType !== 1 || el.nodeName !== 'META') return;
-                        var n = (el.getAttribute('name') || el.name || '').toLowerCase();
-                        if (n === 'viewport' && el.getAttribute('content') !== DESKTOP_VIEWPORT) {
-                            isSanitizingMeta = true;
-                            try {
-                                if (el.getAttribute('data-kaspa-orig-viewport') === null && el.getAttribute('data-kaspa-created') !== '1') {
-                                    el.setAttribute('data-kaspa-orig-viewport', el.getAttribute('content') || '');
-                                }
-                                el.setAttribute('content', DESKTOP_VIEWPORT);
-                            } finally {
-                                isSanitizingMeta = false;
-                            }
-                        }
-                    } catch (_) {
-                        isSanitizingMeta = false;
-                    }
-                }
-
-                function enforceDesktopLayout() {
-                    try {
-                        if (hasChallengeContent()) {
-                            cleanupDesktopOverrides();
-                            return;
-                        }
-                        var target = document.head || document.documentElement;
-                        if (!target) return;
-
+                        if (window.top !== window.self) return;
+                        var head = document.head || document.documentElement;
+                        if (!head) return;
                         var metas = document.querySelectorAll('meta[name="viewport"]');
-                        var changed = false;
-                        if (metas.length === 0) {
-                            var meta = document.createElement('meta');
-                            meta.name = 'viewport';
-                            meta.content = DESKTOP_VIEWPORT;
-                            meta.setAttribute('data-kaspa-created', '1');
-                            target.insertBefore(meta, target.firstChild);
-                            changed = true;
-                        } else {
-                            for (var j = 0; j < metas.length; j++) {
-                                if (metas[j].getAttribute('content') !== DESKTOP_VIEWPORT) {
-                                    changed = true;
+                        if (isDesktopMode) {
+                            if (!metas.length) {
+                                var meta = document.createElement('meta');
+                                meta.name = 'viewport';
+                                meta.content = desktopWidth;
+                                meta.setAttribute('data-kaspa-created', '1');
+                                head.insertBefore(meta, head.firstChild);
+                            } else {
+                                for (var i = 0; i < metas.length; i++) {
+                                    if (metas[i].getAttribute('data-kaspa-orig-viewport') === null &&
+                                        metas[i].getAttribute('data-kaspa-created') !== '1') {
+                                        metas[i].setAttribute('data-kaspa-orig-viewport',
+                                            metas[i].getAttribute('content') || '');
+                                    }
+                                    if (metas[i].getAttribute('content') !== desktopWidth) {
+                                        metas[i].setAttribute('content', desktopWidth);
+                                    }
                                 }
-                                sanitizeMeta(metas[j]);
                             }
-                        }
-
-                        if (!document.getElementById('__kaspa_desktop_css')) {
-                            var style = document.createElement('style');
-                            style.id = '__kaspa_desktop_css';
-                            style.textContent = 'html, body { min-width: 1280px !important; }';
-                            target.insertBefore(style, target.firstChild);
-                            changed = true;
-                        }
-
-                        if (changed && !dispatchedResize) {
-                            dispatchedResize = true;
-                            try {
-                                window.dispatchEvent(new Event('resize'));
-                            } catch (_) {}
+                        } else {
+                            for (var j = metas.length - 1; j >= 0; j--) {
+                                if (metas[j].getAttribute('data-kaspa-created') === '1') {
+                                    metas[j].parentNode && metas[j].parentNode.removeChild(metas[j]);
+                                } else {
+                                    var original = metas[j].getAttribute('data-kaspa-orig-viewport');
+                                    if (original !== null) {
+                                        metas[j].setAttribute('content', original);
+                                        metas[j].removeAttribute('data-kaspa-orig-viewport');
+                                    }
+                                }
+                            }
                         }
                     } catch (_) {}
                 }
 
-                function attachDesktopObserver() {
-                    try {
-                        if (window.__kaspa_desktop_observer || hasChallengeContent()) return;
-                        var observeTarget = document.head || document.documentElement;
-                        if (!observeTarget) return;
-                        var observer = new MutationObserver(function(mutations) {
-                            if (isSanitizingMeta) return;
-                            if (hasChallengeContent()) {
-                                cleanupDesktopOverrides();
-                                return;
-                            }
-                            for (var m = 0; m < mutations.length; m++) {
-                                var mut = mutations[m];
-                                if (mut.type === 'attributes' && mut.target && mut.target.nodeName === 'META') {
-                                    sanitizeMeta(mut.target);
-                                    continue;
-                                }
-                                var added = mut.addedNodes;
-                                if (!added) continue;
-                                for (var k = 0; k < added.length; k++) {
-                                    var node = added[k];
-                                    if (node.nodeType === 1) {
-                                        if (node.nodeName === 'HEAD') {
-                                            enforceDesktopLayout();
-                                        } else if (node.nodeName === 'META') {
-                                            sanitizeMeta(node);
-                                        } else if (node.getElementsByTagName) {
-                                            var childMetas = node.getElementsByTagName('meta');
-                                            for (var c = 0; c < childMetas.length; c++) {
-                                                sanitizeMeta(childMetas[c]);
-                                            }
-                                        }
-                                    }
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', applyViewport, { once: true });
+                } else {
+                    applyViewport();
+                }
+
+                if (isDesktopMode && document.documentElement) {
+                    var target = document.head || document.documentElement;
+                    if (target && window.MutationObserver) {
+                        var mo = new MutationObserver(function(records) {
+                            for (var i = 0; i < records.length; i++) {
+                                var record = records[i];
+                                if (record.type === 'childList' || record.type === 'attributes') {
+                                    applyViewport();
+                                    break;
                                 }
                             }
                         });
-                        observer.observe(observeTarget, {
+                        mo.observe(target, {
                             childList: true,
                             subtree: true,
                             attributes: true,
-                            attributeFilter: ['content', 'name']
+                            attributeFilter: ['name', 'content']
                         });
-                        window.__kaspa_desktop_observer = observer;
-                    } catch (_) {}
-                }
-
-                function startDesktopMode() {
-                    if (hasChallengeContent()) {
-                        cleanupDesktopOverrides();
-                        return;
+                        window.__kaspa_desktop_observer = mo;
                     }
-                    enforceDesktopLayout();
-                    attachDesktopObserver();
-                    window.addEventListener('load', enforceDesktopLayout, { once: true });
                 }
-
-                // Wait until initial HTML (<head>, challenge scripts, and body markers) is parsed
-                // so Cloudflare Managed Challenges never experience document-start DOM/style mutations.
-                if (document.readyState === 'loading') {
-                    document.addEventListener('DOMContentLoaded', startDesktopMode, { once: true });
-                } else {
-                    startDesktopMode();
-                }
-
             } catch (_) {}
         })();
         """.trimIndent()
