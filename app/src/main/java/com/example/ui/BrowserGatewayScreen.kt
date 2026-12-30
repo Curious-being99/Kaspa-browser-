@@ -1207,9 +1207,13 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 resourceUrl = currentResource?.url
             )
             wv.stopLoading()
+            // KaspaPrivacyEngine owns viewport metadata: Desktop ON uses width=980 and
+            // user-scalable=yes; Desktop OFF restores the page's original responsive viewport.
+            // Keep WebView's wide viewport enabled and use overview mode only for desktop.
             KaspaPrivacyEngine.applyUserAgentAndMetadata(wv.settings, newMode, defaultDeviceUa)
-            // Reset Chromium's cached scale so the new desktop viewport is fitted on first render.
-            // Pinch zoom and horizontal panning remain available after the initial fit.
+            // Let Chromium fit the 980 CSS-pixel desktop layout on first render without
+            // disabling pinch zoom or horizontal panning.
+            wv.setInitialScale(0)
             wv.setInitialScale(0)
             wv.settings.cacheMode = WebSettings.LOAD_NO_CACHE
             val curUrl = if (newMode && !rawUrl.isNullOrBlank()) {
