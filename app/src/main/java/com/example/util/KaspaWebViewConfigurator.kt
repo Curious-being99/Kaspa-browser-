@@ -300,11 +300,6 @@ object KaspaWebViewConfigurator {
                 )
                 WebViewCompat.addDocumentStartJavaScript(
                     webView,
-                    KaspaPrivacyEngine.getWebGlTextureStabilityScript(),
-                    setOf("*")
-                )
-                WebViewCompat.addDocumentStartJavaScript(
-                    webView,
                     BrowserBackgroundPlayback.getBackgroundPlaybackScript(),
                     setOf("*")
                 )
