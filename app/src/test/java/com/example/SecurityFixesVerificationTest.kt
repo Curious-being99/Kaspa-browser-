@@ -668,7 +668,7 @@ class SecurityFixesVerificationTest {
             webglScript.contains("cloudflare.com") && webglScript.contains("/turnstile") && webglScript.contains("/recaptcha"))
 
         val fullShield = privacy.getPrivacyShieldScript(safeGpuMode = true, isDesktop = false, baseUa = null)
-        assertTrue("getPrivacyShieldScript must include WebGL texture stability guard",
+        assertFalse("Privacy shield must not wrap WebGL APIs on pages that may embed third-party challenges",
             fullShield.contains("__kaspa_webgl_tex_guard"))
     }
 
@@ -738,18 +738,18 @@ class SecurityFixesVerificationTest {
         val baseArmMobileMeta = baseBuilder.build()
 
         val desktopMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = true)
-        assertEquals("Linux", desktopMeta.platform)
-        assertEquals("", desktopMeta.platformVersion)
-        assertEquals("", desktopMeta.model)
-        assertEquals("x86", desktopMeta.architecture)
+        assertEquals("Android", desktopMeta.platform)
+        assertEquals("15", desktopMeta.platformVersion)
+        assertEquals("Pixel 8", desktopMeta.model)
+        assertEquals("arm", desktopMeta.architecture)
         assertEquals(64, desktopMeta.bitness)
         assertFalse(desktopMeta.isMobile)
         assertFalse(desktopMeta.isWow64)
         if (supportsFormFactors) {
-            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP), desktopMeta.formFactors)
+            assertEquals(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE), desktopMeta.formFactors)
         }
-        assertTrue(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
-        assertFalse(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
+        assertTrue(desktopMeta.brandVersionList.any { it.brand == "Android WebView" })
+        assertFalse(desktopMeta.brandVersionList.any { it.brand == "Google Chrome" })
 
         val mobileMeta = com.example.network.KaspaPrivacyEngine.buildUserAgentMetadata(baseArmMobileMeta, isDesktop = false)
         assertEquals("Android", mobileMeta.platform)
