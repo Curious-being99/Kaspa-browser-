@@ -80,13 +80,13 @@ class BloodBrowserHostView private constructor(
     }
 
     private fun submitAddress() {
-        val destination = BloodNavigationRequest.normalize(address.text?.toString().orEmpty())
-        if (destination == null) {
-            address.error = "Enter a valid HTTP or HTTPS website address"
+        val rawInput = BloodNavigationRequest.rawInput(address.text?.toString().orEmpty())
+        if (rawInput == null) {
+            address.error = "Enter a website address or search query"
             return
         }
         address.error = null
-        onNavigate(destination)
+        onNavigate(rawInput)
     }
 
     private fun dp(value: Int): Int =
@@ -160,27 +160,10 @@ class BloodBrowserHostView private constructor(
 }
 
 /**
- * Validates a user-entered website destination before passing it to the existing
- * browser navigation handler. Only HTTP(S) is allowed; script, file and content
- * schemes are intentionally rejected.
+ * Preserves the same raw address-bar input contract as the existing Compose browser.
+ * URL normalization, search-query handling, special commands, and scheme policy stay
+ * exclusively in DecentralViewModel.onUserSubmitUrl().
  */
 internal object BloodNavigationRequest {
-    fun normalize(raw: String): String? {
-        val value = raw.trim()
-        if (value.isEmpty() || value.any(Char::isWhitespace)) return null
-
-        val candidate = if ("://" in value) value else "https://$value"
-        return try {
-            val uri = java.net.URI(candidate).normalize()
-            val scheme = uri.scheme?.lowercase() ?: return null
-            if (scheme != "http" && scheme != "https") return null
-            if (uri.host.isNullOrBlank() || uri.rawUserInfo != null) return null
-            if (uri.port !in -1..65535) return null
-            uri.toASCIIString()
-        } catch (_: java.net.URISyntaxException) {
-            null
-        } catch (_: IllegalArgumentException) {
-            null
-        }
-    }
+    fun rawInput(raw: String): String? = raw.trim().takeIf { it.isNotEmpty() }
 }
