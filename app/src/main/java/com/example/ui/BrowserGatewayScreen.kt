@@ -222,6 +222,34 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+
+// Desktop viewport scripts are browser presentation state, not privacy-engine behavior.
+private val browserDesktopViewportScriptHandlers =
+    java.util.Collections.synchronizedMap(
+        java.util.WeakHashMap<android.webkit.WebView, androidx.webkit.ScriptHandler>()
+    )
+
+private fun installBrowserDesktopViewportAtDocumentStart(
+    webView: android.webkit.WebView,
+    isDesktop: Boolean
+) {
+    try {
+        browserDesktopViewportScriptHandlers.remove(webView)?.remove()
+        if (!androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.DOCUMENT_START_SCRIPT
+            )
+        ) return
+        val handler = androidx.webkit.WebViewCompat.addDocumentStartJavaScript(
+            webView,
+            getBrowserDesktopViewportScript(isDesktop),
+            setOf("*")
+        )
+        browserDesktopViewportScriptHandlers[webView] = handler
+    } catch (_: Throwable) {
+        // onPageFinished applies the same viewport script as a compatibility fallback.
+    }
+}
+
 import coil.compose.AsyncImage
 
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1195,6 +1223,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         webViewInstance?.let { wv ->
             // Replace the document-start script before reloading so the next document
             // cannot inherit a script compiled with the previous desktop/mobile setting.
+            installBrowserDesktopViewportAtDocumentStart(wv, newMode)
             KaspaPrivacyEngine.installPrivacyShieldAtDocumentStart(
                 webView = wv,
                 isDesktop = newMode,
@@ -2690,6 +2719,10 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                             }
 
                             // Install a replaceable document-start script tied to the persisted mode.
+                            installBrowserDesktopViewportAtDocumentStart(
+                                this,
+                                viewModel.desktopModeEnabled.value
+                            )
                             KaspaPrivacyEngine.installPrivacyShieldAtDocumentStart(
                                 webView = this,
                                 isDesktop = viewModel.desktopModeEnabled.value,
@@ -3533,15 +3566,10 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             desktopModeForPage,
                                             defaultDeviceUa
                                         )
-                                        if (desktopModeForPage) {
-                                            view.evaluateJavascript(
-                                                getBrowserDesktopViewportScript(
-                                                    isDesktop = true,
-                                                    baseUa = defaultDeviceUa
-                                                ),
-                                                null
-                                            )
-                                        }
+                                        view.evaluateJavascript(
+                                            getBrowserDesktopViewportScript(isDesktop = desktopModeForPage),
+                                            null
+                                        )
                                     }
                                     val finishedHost = url?.let { KaspaPrivacyEngine.extractHostFast(url) }
                                     val isChallengeHost = finishedHost != null && challengeCookieHosts.contains(finishedHost)
