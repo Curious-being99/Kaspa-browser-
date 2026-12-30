@@ -33,6 +33,9 @@ for required in \
   pkg/ui/android/host/native_activity.c \
   pkg/ui/android/host/view_jni.inc \
   pkg/ui/android/host/android_renderer.h \
+  pkg/ui/android/host/font_assets.h \
+  pkg/ui/android/host/image_store.h \
+  pkg/ui/android/host/a11y_announce.h \
   pkg/ui/android/host/vulkan_android.c \
   pkg/ui/android/host/vulkan_android.h \
   pkg/ui/android/host/vulkan_text_android.c \
@@ -48,7 +51,8 @@ for required in \
   pkg/ui/ui_host_abi_gen.h \
   pkg/ui/ui_clips.h \
   pkg/ui/ui_icons.h \
-  pkg/ui/mac/ui_types.h  test -s "${PACKAGE}/${required}" || {
+  pkg/ui/mac/ui_types.h; do
+  test -s "${PACKAGE}/${required}" || {
     echo "::error::Pinned Blood Android source is missing: ${required}"
     exit 1
   }
