@@ -651,42 +651,13 @@ object KaspaPrivacyEngine {
         baseMeta: androidx.webkit.UserAgentMetadata,
         isDesktop: Boolean
     ): androidx.webkit.UserAgentMetadata {
-        val cleanedBrands = baseMeta.brandVersionList.map { bv ->
-            if (bv.brand.contains("Android WebView", ignoreCase = true)) {
-                androidx.webkit.UserAgentMetadata.BrandVersion.Builder()
-                    .setBrand("Google Chrome")
-                    .setMajorVersion(bv.majorVersion)
-                    .setFullVersion(bv.fullVersion)
-                    .build()
-            } else {
-                bv
-            }
-        }
+        // Desktop mode changes the site-facing layout preference, not the device.
+        // Keep Chromium's real WebView brand, Android platform, model and CPU metadata.
+        // Spoofing these as Linux/x86/Google Chrome creates contradictory signals
+        // (desktop UA versus fabricated hardware metadata) for security-sensitive sites.
         val builder = androidx.webkit.UserAgentMetadata.Builder(baseMeta)
-        if (cleanedBrands.isNotEmpty()) {
-            builder.setBrandVersionList(cleanedBrands)
-        }
-        val supportsFormFactors = try {
-            androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.USER_AGENT_METADATA_FORM_FACTORS
-            )
-        } catch (_: Throwable) {
-            false
-        }
         if (isDesktop) {
-            builder
-                .setPlatform("Linux")
-                .setPlatformVersion("")
-                .setModel("")
-                .setMobile(false)
-                .setArchitecture("x86")
-                .setBitness(64)
-                .setWow64(false)
-            if (supportsFormFactors) {
-                runCatching {
-                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_DESKTOP))
-                }
-            }
+            builder.setMobile(false)
         } else {
             val baseIsAndroid = baseMeta.platform.equals("Android", ignoreCase = true)
             val mobilePlatformVersion = (if (baseIsAndroid) baseMeta.platformVersion else null)
@@ -695,21 +666,12 @@ object KaspaPrivacyEngine {
             val mobileModel = (if (baseIsAndroid) baseMeta.model else null)
                 ?.takeIf { it.isNotBlank() }
                 ?: android.os.Build.MODEL.orEmpty()
-            val mobileArch = if (baseIsAndroid) baseMeta.architecture else ""
-            val mobileBitness = if (baseIsAndroid) baseMeta.bitness else 0
             builder
                 .setPlatform("Android")
                 .setPlatformVersion(mobilePlatformVersion)
                 .setModel(mobileModel)
                 .setMobile(true)
-                .setArchitecture(mobileArch)
-                .setBitness(mobileBitness)
                 .setWow64(false)
-            if (supportsFormFactors) {
-                runCatching {
-                    builder.setFormFactors(listOf(androidx.webkit.UserAgentMetadata.FORM_FACTOR_MOBILE))
-                }
-            }
         }
         return builder.build()
     }
