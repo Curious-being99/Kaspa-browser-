@@ -59,13 +59,21 @@ pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
 BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER
 fi
 
-# Native linker inputs must be owned by this application package. Blood rejects
-# C source paths that enter the nested pkg/ui dependency directory. Keep the
-# dependency tree intact for Blood imports, and mirror it under native/ui so
-# relative C includes resolve without linking through a nested package path.
-rm -rf "${PACKAGE}/native"
-mkdir -p "${PACKAGE}/native"
-cp -a "${PACKAGE}/pkg/ui" "${PACKAGE}/native/ui"
+# Stage only the Android C23 host and the exact headers it includes into
+# this application package. Blood rejects native linker inputs beneath pkg/ui
+# (a nested dependency package), so do not point c_sources at pkg/ui or mirror
+# the whole UI package. Preserve upstream relative include paths:
+# android/host/../AndroidApp.h and android/host/../../ui_*.h.
+rm -rf "${PACKAGE}/android_host"
+mkdir -p "${PACKAGE}/android_host/android"
+cp -a "${PACKAGE}/pkg/ui/android/host" "${PACKAGE}/android_host/android/host"
+cp "${PACKAGE}/pkg/ui/android/AndroidApp.h" "${PACKAGE}/android_host/android/AndroidApp.h"
+for header in ui_clips.h ui_icons.h ui_host_abi.h ui_host_abi_gen.h ui_ime.h; do
+  test -s "${PACKAGE}/pkg/ui/${header}"
+  cp "${PACKAGE}/pkg/ui/${header}" "${PACKAGE}/android_host/${header}"
+done
+mkdir -p "${PACKAGE}/android_host/mac"
+cp "${PACKAGE}/pkg/ui/mac/ui_types.h" "${PACKAGE}/android_host/mac/ui_types.h"
 
 # Official BloodView and native editor classes are generated under build/ and
 # are never committed as copied third-party source.
