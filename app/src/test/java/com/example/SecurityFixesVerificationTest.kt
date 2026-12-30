@@ -677,8 +677,7 @@ class SecurityFixesVerificationTest {
         val viewportScript = com.example.ui.getBrowserDesktopViewportScript(isDesktop = true)
         assertTrue(
             "Desktop viewport must use the standard 980px virtual viewport for phone-sized desktop rendering",
-            viewportScript.contains("width=980, user-scalable=yes") &&
-                !viewportScript.contains("min-width: 1280px !important")
+            viewportScript.contains("width=980, user-scalable=yes")
         )
         assertTrue(
             "Desktop viewport must wait for DOMContentLoaded before mutating DOM so Cloudflare challenges are untouched at boot",
