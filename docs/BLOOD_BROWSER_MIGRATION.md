@@ -63,3 +63,69 @@ After the state module passes Blood checks:
 ## Rollout
 
 Keep the Blood backend disabled by default until parity and device testing pass. Enable it behind an internal feature flag, then expand only after regression evidence. Never delete the Kotlin fallback as part of the initial migration.
+
+## Pinned BloodView API and Android artifact verification
+
+The Android UI integration is pinned to the Blood language/toolchain repository
+`anomalyco/blood`, commit
+`287764dca0fb63be83deeb61bfc2c147a5060112` (Blood v0.0.27). This is not
+the separate `context-dot-dev/blood-browser` headless automation project.
+
+At that exact upstream commit:
+
+- The official Java class is
+  `pkg/ui/android/java/org/bloodlang/ui/BloodView.java`.
+- Its class is public and it exposes public constructors
+  `BloodView(Context)`, `BloodView(Context, Blending)`, and
+  `BloodView(Context, Blending, SurfaceMode)`.
+- The class is a `FrameLayout` containing a `SurfaceView` and the official
+  `BloodEditor`; its native methods are registered by the upstream Android
+  JNI host through `blood_android_register_view`.
+- The Android target is `aarch64-unknown-linux-android28`, built as a
+  `cdylib` for arm64-v8a with Android NDK API 28 or newer. This target does
+  not establish support for armeabi-v7a or x86_64.
+- The project build script's intended output filename is
+  `libkazium_blood_browser.so`. The expected Kotlin lookup location is
+  `ApplicationInfo.nativeLibraryDir/libkazium_blood_browser.so`.
+
+The Kotlin host's reflective class name and Context constructor match the
+pinned upstream Java API. However, this is API/source verification only; it
+does not prove that the native library builds, loads, renders, or starts on a
+device.
+
+### Artifact packaging blocker
+
+Before wiring the host into the browser screen, Gradle must build the pinned
+Blood package after staging its upstream sources and package the resulting
+`libkazium_blood_browser.so` into the APK's `arm64-v8a` native-library
+directory. The current app Gradle configuration replaces the JNI source
+directory with the generated Rust signer directory; the Blood build script is
+not yet connected to that packaging pipeline. Therefore the Kotlin
+`nativeLibraryDir` availability check currently cannot be treated as proof
+that the Blood artifact is present in the APK.
+
+Add a dedicated, explicit `buildBloodAndroid` task and make the APK packaging
+task depend on it only after the pinned Blood build passes. Keep the output in
+the generated JNI directory; do not add checked-in native binaries and do not
+alter the Rust signer build or ABI outputs.
+
+### Navigation bridge contract
+
+The existing browser ViewModel already owns URL and search-query interpretation
+through `DecentralViewModel.onUserSubmitUrl(rawUrl)`. The Blood host must pass
+the user's raw, trimmed address-bar text to that method rather than pre-
+normalizing it to an HTTP(S) URL. This preserves the browser's existing search
+engine, special command, desktop-mode conversion, tab routing, and URL policy.
+
+The final host callback should be supplied by the existing screen as
+`{ rawInput -> viewModel.onUserSubmitUrl(rawInput) }`. Do not add a second
+WebView, navigate directly from Blood, or change the existing WebView,
+desktop/mobile mode, User-Agent, viewport, Cloudflare/CAPTCHA, cookie, or
+storage code.
+
+Do not mount the Blood host or claim runtime verification until the native
+artifact is packaged and the exact APK is tested on an Android 9 (API 28) or
+newer device/emulator. Device verification must include successful native
+library loading, BloodView construction/rendering, address submission through
+the existing ViewModel path, and a regression check of the existing browser
+navigation and desktop-mode behaviour.
