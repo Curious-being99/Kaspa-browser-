@@ -946,7 +946,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 host.attachKazviewCoordinator(
                     viewModel.webViewTabManager,
                     { latestBloodActiveTabId.value },
-                    { viewModel.requestColdTabHibernation() }
+                    { complete -> viewModel.requestColdTabHibernation(onComplete = complete) }
                 )
             }
         } else null
