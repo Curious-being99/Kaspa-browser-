@@ -3098,6 +3098,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     }
 
                                     var tempCleanedUp = false
+                                    var preserveOAuthPopup = false
                                     var tempWebViewRef: WebView? = null
                                     fun destroyTempWebView() {
                                         if (tempCleanedUp) return
@@ -3113,6 +3114,36 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                 wv.destroy()
                                             } catch (_: Throwable) {}
                                         }
+                                    }
+
+                                    fun isOAuthPopupPage(rawUrl: String?): Boolean {
+                                        if (rawUrl.isNullOrBlank()) return false
+                                        val uri = runCatching { android.net.Uri.parse(rawUrl) }.getOrNull() ?: return false
+                                        val host = uri.host?.lowercase() ?: return false
+                                        return host == "accounts.google.com" ||
+                                            host.endsWith(".accounts.google.com") ||
+                                            host == "oauth2.googleapis.com" ||
+                                            host == "login.x.com" ||
+                                            host == "api.x.com" ||
+                                            host == "x.com" ||
+                                            host.endsWith(".x.com") ||
+                                            host == "twitter.com" ||
+                                            host.endsWith(".twitter.com")
+                                    }
+
+                                    fun showOAuthPopup(wv: WebView) {
+                                        val parent = view.parent as? ViewGroup ?: return
+                                        if (wv.parent == null) {
+                                            parent.addView(
+                                                wv,
+                                                ViewGroup.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            )
+                                        }
+                                        wv.bringToFront()
+                                        wv.requestFocus()
                                     }
 
                                     fun handleTargetUrl(wv: WebView?, target: String, gesture: Boolean): Boolean {
@@ -3198,12 +3229,26 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                     }
                                                 }
                                                 val target = url ?: return
+                                                if (isOAuthPopupPage(target)) {
+                                                    preserveOAuthPopup = true
+                                                    wv?.let { showOAuthPopup(it) }
+                                                    return
+                                                }
+                                                if (preserveOAuthPopup) return
                                                 handleTargetUrl(wv, target, isUserGesture)
+                                            }
+
+                                            override fun onPageFinished(wv: WebView?, url: String?) {
+                                                super.onPageFinished(wv, url)
+                                                if (preserveOAuthPopup && wv != null) showOAuthPopup(wv)
                                             }
 
                                             override fun shouldOverrideUrlLoading(wv: WebView?, request: WebResourceRequest?): Boolean {
                                                 val target = request?.url?.toString() ?: return false
                                                 val gesture = request?.hasGesture() ?: isUserGesture
+                                                if (preserveOAuthPopup && (target.startsWith("https://", true) || target.startsWith("http://", true))) {
+                                                    return false
+                                                }
                                                 val intercepted = handleDeepLinkOrNavigate(view, target, gesture)
                                                 if (!intercepted) {
                                                     handleTargetUrl(wv, target, gesture)
@@ -3216,6 +3261,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             @Deprecated("Deprecated in Java")
                                             override fun shouldOverrideUrlLoading(wv: WebView?, url: String?): Boolean {
                                                 val target = url ?: return false
+                                                if (preserveOAuthPopup && (target.startsWith("https://", true) || target.startsWith("http://", true))) {
+                                                    return false
+                                                }
                                                 val intercepted = handleDeepLinkOrNavigate(view, target, isUserGesture)
                                                 if (!intercepted) {
                                                     handleTargetUrl(wv, target, isUserGesture)
@@ -3227,11 +3275,20 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         }
                                     }
                                     tempWebViewRef = tempWebView
+                                    tempWebView.webChromeClient = object : WebChromeClient() {
+                                        override fun onCloseWindow(window: WebView?) {
+                                            destroyTempWebView()
+                                        }
+                                    }
                                     val transport = resultMsg.obj as? WebView.WebViewTransport
                                     if (transport != null) {
                                         transport.webView = tempWebView
                                         resultMsg.sendToTarget()
-                                        view.postDelayed({ destroyTempWebView() }, 45_000L)
+                                        // Ordinary popups retain the existing short lifetime. OAuth popups
+                                        // stay alive until the provider closes the window or the user closes it.
+                                        view.postDelayed({
+                                            if (!preserveOAuthPopup) destroyTempWebView()
+                                        }, 45_000L)
                                         return true
                                     }
                                     destroyTempWebView()
