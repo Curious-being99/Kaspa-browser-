@@ -1,37 +1,103 @@
 namespace browser_core
 
-/// Blood-owned logical browser session state.
-///
-/// These values are the browser application's canonical tab selection and
-/// collection state. During the migration, the Android adapter may report
-/// platform observations (for example, whether a renderer-backed tab exists),
-/// but it must not become the owner of browser policy or duplicate this state.
-/// Rendering objects, Android Views, and platform handles are deliberately not
-/// stored in this model.
-@derive(Copy)
+/// Blood-owned browser session and logical tab state.
+/// Android may own renderer objects, but it does not own this state machine.
+@derive(Copy, std.Storable)
 pub struct BrowserState {
+    pub session_id: u64,
+    pub next_request_id: u64,
+    pub pending_request_id: u64,
+    pub navigation_phase: u64,
     pub active_tab_id: u64,
     pub tab_count: u64,
     pub has_active_tab: bool,
 }
 
-/// Construct the empty browser state.
-pub fn initial_state() -> BrowserState {
+/// Start a fresh in-memory session. The caller supplies a runtime-unique ID.
+pub fn initial_state(session_id: u64) -> BrowserState {
     BrowserState {
-        active_tab_id: 0,
-        tab_count: 0,
-        has_active_tab: false,
+        session_id,
+        next_request_id: 1,
+        pending_request_id: 0,
+        navigation_phase: 0,
+        active_tab_id: 1,
+        tab_count: 1,
+        has_active_tab: true,
     }
 }
 
-/// Record a tab after the active rendering backend confirms creation.
-///
-/// A zero identifier or zero count is rejected by preserving the prior state.
+/// Create a request identity and navigation intent inside Blood.
+pub fn make_navigation_request(
+    state: BrowserState,
+    target_kind: u64,
+    user_gesture: bool,
+) -> NavigationRequest {
+    NavigationRequest {
+        identity: RequestIdentity {
+            request_id: state.next_request_id,
+            session_id: state.session_id,
+            tab_id: state.active_tab_id,
+            sequence: state.next_request_id,
+        },
+        target_kind,
+        replace_history_entry: false,
+        user_gesture,
+    }
+}
+
+/// Accept a navigation only when it belongs to this live session and active tab.
+pub fn navigation_requested(state: BrowserState, request: NavigationRequest) -> BrowserState {
+    if !valid_navigation_request(request)
+        || request.identity.session_id != state.session_id
+        || request.identity.tab_id != state.active_tab_id
+        || request.identity.request_id != state.next_request_id
+    {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id + 1,
+            pending_request_id: request.identity.request_id,
+            navigation_phase: 1,
+            active_tab_id: state.active_tab_id,
+            tab_count: state.tab_count,
+            has_active_tab: state.has_active_tab,
+        }
+    }
+}
+
+/// Apply a renderer-reported navigation event only if it matches the pending
+/// Blood request. Stale callbacks from previous navigations/sessions are ignored.
+pub fn navigation_event_received(state: BrowserState, event: NavigationEvent) -> BrowserState {
+    if !valid_navigation_event(event)
+        || event.identity.session_id != state.session_id
+        || event.identity.tab_id != state.active_tab_id
+        || event.identity.request_id != state.pending_request_id
+    {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: if event.phase >= 3 { 0 } else { state.pending_request_id },
+            navigation_phase: event.phase,
+            active_tab_id: state.active_tab_id,
+            tab_count: state.tab_count,
+            has_active_tab: state.has_active_tab,
+        }
+    }
+}
+
+/// Apply a renderer-confirmed tab creation to Blood's canonical logical state.
 pub fn tab_opened(state: BrowserState, new_tab_id: u64, new_count: u64) -> BrowserState {
     if new_tab_id == 0 || new_count == 0 {
         state
     } else {
         BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
             active_tab_id: new_tab_id,
             tab_count: new_count,
             has_active_tab: true,
@@ -39,12 +105,16 @@ pub fn tab_opened(state: BrowserState, new_tab_id: u64, new_count: u64) -> Brows
     }
 }
 
-/// Select a tab only after the browser runtime confirms that it exists.
+/// Select a tab only after the renderer registry confirms that it exists.
 pub fn tab_selected(state: BrowserState, tab_id: u64, exists: bool) -> BrowserState {
     if !exists || tab_id == 0 {
         state
     } else {
         BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
             active_tab_id: tab_id,
             tab_count: state.tab_count,
             has_active_tab: true,
@@ -52,31 +122,34 @@ pub fn tab_selected(state: BrowserState, tab_id: u64, exists: bool) -> BrowserSt
     }
 }
 
-/// Apply a close after the browser runtime has completed the close operation.
-///
-/// If the active tab was closed, the runtime supplies the replacement active
-/// ID, or zero when no tabs remain. The count is the resulting logical count.
+/// Apply a renderer-confirmed close. Zero replacement means no remaining tabs.
 pub fn tab_closed(
     state: BrowserState,
     closed_tab_id: u64,
     replacement_tab_id: u64,
     new_count: u64,
 ) -> BrowserState {
-    if state.active_tab_id != closed_tab_id {
+    if closed_tab_id == 0 || new_count > state.tab_count {
+        state
+    } else if state.active_tab_id != closed_tab_id {
         BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: state.pending_request_id,
+            navigation_phase: state.navigation_phase,
             active_tab_id: state.active_tab_id,
             tab_count: new_count,
             has_active_tab: state.has_active_tab && new_count > 0,
         }
     } else {
         BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
             active_tab_id: replacement_tab_id,
             tab_count: new_count,
             has_active_tab: replacement_tab_id != 0 && new_count > 0,
         }
     }
 }
-
-// Transitional boundary: rendering capability observations may still arrive
-// from Android WebView. The browser model and navigation policy belong in Blood;
-// backend-specific handles and calls must remain behind the renderer adapter.
