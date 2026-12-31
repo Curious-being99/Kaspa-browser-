@@ -41,7 +41,17 @@ if [[ ! -x "$LLVM_NM" ]]; then
 fi
 
 "$LLVM_NM" -D --defined-only "$OUTPUT" > "${OUTPUT}.symbols"
-# blood_android_register_view is an internal C helper called by JNI_OnLoad; upstream does not\n# mark it for dynamic export, so verify only the public Blood/JNI entrypoints here.\nfor symbol in ANativeActivity_onCreate JNI_OnLoad blood_android_open blood_android_close blood_android_event blood_android_snapshot; do
+# blood_android_register_view is an internal C helper called by JNI_OnLoad; upstream does not
+# mark it for dynamic export, so verify only the public Blood/JNI entrypoints here.
+symbols=(
+  ANativeActivity_onCreate
+  JNI_OnLoad
+  blood_android_open
+  blood_android_close
+  blood_android_event
+  blood_android_snapshot
+)
+for symbol in "${symbols[@]}"; do
   if ! grep -Eq "[[:space:]]${symbol}$" "${OUTPUT}.symbols"; then
     echo "::error::Blood Android library is missing required export: $symbol" >&2
     cat "${OUTPUT}.symbols" >&2
