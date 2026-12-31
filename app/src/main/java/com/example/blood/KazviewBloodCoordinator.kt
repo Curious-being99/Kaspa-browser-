@@ -23,10 +23,16 @@ internal class KazviewBloodCoordinator(
 
     @Volatile private var tabManager: BrowserTabWebViewManager? = null
     @Volatile private var activeTabId: (() -> String?)? = null
+    @Volatile private var requestHibernation: (() -> Unit)? = null
 
-    fun attachTabs(manager: BrowserTabWebViewManager, activeTabProvider: () -> String?) {
+    fun attachTabs(
+        manager: BrowserTabWebViewManager,
+        activeTabProvider: () -> String?,
+        onHibernationRequested: () -> Unit
+    ) {
         tabManager = manager
         activeTabId = activeTabProvider
+        requestHibernation = onHibernationRequested
         publishSnapshot()
     }
 
@@ -199,9 +205,13 @@ internal class KazviewBloodCoordinator(
                     if (exists) tabManager?.destroyTab(tabId, reason)
                     exists
                 }
-                // Hibernation requires the ViewModel's tab-state persistence callback.
-                // Reject rather than destroy a tab without atomically saving its state.
-                CMD_HIBERNATE_COLD_TABS -> false
+                // The ViewModel captures on the UI thread, commits all tab rows
+                // in one Room transaction, then destroys only unchanged WebViews.
+                CMD_HIBERNATE_COLD_TABS -> {
+                    val callback = requestHibernation ?: return false
+                    callback()
+                    true
+                }
                 else -> return false
             }
         } catch (_: Throwable) {
