@@ -103,7 +103,7 @@ priv struct ShortcutInput {
     url: str
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct HomePreferences {
     shortcuts_visible: bool
     news_visible: bool
@@ -211,6 +211,7 @@ priv fn read_u64(data: [u8], at: u64) -> u64 {
 
 /// Stable FNV-1a mapping for the lifetime of the protocol. Snapshot
 /// validation rejects collisions across the complete renderer tab list.
+@overflow(wrap)
 priv fn logical_tab_id(raw: str) -> u64 {
     let bytes = std.bytes.of_str(raw)
     let value = 14695981039346656037u64
