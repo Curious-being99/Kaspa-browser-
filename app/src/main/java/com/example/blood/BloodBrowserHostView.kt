@@ -19,6 +19,11 @@ class BloodBrowserHostView private constructor(
 ) : FrameLayout(context) {
 
     init {
+        // Stable child identity lets Android restore BloodView's own saved
+        // snapshot across host recreation; BloodView handles renderer teardown.
+        if (bloodView.id == View.NO_ID) bloodView.id = View.generateViewId()
+        isSaveEnabled = true
+        setSaveFromParentEnabled(true)
         addView(bloodView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
@@ -29,9 +34,10 @@ class BloodBrowserHostView private constructor(
     /** Attach the existing tab registry; this does not create or reconfigure WebViews. */
     fun attachKazviewCoordinator(
         manager: com.example.util.BrowserTabWebViewManager,
-        activeTabProvider: () -> String?
+        activeTabProvider: () -> String?,
+        onHibernationRequested: () -> Unit
     ) {
-        kazviewCoordinator.attachTabs(manager, activeTabProvider)
+        kazviewCoordinator.attachTabs(manager, activeTabProvider, onHibernationRequested)
     }
 
     fun publishKazviewState(): Boolean = kazviewCoordinator.publishSnapshot()
