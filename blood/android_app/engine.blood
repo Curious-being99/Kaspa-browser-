@@ -207,6 +207,45 @@ pub fn kazview_configuration_is_safe(config: KazviewConfiguration) -> bool {
     !config.accept_third_party_cookies_by_default
 }
 
+
+/// Stable command IDs shared with KazviewBloodCoordinator.kt.
+pub const KAZVIEW_PROTOCOL_VERSION: u32 = 1u32
+pub const KAZVIEW_CMD_REFRESH_STATUS: u32 = 1001u32
+pub const KAZVIEW_CMD_WARM_UP: u32 = 1002u32
+pub const KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS: u32 = 1003u32
+pub const KAZVIEW_CMD_PREPARE_STANDBY: u32 = 1004u32
+pub const KAZVIEW_CMD_EVICT_STANDBY: u32 = 1006u32
+pub const KAZVIEW_CMD_PRECONNECT: u32 = 1007u32
+pub const KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD: u32 = 1008u32
+pub const KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK: u32 = 1009u32
+pub const KAZVIEW_CMD_CLEAR_SITE_DATA: u32 = 1010u32
+pub const KAZVIEW_CMD_OPEN_CUSTOM_TAB: u32 = 1011u32
+pub const KAZVIEW_CMD_PAUSE_TAB: u32 = 1012u32
+pub const KAZVIEW_CMD_RESUME_TAB: u32 = 1013u32
+pub const KAZVIEW_CMD_HIBERNATE_COLD_TABS: u32 = 1014u32
+pub const KAZVIEW_CMD_SAVE_TAB_STATE: u32 = 1015u32
+pub const KAZVIEW_CMD_DESTROY_TAB: u32 = 1016u32
+
+pub struct KazviewProtocolEnvelope {
+    pub protocol_version: u32,
+    pub tab_id: str,
+    pub profile_id: str,
+    pub privacy_mode: bool,
+    pub url: str,
+    pub reason: str,
+}
+
+pub fn kazview_protocol_envelope(tab_id: str, url: str) -> KazviewProtocolEnvelope {
+    KazviewProtocolEnvelope {
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        tab_id,
+        profile_id: "default",
+        privacy_mode: false,
+        url,
+        reason: "Blood coordinator request",
+    }
+}
+
 /// Coordinator requests are intent only. The Android adapter validates and
 /// executes them against the existing WebView/WebKit APIs.
 pub const KAZVIEW_CMD_REFRESH_STATUS: u32 = 1u32
