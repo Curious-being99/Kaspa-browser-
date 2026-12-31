@@ -90,6 +90,12 @@ priv struct ShortcutInput {
     url: str
 }
 
+@derive(std.Json)
+priv struct HomePreferences {
+    shortcuts_visible: bool
+    news_visible: bool
+}
+
 @derive(std.Storable, std.Json)
 pub struct NewsItem {
     pub title: str
@@ -597,7 +603,7 @@ pub fn event(
             match decoded {
                 .Some(json) => {
                     let parsed: Option<(bool, bool)> = try {
-                        let prefs = std.json.decode<struct { shortcuts_visible: bool, news_visible: bool }>(json)?
+                        let prefs = std.json.decode<HomePreferences>(json)?
                         .Some((prefs.shortcuts_visible, prefs.news_visible))
                     } catch { std.json.Bad { .. } => .None }
                     match parsed {
