@@ -37,7 +37,15 @@ if [[ -z "$BLOOD" ]]; then
   TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blood-${BLOOD_VERSION_REQUIRED}.XXXXXX")"
   trap 'rm -rf "$TEMP_DIR"' EXIT
   curl --proto '=https' --tlsv1.2 -fL "$URL" -o "$TEMP_DIR/$ARCHIVE"
-  printf '%s  %s\\n' "$BLOOD_SHA256" "$TEMP_DIR/$ARCHIVE" | sha256sum --check --status
+  if [[ ! -s "$TEMP_DIR/$ARCHIVE" ]]; then
+    echo "::error::Blood archive download is missing or empty: $TEMP_DIR/$ARCHIVE" >&2
+    exit 1
+  fi
+  ACTUAL_SHA256="$(sha256sum "$TEMP_DIR/$ARCHIVE" | cut -d " " -f 1)"
+  if [[ "$ACTUAL_SHA256" != "$BLOOD_SHA256" ]]; then
+    echo "::error::Blood archive SHA-256 mismatch: expected $BLOOD_SHA256, got $ACTUAL_SHA256" >&2
+    exit 1
+  fi
   mkdir -p "$TEMP_DIR/extracted" "$HOME/.blood"
   tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/extracted"
   BOOTSTRAPPED_BLOOD="$(find "$TEMP_DIR/extracted" -type f -name blood -perm -u+x -print -quit)"
