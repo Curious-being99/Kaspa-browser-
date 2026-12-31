@@ -69,7 +69,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
 
 impl ui.App<Msg> for BrowserModel {
     fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
-    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = on(mut model, move msg.clone(), move cmds) }
+    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) { cmds = on(mut model, move msg.clone(), move cmds) }
 }
 
 extern service Bridge {
