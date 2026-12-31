@@ -207,3 +207,47 @@ Do not mark the migration complete until all of these pass:
 7. Regression tests confirm the existing wallet, desktop-mode viewport, User-Agent, Cloudflare/Turnstile, cookies and IndexedDB behaviour is unchanged.
 
 Until these gates pass, describe this as a successful Blood Android build with a partial browser-chrome integration, not a completed Blood browser migration. The wallet implementation and existing WebView configuration remain protected and out of scope.
+
+
+## Kazview coordinator contract port — 2026-12-31
+
+The first coordinator-model increment adds `blood/android_app/engine.blood`
+and `blood/android_app/engine_tests.blood`.
+
+### What is now represented in Blood
+
+- The current `KaspaWebViewConfigurator.applyWebSettings` defaults, including
+  JavaScript/DOM storage, safe browsing request, mixed-content blocking,
+  file/content access restrictions, cookie defaults and WebAuthn request.
+- Kazview WebKit policy: BFCache request and limits (6 pages / 300 seconds),
+  forward-entry retention, speculative prerender, offscreen pre-raster,
+  attribution suppression and empty Requested-With allowlist request.
+- ServiceWorker security defaults.
+- Coordinator runtime capability flags, host-reported applied status, metrics,
+  tab/page state and typed coordinator request identifiers.
+- Bounded renderer policies: one standby WebView, 60-second preconnect cooldown,
+  512-KiB saved state and six live WebViews.
+- Tests for security invariants and the preserved defaults.
+
+### Important correctness boundary
+
+This is the Blood-side contract/model, not yet the complete coordinator
+migration. No Android operation is claimed to execute from Blood yet. Kotlin
+remains authoritative and continues to run the existing
+`BrowserEngineManager`, `KaspaWebViewConfigurator`, and
+`BrowserTabWebViewManager`. The next increment must connect a versioned,
+bounded two-way snapshot/event protocol and implement parity for every public
+coordinator operation before switching ownership. Do not delete or bypass the
+Kotlin implementation in this intermediate state.
+
+### Chromium/Blink renderer clarification
+
+Kazview currently uses the installed Android System WebView Chromium/Blink
+renderer; the repository does not contain a privately maintained Chromium
+renderer fork to translate line-for-line into Blood. The renderer itself is a
+large upstream Chromium C++ codebase and platform integration, not the
+Kazview coordinator. Blood must own the coordinator and browser policy, while
+the actual Blink renderer remains the real Android System WebView backend.
+If a standalone Chromium/Blink build is later required, it is a separate
+upstream Chromium/Android build and maintenance project, not a source-language
+port of the coordinator and not a safe replacement for the current WebView.
