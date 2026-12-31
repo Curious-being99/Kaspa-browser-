@@ -628,7 +628,13 @@ pub fn open(snapshot: [u8]) -> u64 {
         .Some(restored) => restored,
         .None => BrowserModel {},
     }
-    model.browser_state = browser_core.restore_legacy_state(std.perf.now_ns(), model.active_tab, model.tab_count)
+    let restored_tab_id = model.active_tab
+    let restored_count = model.tab_count
+    model.browser_state = browser_core.restore_legacy_state(
+        std.perf.now_ns(),
+        restored_tab_id,
+        restored_count,
+    )
     let host = BrowserHost {
         surface: ui.android.Surface.new<Msg>(768u64, .Dark),
         model,
