@@ -89,6 +89,11 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_CUSTOMIZE_BACKGROUND = 16
         const val COMMAND_OFFLINE_GAMES = 17
         const val COMMAND_NETWORK_RADAR = 18
+        const val COMMAND_KASPA_ORG = 19
+        const val COMMAND_BRAID = 20
+        const val COMMAND_KASPA_COM = 21
+        const val COMMAND_KASPA_STREAM = 22
+        const val COMMAND_IGRALABS = 23
         const val COMMAND_KASPAD = 24
         const val COMMAND_KACHAT = 25
         const val COMMAND_KASPLAY = 26
