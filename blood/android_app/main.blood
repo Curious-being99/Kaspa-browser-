@@ -962,7 +962,7 @@ pub fn service_request(
             let state = host.model.service_state
             let (allocated, identity) = browser_core.allocate_service_identity(
                 state.ledger,
-                state.ledger.next_request_id,
+                host.model.browser_state.session_id,
                 host.model.browser_state.active_tab_id,
                 state.ledger.next_request_id,
             )
@@ -981,6 +981,53 @@ pub fn service_request(
             }
             match ledger {
                 .Some(pending) => {
+                    let profile = browser_core.ProfileState {
+                        profile_id: if private_profile { 2u64 } else { 1u64 },
+                        is_private: private_profile,
+                        is_locked: false,
+                        allow_persistent_storage: !private_profile,
+                        allow_history: !private_profile,
+                        allow_downloads: !private_profile,
+                    }
+                    let policy = browser_core.BrowserServicePolicy {
+                        profile,
+                        session_id: host.model.browser_state.session_id,
+                        active_tab_id: host.model.browser_state.active_tab_id,
+                    }
+                    let permitted = if service_kind == 1u64 {
+                        match browser_core.storage_operation(policy, identity.request_id, identity.sequence,
+                            operation as u64, 1u64, 1u64, 1u64, value.len()) {
+                            .Some(request) => browser_core.valid_storage_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 2u64 {
+                        match browser_core.history_operation(policy, identity.request_id, identity.sequence,
+                            operation as u64, 0u64) {
+                            .Some(request) => browser_core.valid_history_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 3u64 {
+                        match browser_core.cookie_operation(policy, identity.request_id, identity.sequence,
+                            1u64, operation as u64, value.len()) {
+                            .Some(request) => browser_core.valid_cookie_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 4u64 {
+                        match browser_core.network_operation(policy, identity.request_id, identity.sequence,
+                            1u64, 1u64, 1u64, value.len(), allow_credentials) {
+                            .Some(request) => browser_core.valid_browser_network_request(request),
+                            .None => false,
+                        }
+                    } else {
+                        match browser_core.resource_operation(policy, identity.request_id, identity.sequence,
+                            identity.tab_id, operation as u64, 0u64, 1u64) {
+                            .Some(request) => browser_core.valid_browser_resource_request(request),
+                            .None => false,
+                        }
+                    }
+                    if !permitted {
+                        return false
+                    }
                     host.model.service_state = browser_core.BrowserServiceState {
                         ledger: pending,
                         data_revision: state.data_revision,
@@ -1005,7 +1052,21 @@ pub fn service_request(
                         private_profile,
                     }
                     let bytes = std.bytes.of_str(std.json.encode(request))
-                    HostBridge.dispatch(1017u32, bytes)
+                    if HostBridge.dispatch(1017u32, bytes) {
+                        true
+                    } else {
+                        match browser_core.accept_service_completion(pending, service_kind, identity) {
+                            .Some(rolled_back) => {
+                                host.model.service_state = browser_core.BrowserServiceState {
+                                    ledger: rolled_back,
+                                    data_revision: state.data_revision,
+                                    last_successful_request_id: state.last_successful_request_id,
+                                }
+                            }
+                            .None => {}
+                        }
+                        false
+                    }
                 }
                 .None => false
             }
