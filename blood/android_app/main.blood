@@ -121,7 +121,7 @@ pub fn event(
             mut host.model,
             ev,
             draw,
-            on,
+            move on,
         )
         if host.model.pending_command != 0u32 {
             if HostBridge.dispatch(host.model.pending_command, host.model.pending_input) {
