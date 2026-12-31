@@ -35,7 +35,7 @@ internal class KazviewBloodCoordinator(
         val manager = tabManager
         val activeId = runCatching { activeTabId?.invoke() }.getOrNull()
         val capabilities = JSONObject().apply {
-            put("async_startup", WebViewFeature.isFeatureSupported(WebViewFeature.STARTUP_FEATURE_SET_DATA_DIRECTORY_SUFFIX))
+            put("async_startup", status.startupDurationMs > 0L)
             put("multi_process", status.isMultiProcess)
             put("webauthn", status.supportsWebAuthn)
             put("document_start_script", status.supportsDocumentStartScript)
@@ -172,7 +172,7 @@ internal class KazviewBloodCoordinator(
                 CMD_SCHEDULE_SPECULATIVE_LOAD -> {
                     val active = webView ?: activeTabId?.invoke()?.let { tabManager?.getWebView(it) }
                     active != null && BrowserEngineManager.scheduleSpeculativePreload(
-                        appContext, url, active, privacyMode
+                        appContext, url, active, allowPrerender = !privacyMode, isPrivacyBlocked = privacyMode
                     )
                 }
                 CMD_CANCEL_SPECULATIVE_WORK -> BrowserEngineManager.cancelSpeculativeWork(reason)
