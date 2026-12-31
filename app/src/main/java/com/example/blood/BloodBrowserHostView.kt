@@ -15,11 +15,34 @@ import java.io.File
 class BloodBrowserHostView private constructor(
     context: Context,
     bloodView: View,
+    private val bloodView: View,
     private var onCommand: (Int, String) -> Unit
 ) : FrameLayout(context) {
 
     init {
         addView(bloodView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    /**
+     * Publish the committed URL from Android's active WebView to Blood's app
+     * thread. BloodView.postEvent copies the payload and serializes delivery.
+     */
+    fun publishBrowserUrl(url: String) {
+        if (url.length > MAX_URL_CHARS) return
+        val bytes = url.toByteArray(Charsets.UTF_8)
+        try {
+            val method = bloodView.javaClass.getMethod(
+                "postEvent",
+                Int::class.javaPrimitiveType,
+                ByteArray::class.java
+            )
+            method.invoke(bloodView, EVENT_BROWSER_URL, bytes)
+        } catch (_: ReflectiveOperationException) {
+            // The native Blood view may be detaching; the next browser state
+            // update will publish the latest URL after it is attached again.
+        } catch (_: SecurityException) {
+            // Keep the Kotlin browser operational if reflection is restricted.
+        }
     }
 
     fun setCommandHandler(handler: (Int, String) -> Unit) {
@@ -52,6 +75,11 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_FORWARD = 3
         const val COMMAND_RELOAD = 4
         const val COMMAND_NEW_TAB = 5
+
+        // Matches the application-defined code in main.blood. BloodView itself
+        // delivers it as ui.android EV_EXTERNAL (wire kind 265).
+        private const val EVENT_BROWSER_URL = 1
+        private const val MAX_URL_CHARS = 16_384
 
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
@@ -89,7 +117,7 @@ class BloodBrowserHostView private constructor(
                 val viewClass = Class.forName(BLOOD_VIEW_CLASS, true, context.classLoader)
                 val constructor = viewClass.getConstructor(Context::class.java)
                 val bloodView = constructor.newInstance(context) as? View ?: return null
-                BloodBrowserHostView(context, bloodView, onCommand)
+                BloodBrowserHostView(context, bloodView, bloodView, onCommand)
             } catch (_: ReflectiveOperationException) {
                 null
             } catch (_: LinkageError) {
