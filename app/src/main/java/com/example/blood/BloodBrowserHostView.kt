@@ -37,7 +37,7 @@ class BloodBrowserHostView private constructor(
     fun attachKazviewCoordinator(
         manager: com.example.util.BrowserTabWebViewManager,
         activeTabProvider: () -> String?,
-        onHibernationRequested: () -> Unit
+        onHibernationRequested: ((Boolean) -> Unit) -> Unit
     ) {
         kazviewCoordinator.attachTabs(manager, activeTabProvider, onHibernationRequested)
     }
