@@ -285,20 +285,42 @@ test "tab state transitions preserve session and request sequence" {
 }
 
 
-test "renderer ready event updates Blood-owned tab state only for current session" {
+test "renderer lifecycle events cannot independently mutate canonical tab state" {
     let initial = initial_state(1234)
     let event = RendererEvent {
         identity: RequestIdentity { request_id: 1, session_id: 1234, tab_id: 9, sequence: 1 },
         phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
     }
-    let updated = renderer_event_received(initial, event, 2)
-    assert updated.active_tab_id == 9
-    assert updated.tab_count == 2
+    let unchanged = renderer_event_received(initial, event, 1)
+    assert unchanged.active_tab_id == initial.active_tab_id
+    assert unchanged.tab_count == initial.tab_count
     let stale = RendererEvent {
         identity: RequestIdentity { request_id: 1, session_id: 9999, tab_id: 10, sequence: 1 },
         phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
     }
-    assert renderer_event_received(updated, stale, 3).active_tab_id == 9
+    assert renderer_event_received(unchanged, stale, 2).active_tab_id == initial.active_tab_id
+}
+
+test "renderer snapshot preserves an in-flight navigation on the same tab" {
+    let initial = initial_state(4321)
+    let request = make_navigation_request(initial, 1, true)
+    let pending = navigation_requested(initial, request)
+    let reconciled = reconcile_tab_snapshot(pending, pending.active_tab_id, 3)
+    assert reconciled.pending_request_id == pending.pending_request_id
+    assert reconciled.navigation_phase == pending.navigation_phase
+    assert reconciled.next_request_id == pending.next_request_id
+    assert reconciled.tab_count == 3
+}
+
+test "renderer snapshot clears pending navigation only when active tab changes" {
+    let initial = initial_state(4322)
+    let request = make_navigation_request(initial, 2, true)
+    let pending = navigation_requested(initial, request)
+    let reconciled = reconcile_tab_snapshot(pending, 9, 2)
+    assert reconciled.active_tab_id == 9
+    assert reconciled.pending_request_id == 0
+    assert reconciled.navigation_phase == 0
+    assert reconciled.next_request_id == pending.next_request_id
 }
 
 test "legacy snapshot restoration retains active tab and count in new session" {
