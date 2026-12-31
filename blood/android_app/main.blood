@@ -138,7 +138,9 @@ priv fn encode_snapshot(model: BrowserModel) -> SnapshotBuffer {
     write_u64(mut bytes, 6u64, model.tab_count)
     write_u64(mut bytes, 14u64, model.active_tab)
     write_u64(mut bytes, 22u64, url.len())
-    let _ = std.slice.copy_bytes(mut bytes[SNAPSHOT_HEADER..needed], url.view_of())
+    for i in 0u64..url.len() {
+        bytes[SNAPSHOT_HEADER + i] = url[i]
+    }
     SnapshotBuffer { bytes, length: needed }
 }
 
@@ -149,7 +151,6 @@ test "browser snapshot round trips state" {
         status: 1u8,
         address: "https://kaspa.org/docs",
     }
-    let bytes: [u8; 128] = [0u8; 128]
     let encoded = encode_snapshot(model)
     let needed = encoded.length
     match decode_snapshot(encoded.bytes[0..needed]) {
