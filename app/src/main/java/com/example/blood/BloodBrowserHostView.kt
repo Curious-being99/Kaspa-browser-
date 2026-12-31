@@ -67,9 +67,16 @@ class BloodBrowserHostView private constructor(
                 val item = source.optJSONObject(index) ?: return raw
                 // Match the original CustomShortcutManager defaults while
                 // retaining every existing, non-empty ID exactly as stored.
-                val storedId = item.optString("id", "").trim()
-                val id = storedId.ifEmpty { java.util.UUID.randomUUID().toString() }
-                val name = item.optString("name", "Shortcut").ifEmpty { "Shortcut" }
+                // The original CustomShortcutManager persists these fields verbatim.
+                // Do not trim or regenerate an existing ID: it is the identity used
+                // by the original long-press/remove flow.
+                val storedId = item.optString("id", "")
+                val id = if (storedId.isBlank()) {
+                    java.util.UUID.randomUUID().toString()
+                } else {
+                    storedId
+                }
+                val name = item.optString("name", "Shortcut")
                 val url = item.optString("url", "https://")
                 if (id.length > 128 || !seenIds.add(id)) return raw
                 if (name.length > 256 || url.length > MAX_URL_CHARS) return raw
