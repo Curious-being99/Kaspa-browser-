@@ -37,7 +37,7 @@ if [[ -z "$BLOOD" ]]; then
   TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blood-${BLOOD_VERSION_REQUIRED}.XXXXXX")"
   trap 'rm -rf "$TEMP_DIR"' EXIT
   curl --proto '=https' --tlsv1.2 -fL "$URL" -o "$TEMP_DIR/$ARCHIVE"
-  printf '%s  %s\n' "$BLOOD_SHA256" "$TEMP_DIR/$ARCHIVE" | sha256sum --check --status
+  printf '%s  %s\\n' "$BLOOD_SHA256" "$TEMP_DIR/$ARCHIVE" | sha256sum --check --status
   mkdir -p "$TEMP_DIR/extracted" "$HOME/.blood"
   tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/extracted"
   BOOTSTRAPPED_BLOOD="$(find "$TEMP_DIR/extracted" -type f -name blood -perm -u+x -print -quit)"
@@ -68,10 +68,51 @@ fi
 
 cd "$PACKAGE"
 "$BLOOD" pkg lock
-# Run the package's native Blood test declarations before checking or emitting the Android library.
-# Navigation normalization tests live in main.blood so the tested implementation and production
-# implementation cannot drift into separate Kotlin/Blood copies.
-"$BLOOD" test
+
+# The app manifest links Android NativeActivity/Vulkan C sources in Ffi.common.
+# Blood's native test runner targets the Linux CI host, so it must not compile
+# those Android-only sources with the host cc (which has no Android NDK headers).
+# Run the unchanged Blood tests from an isolated copy with the same dependencies
+# and FFI symbol declarations, but without the Android-only native link inputs.
+TEST_PACKAGE="$(mktemp -d "${TMPDIR:-/tmp}/kazium-blood-tests.XXXXXX")"
+cleanup() {
+  rm -rf "$TEST_PACKAGE"
+  if [[ -n "${TEMP_DIR:-}" ]]; then rm -rf "$TEMP_DIR"; fi
+}
+trap cleanup EXIT
+cp -a "$PACKAGE/." "$TEST_PACKAGE/"
+cat > "$TEST_PACKAGE/package.blood" <<'BLOOD_TEST_MANIFEST'
+Package {
+    name: "kazium_blood_browser"
+    entry: "kazium_blood_browser.main"
+    toolchain: "0.0.27"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "JNI_OnLoad",
+            "blood_browser_dispatch",
+            "blood_android_register_view",
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "Java_com_example_blood_BloodBrowserHostView_nativeBindHost",
+            "Java_com_example_blood_BloodBrowserHostView_nativeUnbindHost",
+        ]
+    }
+}
+BLOOD_TEST_MANIFEST
+(
+  cd "$TEST_PACKAGE"
+  "$BLOOD" test
+)
+
+# The production package remains untouched and is checked/built with its full
+# Android C23/Vulkan host link configuration and Android NDK target.
+cd "$PACKAGE"
 "$BLOOD" check kazium_blood_browser.main
 "$BLOOD" build kazium_blood_browser.main --emit cdylib --target android-arm64 -o "$OUTPUT"
 test -s "$OUTPUT"
