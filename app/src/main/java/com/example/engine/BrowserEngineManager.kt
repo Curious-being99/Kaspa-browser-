@@ -380,25 +380,38 @@ object BrowserEngineManager {
      * Pre-warms a single standby NestedWebView on idle main thread so Home -> Webpage navigation
      * skips cold WebView inflation. Skipped automatically on low-RAM devices.
      */
-    fun prepareStandbyWebView(context: Context, isIncognito: Boolean = false) {
+    fun prepareStandbyWebView(
+        context: Context,
+        isIncognito: Boolean = false,
+        onReady: ((Boolean) -> Unit)? = null
+    ) {
         val appContext = context.applicationContext ?: context
-        if (isLowRamDevice(appContext)) return
         val prepareTask = Runnable {
-            synchronized(standbyLock) {
-                if (standbyWebView != null && standbyIncognito == isIncognito) return@Runnable
-                evictStandbyWebViewLocked()
-                runCatching {
-                    val wrapper = MutableContextWrapper(appContext)
-                    val wv = com.example.ui.NestedWebView(wrapper)
-                    wv.setBackgroundColor(android.graphics.Color.parseColor("#08090C"))
-                    assignProfileForTab(wv, isIncognito)
-                    standbyWebView = wv
-                    standbyIncognito = isIncognito
-                    _engineStatus.value = _engineStatus.value.copy(standbyRendererReady = true)
-                }.onFailure {
-                    standbyWebView = null
-                    _engineStatus.value = _engineStatus.value.copy(standbyRendererReady = false)
+            var ready = false
+            if (!isLowRamDevice(appContext)) {
+                synchronized(standbyLock) {
+                    if (standbyWebView != null && standbyIncognito == isIncognito) {
+                        ready = true
+                    } else {
+                        evictStandbyWebViewLocked()
+                        runCatching {
+                            val wrapper = MutableContextWrapper(appContext)
+                            val wv = com.example.ui.NestedWebView(wrapper)
+                            wv.setBackgroundColor(android.graphics.Color.parseColor("#08090C"))
+                            assignProfileForTab(wv, isIncognito)
+                            standbyWebView = wv
+                            standbyIncognito = isIncognito
+                            _engineStatus.value = _engineStatus.value.copy(standbyRendererReady = true)
+                            ready = true
+                        }.onFailure {
+                            standbyWebView = null
+                            _engineStatus.value = _engineStatus.value.copy(standbyRendererReady = false)
+                        }
+                    }
                 }
+            }
+            onReady?.let { callback ->
+                runCatching { callback(ready) }
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) {
