@@ -55,9 +55,42 @@ class BloodBrowserHostView private constructor(
      * CustomShortcutManager. Blood owns the shortcut UI/model; Android owns
      * durable storage and returns the canonical persisted snapshot.
      */
-    private fun loadCustomShortcutsJson(): String =
-        context.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
-            .getString(SHORTCUTS_KEY, null) ?: "[]"
+    private fun loadCustomShortcutsJson(): String {
+        val prefs = context.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
+        val raw = prefs.getString(SHORTCUTS_KEY, null) ?: return "[]"
+        return try {
+            val source = org.json.JSONArray(raw)
+            if (source.length() > MAX_CUSTOM_SHORTCUTS) return raw
+            val canonical = org.json.JSONArray()
+            val seenIds = HashSet<String>()
+            for (index in 0 until source.length()) {
+                val item = source.optJSONObject(index) ?: return raw
+                // Match the original CustomShortcutManager defaults while
+                // retaining every existing, non-empty ID exactly as stored.
+                val storedId = item.optString("id", "").trim()
+                val id = storedId.ifEmpty { java.util.UUID.randomUUID().toString() }
+                val name = item.optString("name", "Shortcut").ifEmpty { "Shortcut" }
+                val url = item.optString("url", "https://")
+                if (id.length > 128 || !seenIds.add(id)) return raw
+                if (name.length > 256 || url.length > MAX_URL_CHARS) return raw
+                canonical.put(org.json.JSONObject().apply {
+                    put("id", id)
+                    put("name", name)
+                    put("url", url)
+                })
+            }
+            val normalized = canonical.toString()
+            // Persist only the compatibility migration (missing IDs/defaults).
+            // Existing records and IDs are not reordered or replaced.
+            if (normalized != raw) {
+                prefs.edit().putString(SHORTCUTS_KEY, normalized).commit()
+            }
+            normalized
+        } catch (_: org.json.JSONException) {
+            // Never overwrite unreadable legacy data with an empty list.
+            raw
+        }
+    }
 
     private fun saveCustomShortcutsJson(rawJson: String): Boolean {
         if (rawJson.length > MAX_SHORTCUTS_JSON_CHARS) return false
