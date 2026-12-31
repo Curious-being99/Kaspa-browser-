@@ -7,14 +7,6 @@ on:
       - "docs/BLOOD_BROWSER_MIGRATION.md"
       - "docs/BLOOD_FIRST_BROWSER_ARCHITECTURE.md"
       - ".github/workflows/blood-browser-core.yml"
-  push:
-    branches:
-      - "blood-browser-core-migration"
-    paths:
-      - "blood/**"
-      - "docs/BLOOD_BROWSER_MIGRATION.md"
-      - "docs/BLOOD_FIRST_BROWSER_ARCHITECTURE.md"
-      - ".github/workflows/blood-browser-core.yml"
   workflow_dispatch:
 
 permissions:
