@@ -89,21 +89,31 @@ priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
     })
 }
 
-priv fn write_snapshot(model: BrowserModel, mut out: [u8]) -> u64 {
+priv const SNAPSHOT_CAPACITY: u64 = SNAPSHOT_HEADER + SNAPSHOT_MAX_URL
+
+pub struct SnapshotBuffer {
+    pub bytes: [u8; 16414],
+    pub length: u64,
+}
+
+priv fn encode_snapshot(model: BrowserModel) -> SnapshotBuffer {
+    let bytes: [u8; 16414] = [0u8; 16414]
     let url = std.bytes.of_str(model.address)
     let needed = SNAPSHOT_HEADER + url.len()
-    if url.len() > SNAPSHOT_MAX_URL || out.len() < needed { return needed }
-    out[0] = 75u8
-    out[1] = 90u8
-    out[2] = 66u8
-    out[3] = 49u8
-    out[4] = 1u8
-    out[5] = model.status
-    write_u64(mut out, 6u64, model.tab_count)
-    write_u64(mut out, 14u64, model.active_tab)
-    write_u64(mut out, 22u64, url.len())
-    let _ = std.slice.copy_bytes(mut out[SNAPSHOT_HEADER..needed], url.view_of())
-    needed
+    if url.len() > SNAPSHOT_MAX_URL {
+        return SnapshotBuffer { bytes, length: needed }
+    }
+    bytes[0] = 75u8
+    bytes[1] = 90u8
+    bytes[2] = 66u8
+    bytes[3] = 49u8
+    bytes[4] = 1u8
+    bytes[5] = model.status
+    write_u64(mut bytes, 6u64, model.tab_count)
+    write_u64(mut bytes, 14u64, model.active_tab)
+    write_u64(mut bytes, 22u64, url.len())
+    let _ = std.slice.copy_bytes(mut bytes[SNAPSHOT_HEADER..needed], url.view_of())
+    SnapshotBuffer { bytes, length: needed }
 }
 
 test "browser snapshot round trips state" {
@@ -114,8 +124,9 @@ test "browser snapshot round trips state" {
         address: "https://kaspa.org/docs",
     }
     let bytes: [u8; 128] = [0u8; 128]
-    let needed = write_snapshot(model, mut bytes)
-    match decode_snapshot(bytes[0..needed]) {
+    let encoded = encode_snapshot(model)
+    let needed = encoded.length
+    match decode_snapshot(encoded.bytes[0..needed]) {
         .Some(restored) => {
             assert restored.tab_count == 4u64
             assert restored.active_tab == 3u64
@@ -164,14 +175,14 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
                 "Address or search",
                 model.address,
                 ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: address_style },
-                |value| .AddressChanged(move value),
+                { move value => .AddressChanged(move value) },
             )
             v.button("go", "Go", .Submit)
         }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
             v.text("active_tab", "Active: ${model.active_tab}", ui.StyleId.none())
-            v.spacer("tabs_spacer", 1.0, 1.0)
+            v.space()
             v.button("new_tab", "+ New tab", .NewTab)
         }
     }
@@ -297,12 +308,19 @@ pub fn event(
 
 @export("blood_android_snapshot")
 pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
-    match std.hot.try_with_box_mut<BrowserHost, u64>(handle, |mut host: BrowserHost| -> u64 {
-        write_snapshot(host.model, mut out)
-    }) {
-        .Some(written_or_needed) => written_or_needed,
-        .None => 0u64,
+    let encoded = match std.hot.try_with_box_mut<BrowserHost, SnapshotBuffer>(
+        handle,
+        |mut host: BrowserHost| -> SnapshotBuffer { encode_snapshot(host.model) },
+    ) {
+        .Some(value) => value,
+        .None => return 0u64,
     }
+    if out.len() < encoded.length { return encoded.length }
+    let _ = std.slice.copy_bytes(
+        mut out[0u64..encoded.length],
+        encoded.bytes[0u64..encoded.length].view_of(),
+    )
+    encoded.length
 }
 
 pub fn main() {}
