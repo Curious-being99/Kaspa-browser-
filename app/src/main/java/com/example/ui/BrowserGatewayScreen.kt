@@ -833,6 +833,47 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         focusManager.clearFocus()
                         viewModel.createNewTab()
                     }
+                    com.example.blood.BloodBrowserHostView.COMMAND_WALLET -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_AGENT -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BOOKMARKS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FIND_PAGE -> {
+                        showFindInPage = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DEV_CONSOLE -> {
+                        showProviderDiagnostics = true
+                        refreshProviderDiagnostics()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_SHARE_PAGE -> {
+                        val shareUrl = activeTabId?.let { viewModel.webViewTabManager.getWebView(it)?.url }.orEmpty()
+                        if (shareUrl.isNotBlank()) {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share URL"))
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_ADD_TO_DEVICE -> {
+                        showInstallSheet = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_TRANSLATE_PAGE -> {
+                        showTranslateBar = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_CUSTOMIZE_BACKGROUND -> {
+                        showThemeDialog = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OFFLINE_GAMES -> {
+                        viewModel.onUserSubmitUrl("kaspa://offline-game")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
+                    }
                 }
             }
         } else null
