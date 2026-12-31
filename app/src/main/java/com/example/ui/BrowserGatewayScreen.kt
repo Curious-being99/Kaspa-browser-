@@ -849,6 +849,12 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         showProviderDiagnostics = true
                         refreshProviderDiagnostics()
                     }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DESKTOP_SITE -> {
+                        applyDesktopModeAndReload(!desktopModeEnabled)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_READER_MODE -> {
+                        toggleReaderMode()
+                    }
                     com.example.blood.BloodBrowserHostView.COMMAND_SHARE_PAGE -> {
                         val shareUrl = activeTabId?.let { viewModel.webViewTabManager.getWebView(it)?.url }.orEmpty()
                         if (shareUrl.isNotBlank()) {
