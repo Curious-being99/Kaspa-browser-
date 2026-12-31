@@ -49,7 +49,7 @@ priv fn dispatch(command: u32, input: str, mut model: BrowserModel) {
     model.pending_input = input
 }
 
-priv fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .AddressChanged(value) => { model.address = move value }
         .Submit => {
