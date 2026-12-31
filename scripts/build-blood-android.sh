@@ -6,12 +6,28 @@ PACKAGE="${ROOT}/blood/android_app"
 OUTPUT="${1:?usage: build-blood-android.sh OUTPUT_SO}"
 OUTPUT="$(mkdir -p "$(dirname "$OUTPUT")" && cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
 
-BLOOD="${BLOOD_BIN:-}"
-if [[ -z "$BLOOD" ]]; then
-  BLOOD="$(command -v blood || true)"
+# Prefer an explicit override, then PATH, then the checksum-verified
+# location used by the Android CI workflow. Gradle may launch this task from
+# a daemon whose PATH does not include entries appended through GITHUB_PATH.
+BLOOD_CANDIDATES=()
+if [[ -n "${BLOOD_BIN:-}" ]]; then
+  BLOOD_CANDIDATES+=("$BLOOD_BIN")
 fi
-if [[ -z "$BLOOD" || ! -x "$BLOOD" ]]; then
-  echo "::error::Blood compiler 0.0.27 not found. Install it or set BLOOD_BIN." >&2
+PATH_BLOOD="$(command -v blood || true)"
+if [[ -n "$PATH_BLOOD" ]]; then
+  BLOOD_CANDIDATES+=("$PATH_BLOOD")
+fi
+BLOOD_CANDIDATES+=("$HOME/.blood/blood")
+
+BLOOD=""
+for candidate in "${BLOOD_CANDIDATES[@]}"; do
+  if [[ -x "$candidate" ]]; then
+    BLOOD="$candidate"
+    break
+  fi
+done
+if [[ -z "$BLOOD" ]]; then
+  echo "::error::Blood compiler 0.0.27 not found. Checked BLOOD_BIN, PATH, and $HOME/.blood/blood." >&2
   exit 1
 fi
 
