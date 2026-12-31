@@ -167,3 +167,43 @@ be feature-gated and render Blood chrome only in its reserved toolbar region,
 falling back to the existing Kotlin toolbar if native loading fails. Completion
 requires Blood compiler and Android Gradle builds, APK native-library
 inspection, and Android 9+ runtime tests on an ABI-compatible device/emulator.
+
+## Verified build status and remaining migration work
+
+Status checked against commit `c87c7bc96edf883dfb087b9ff350e6ac815d84f7` on 2026-12-31:
+
+- GitHub Actions Android Build & Release completed successfully.
+- Blood v0.0.27 Android native library was built for `arm64-v8a`.
+- The release workflow verified that `libkazium_blood_browser.so`, the BloodView DEX class, and the Rust signer libraries are packaged in the APK.
+- Release APK signing and signature verification completed successfully.
+- Android unit tests and the Blood Browser Core workflow passed.
+
+A green build proves compilation, packaging, and the workflow's automated checks. It does not prove on-device rendering, lifecycle correctness, or feature parity. Those still require a physical Android 9+ arm64 device or compatible emulator.
+
+### Ownership acceptance matrix
+
+| Component | Intended owner | Current verified state | Remaining work |
+|---|---|---|---|
+| Browser interface | Blood | BloodView is hosted in the browser screen; Blood draws the initial chrome | Complete the full browser workspace and remove remaining Compose-owned browser chrome only after parity tests |
+| Address bar | Blood | Blood address field submits through the JNI adapter to the existing ViewModel | Verify focus, IME, selection, paste, clear, accessibility, and URL/search state round-trip on device |
+| Tab interface | Blood | Blood currently displays tab count/active-tab placeholders and can request New Tab | Implement host-fed tab records, selection, close/reorder, active-tab state, and lifecycle synchronization |
+| Navigation controls | Blood | Blood Back, Forward, Reload, New Tab commands route to the existing Android WebView/ViewModel | Verify disabled states, tab boundaries, loading state, history and error states on device |
+| Browser state model | Blood | A Blood state module and bounded snapshot encoder/decoder exist | Connect real host tab/page state in both directions; version, validate, and test restoration, stale events, and malformed snapshots |
+| Web page rendering | Android System WebView hosted by Android | Existing WebView remains the page renderer | Keep this boundary; regression-test page rendering, desktop mode, Cloudflare/Turnstile, cookies and storage |
+| IndexedDB and cookies | Android WebView | Existing WebView storage and cookie ownership remains unchanged | Regression-test persistence across restart, tab changes, and desktop/mobile mode |
+| Downloads | Blood UI; Android host performs platform download work | Existing download callbacks and DownloadManager flow remain Android-owned | Add Blood-owned download UI/actions and a typed bridge to existing safe Android download handling; preserve settings, URL validation, headers, cookies and user confirmation |
+| Permissions | Blood UI; Android host performs Android permission operations | Existing WebView permission, geolocation and file chooser flows remain Android-owned | Add Blood-owned permission presentation/actions and typed host callbacks; retain origin/resource validation, runtime permission checks, denial and cancellation handling |
+
+### Completion gates
+
+Do not mark the migration complete until all of these pass:
+
+1. Blood owns the visible browser toolbar, address field, tab strip/tab switcher, navigation controls, download UI, and permission-request UI.
+2. Kotlin is a platform adapter only for those surfaces: it supplies authoritative WebView/tab events and executes Android framework operations. It must not draw duplicate browser chrome.
+3. Blood and Android exchange versioned, bounded browser-state messages in both directions. The host remains authoritative for WebView instances, cookies, IndexedDB, downloads and Android permission grants.
+4. The tab UI reflects real tab IDs, titles, URLs, loading state and active-tab selection; tab selection and close operations affect the corresponding existing WebView.
+5. Download and permission actions preserve the existing security checks and user-consent flow. Blood must not bypass origin checks, Android runtime permissions, download settings, or WebView security policy.
+6. Android 9+ arm64 runtime tests verify startup, rendering, input/IME, navigation, tab switching/closing, downloads, permissions, file chooser, app background/foreground, process recreation and native cleanup.
+7. Regression tests confirm the existing wallet, desktop-mode viewport, User-Agent, Cloudflare/Turnstile, cookies and IndexedDB behaviour is unchanged.
+
+Until these gates pass, describe this as a successful Blood Android build with a partial browser-chrome integration, not a completed Blood browser migration. The wallet implementation and existing WebView configuration remain protected and out of scope.
