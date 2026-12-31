@@ -1779,7 +1779,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             )
                                         )
                                     }
-
+                                }
 
                                 if (bloodGoHost != null) {
                                     AndroidView(
