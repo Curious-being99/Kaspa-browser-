@@ -2,7 +2,7 @@ namespace browser_core
 
 /// Blood-owned browser session and logical tab state.
 /// Android may own renderer objects, but it does not own this state machine.
-@derive(Copy, std.Storable)
+@derive(Copy)
 pub struct BrowserState {
     pub session_id: u64,
     pub next_request_id: u64,
