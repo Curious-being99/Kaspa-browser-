@@ -321,6 +321,37 @@ class SecurityFixesVerificationTest {
     }
 
     @Test
+    fun oauthCallbackRedirectsCanLaunchTargetAppWithoutGestureButArbitrarySchemesCannot() {
+        val appContext = RuntimeEnvironment.getApplication()
+        var launched: android.content.Intent? = null
+        val recordingContext = object : android.content.ContextWrapper(appContext) {
+            override fun startActivity(intent: android.content.Intent?) { launched = intent }
+        }
+
+        val callback = "lightermobile://oauth/callback?code=authorization-code&state=abc"
+        val handled = com.example.network.NativeIntentRoutingEngine.routeUrl(
+            recordingContext, callback, hasUserGesture = false
+        ) { fail("OAuth callback must not fall back to browser navigation") }
+        assertTrue("OAuth callback redirect must be routed to the installed app", handled)
+        assertEquals("lightermobile", launched?.data?.scheme)
+        assertEquals("callback", launched?.data?.lastPathSegment)
+
+        launched = null
+        val arbitraryDeepLink = "lightermobile://open/settings?token=not-an-oauth-result"
+        val arbitraryHandled = com.example.network.NativeIntentRoutingEngine.routeUrl(
+            recordingContext, arbitraryDeepLink, hasUserGesture = false
+        ) { fail("Non-OAuth background URI must not be routed") }
+        assertTrue("Untrusted background custom schemes must remain consumed", arbitraryHandled)
+        assertNull("Arbitrary non-gesture URI must not launch another app", launched)
+
+        assertFalse(
+            "Ordinary HTTPS navigation must not be classified as an OAuth callback",
+            com.example.network.NativeIntentRoutingEngine.isOAuthCallbackUri(
+                android.net.Uri.parse("https://example.com/oauth/callback?code=abc")
+            )
+        )
+    }
+    @Test
     fun peerIdGenerationIsWellFormedAndNonDeterministic() {
         val peer1 = CryptoUtils.generatePeerId()
         val peer2 = CryptoUtils.generatePeerId()
