@@ -40,6 +40,18 @@ pub enum Msg {
     AddShortcut
     OpenShortcut(str)
     RemoveShortcut(str)
+    ToggleShortcuts
+    ToggleNews
+    RefreshNews
+    SetNewsFilter(str)
+    OpenNews(str)
+    MenuSettings
+    MenuHistory
+    MenuPasswords
+    MenuPasskeys
+    MenuUpdate
+    MenuTheme
+    MenuQr
 }
 
 /// The Android browser owns URL/search interpretation. Blood only trims
@@ -78,6 +90,33 @@ priv struct ShortcutInput {
     url: str
 }
 
+@derive(std.Storable, std.Json)
+pub struct NewsItem {
+    pub title: str
+    pub desc: str
+    pub url: str
+    pub category: str
+    pub timestamp: str
+    pub author: str
+    pub video_id: str
+    pub duration: str
+    pub image_url: str
+}
+
+priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
+    Shortcut { id: "kaspa-org", name: "Kaspa.org", url: "https://kaspa.org" },
+    Shortcut { id: "braid", name: "Braid", url: "https://app.braidswap.com" },
+    Shortcut { id: "kaspa-com", name: "Kaspa.com", url: "https://kaspa.com" },
+    Shortcut { id: "kaspa-stream", name: "Kaspa.stream", url: "https://kaspa.stream" },
+    Shortcut { id: "igralabs", name: "igralabs.com", url: "https://igralabs.com" },
+    Shortcut { id: "kaskad", name: "Kaskad.live", url: "https://kaskad.live" },
+    Shortcut { id: "kachat", name: "KaChat", url: "https://kachat.app/home/" },
+    Shortcut { id: "kasplay", name: "Kasplay", url: "https://kasplay.fun/" },
+    Shortcut { id: "dotk", name: "Dotk", url: "https://dotk.name/" },
+    Shortcut { id: "kasmap", name: "Kasmap", url: "https://kasmap.org" },
+    Shortcut { id: "kasparocket", name: "KaspaRocket", url: "https://kasparocket.fun" },
+]
+
 pub struct BrowserModel {
     pub tab_count: u64 = 1u64
     pub active_tab: u64 = 1u64
@@ -92,6 +131,10 @@ pub struct BrowserModel {
     pub add_shortcut_open: bool = false
     pub shortcut_name: str = ""
     pub shortcut_url: str = "https://"
+    pub shortcuts_visible: bool = true
+    pub news_visible: bool = true
+    pub news_filter: str = "All"
+    pub news_items: Vec<NewsItem> = []
 }
 
 @derive(std.Storable)
@@ -237,48 +280,75 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
             )
             v.button("go", "Go", .Submit)
         }
-        v.row("kaspa_speed_dial_primary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            v.button("shortcut_kaspa_org", "Kaspa.org", .KaspaOrg)
-            v.button("shortcut_braid", "Braid", .Braid)
-            v.button("shortcut_kaspa_com", "Kaspa.com", .KaspaCom)
-            v.button("shortcut_kaspa_stream", "Kaspa.stream", .KaspaStream)
-            v.button("shortcut_igralabs", "igralabs.com", .IgraLabs)
+        v.row("home_section_controls", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("speed_dial_heading", "SPEED DIAL", ui.StyleId.none())
+            v.space()
+            v.button("toggle_shortcuts", if model.shortcuts_visible { "Hide" } else { "Show" }, .ToggleShortcuts)
         }
-        v.row("kaspa_speed_dial_more", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-            v.button("shortcut_kaskad", "Kaskad.live", .Kaskad)
-            v.button("shortcut_kachat", "KaChat", .KaChat)
-            v.button("shortcut_kasplay", "Kasplay", .Kasplay)
-            v.button("shortcut_dotk", "Dotk", .Dotk)
-            v.button("shortcut_kasmap", "Kasmap", .Kasmap)
-            v.button("shortcut_kasparocket", "KaspaRocket", .KaspaRocket)
-        }
-        // User-created shortcuts are rendered from Android's canonical persisted snapshot.
-        v.col("custom_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
-            for shortcut in model.custom_shortcuts {
-                v.row("custom_shortcut_\${shortcut.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    v.button("open_custom_\${shortcut.id}", shortcut.name, .OpenShortcut(shortcut.url))
-                    v.button("remove_custom_\${shortcut.id}", "×", .RemoveShortcut(shortcut.id))
+        if model.shortcuts_visible {
+            v.scroll("speed_dial_scroll", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.row("kaspa_speed_dial_builtin", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    for item in BUILTIN_SHORTCUTS {
+                        v.button("builtin_\${item.id}", item.name, .OpenShortcut(item.url))
+                    }
+                }
+                v.col("custom_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                    for shortcut in model.custom_shortcuts {
+                        v.row("custom_shortcut_\${shortcut.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.button("open_custom_\${shortcut.id}", shortcut.name, .OpenShortcut(shortcut.url))
+                            v.button("remove_custom_\${shortcut.id}", "×", .RemoveShortcut(shortcut.id))
+                        }
+                    }
+                    v.button("add_custom_shortcut", "+ Add shortcut", .ToggleAddShortcut)
+                    if model.add_shortcut_open {
+                        v.field("custom_shortcut_name", "Shortcut name", model.shortcut_name,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                            { move value => .ShortcutNameChanged(move value) })
+                        v.field("custom_shortcut_url", "https://", model.shortcut_url,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                            { move value => .ShortcutUrlChanged(move value) })
+                        v.row("custom_shortcut_actions", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.button("save_custom_shortcut", "Save", .AddShortcut)
+                            v.button("cancel_custom_shortcut", "Cancel", .ToggleAddShortcut)
+                        }
+                    }
                 }
             }
-            v.button("add_custom_shortcut", "+ Add shortcut", .ToggleAddShortcut)
-            if model.add_shortcut_open {
-                v.field(
-                    "custom_shortcut_name",
-                    "Shortcut name",
-                    model.shortcut_name,
-                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
-                    { move value => .ShortcutNameChanged(move value) },
-                )
-                v.field(
-                    "custom_shortcut_url",
-                    "https://",
-                    model.shortcut_url,
-                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
-                    { move value => .ShortcutUrlChanged(move value) },
-                )
-                v.row("custom_shortcut_actions", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
-                    v.button("save_custom_shortcut", "Save", .AddShortcut)
-                    v.button("cancel_custom_shortcut", "Cancel", .ToggleAddShortcut)
+        }
+        v.row("news_header", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("news_title", "KASPA NEWS", ui.StyleId.none())
+            v.space()
+            v.button("news_refresh", "Refresh", .RefreshNews)
+            v.button("news_visibility", if model.news_visible { "Hide" } else { "Show" }, .ToggleNews)
+        }
+        if model.news_visible {
+            v.row("news_filters", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                v.button("filter_all", "All", .SetNewsFilter("All"))
+                v.button("filter_news", "News", .SetNewsFilter("News"))
+                v.button("filter_youtube", "YouTube", .SetNewsFilter("YouTube"))
+                v.button("filter_reddit", "Reddit", .SetNewsFilter("Reddit"))
+                v.button("filter_github", "GitHub", .SetNewsFilter("GitHub"))
+            }
+            v.scroll("news_feed", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                for item in model.news_items {
+                    if model.news_filter == "All" || model.news_filter == item.category {
+                        v.col("news_\${item.url}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                            v.row("news_meta_\${item.url}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                                v.text("news_category_\${item.url}", item.category, ui.StyleId.none())
+                                v.space()
+                                v.text("news_time_\${item.url}", item.timestamp, ui.StyleId.none())
+                            }
+                            v.button("news_open_\${item.url}", item.title, .OpenNews(item.url))
+                            if !item.desc.is_empty() { v.text("news_desc_\${item.url}", item.desc, ui.StyleId.none()) }
+                            if !item.author.is_empty() { v.text("news_author_\${item.url}", item.author, ui.StyleId.none()) }
+                            if !item.video_id.is_empty() {
+                                v.button("news_video_\${item.url}", "▶ Watch video", .OpenNews(item.url))
+                            }
+                        }
+                    }
+                }
+                if model.news_items.is_empty() {
+                    v.text("news_empty", "Loading Kaspa news…", ui.StyleId.none())
                 }
             }
         }
@@ -308,9 +378,23 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
                 }
                 v.row("menu_more", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
                     v.button("menu_translate", "Translate", .TranslatePage)
-                    v.button("menu_customize", "Customize", .CustomizeBackground)
+                    v.button("menu_customize", "Customize Background", .MenuTheme)
                     v.button("menu_games", "Offline Games", .OfflineGames)
                     v.button("menu_network", "Mesh Radar", .NetworkRadar)
+                }
+                v.row("menu_account", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_passwords", "Passwords & Passkeys", .MenuPasswords)
+                    v.button("menu_passkey_diagnostics", "Passkey Diagnostics", .MenuPasskeys)
+                    v.button("menu_qr", "QR Scanner", .MenuQr)
+                }
+                v.row("menu_library_settings", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_settings", "Settings & Traffic Audit", .MenuSettings)
+                    v.button("menu_history", "Library / History", .MenuHistory)
+                    v.button("menu_update", "Update Zone", .MenuUpdate)
+                }
+                v.row("menu_sections", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_shortcuts_visibility", if model.shortcuts_visible { "Hide Shortcuts" } else { "Show Shortcuts" }, .ToggleShortcuts)
+                    v.button("menu_news_visibility", if model.news_visible { "Hide News" } else { "Show News" }, .ToggleNews)
                 }
             }
         }
@@ -344,6 +428,18 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         }
         .OpenShortcut(url) => { model.pending_url = move url; dispatch(CMD_NAVIGATE, mut model) }
         .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
+        .ToggleShortcuts => { model.shortcuts_visible = !model.shortcuts_visible; dispatch(39u32, mut model) }
+        .ToggleNews => { model.news_visible = !model.news_visible; dispatch(40u32, mut model) }
+        .RefreshNews => { dispatch(41u32, mut model) }
+        .SetNewsFilter(value) => { model.news_filter = move value }
+        .OpenNews(url) => { model.pending_url = move url; dispatch(42u32, mut model) }
+        .MenuSettings => { model.menu_open = false; dispatch(33u32, mut model) }
+        .MenuHistory => { model.menu_open = false; dispatch(34u32, mut model) }
+        .MenuPasswords => { model.menu_open = false; dispatch(35u32, mut model) }
+        .MenuPasskeys => { model.menu_open = false; dispatch(36u32, mut model) }
+        .MenuUpdate => { model.menu_open = false; dispatch(37u32, mut model) }
+        .MenuTheme => { model.menu_open = false; dispatch(16u32, mut model) }
+        .MenuQr => { model.menu_open = false; dispatch(38u32, mut model) }
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 model.pending_url = move raw_input
@@ -454,6 +550,29 @@ pub fn event(
                                 if items.len() <= 128u64 {
                                     host.model.custom_shortcuts_json = json
                                     host.model.custom_shortcuts = move items
+                                    host.surface.inner.window.invalidate()
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 3i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 1048576u64 {
+                        let parsed: Option<Vec<NewsItem>> = try {
+                            .Some(std.json.decode<Vec<NewsItem>>(json)?)
+                        } catch { std.json.Bad { .. } => .None }
+                        match parsed {
+                            .Some(items) => {
+                                if items.len() <= 250u64 {
+                                    host.model.news_items = move items
                                     host.surface.inner.window.invalidate()
                                 }
                             }
