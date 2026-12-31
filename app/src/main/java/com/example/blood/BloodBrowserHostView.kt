@@ -18,10 +18,12 @@ class BloodBrowserHostView private constructor(
     private var onCommand: (Int, String) -> Unit
 ) : FrameLayout(context) {
 
+    @Volatile private var nativeHostBound = false
+
     init {
-        // Stable child identity lets Android restore BloodView's own saved
-        // snapshot across host recreation; BloodView handles renderer teardown.
-        if (bloodView.id == View.NO_ID) bloodView.id = View.generateViewId()
+        // A process-stable generated ID lets Android associate BloodView's
+        // own saved snapshot with the same child after Activity recreation.
+        if (bloodView.id == View.NO_ID) bloodView.id = BLOOD_VIEW_ID
         isSaveEnabled = true
         setSaveFromParentEnabled(true)
         addView(bloodView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -272,12 +274,6 @@ class BloodBrowserHostView private constructor(
         post {
             if (command in KazviewBloodCoordinator.CMD_REFRESH_STATUS..KazviewBloodCoordinator.CMD_DESTROY_TAB) {
                 val handled = kazviewCoordinator.handleCommand(command, rawInput)
-                val result = org.json.JSONObject().apply {
-                    put("protocol_version", KazviewBloodCoordinator.PROTOCOL_VERSION)
-                    put("command", command)
-                    put("accepted", handled)
-                }.toString()
-                postBloodEvent(EVENT_KAZVIEW_COMMAND_RESULT, result.toByteArray(Charsets.UTF_8))
                 if (!handled) android.util.Log.w("BloodBrowserHostView", "Kazview command rejected: $command")
                 return@post
             }
@@ -300,8 +296,15 @@ class BloodBrowserHostView private constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        nativeBindHost()
+        if (!nativeHostBound) {
+            runCatching { nativeBindHost() }
+                .onSuccess { nativeHostBound = true }
+                .onFailure {
+                    android.util.Log.e("BloodBrowserHostView", "Failed to bind Blood native host", it)
+                }
+        }
         post {
+            if (!isAttachedToWindow || !nativeHostBound) return@post
             publishCustomShortcuts()
             publishHomePreferences()
             kazviewCoordinator.publishSnapshot()
@@ -309,7 +312,13 @@ class BloodBrowserHostView private constructor(
     }
 
     override fun onDetachedFromWindow() {
-        nativeUnbindHost()
+        if (nativeHostBound) {
+            nativeHostBound = false
+            runCatching { nativeUnbindHost() }
+                .onFailure {
+                    android.util.Log.w("BloodBrowserHostView", "Blood native host unbind notice", it)
+                }
+        }
         super.onDetachedFromWindow()
     }
 
@@ -378,6 +387,7 @@ class BloodBrowserHostView private constructor(
         private const val KEY_SHOW_NEWS = "show_home_news_feed"
         private const val MAX_NEWS_ITEMS = 250
 
+        private val BLOOD_VIEW_ID: Int = View.generateViewId()
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
 
