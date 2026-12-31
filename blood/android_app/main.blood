@@ -10,54 +10,29 @@ pub enum Msg {
     AddressChanged(str)
 }
 
-/// Normalize user-entered browser destinations before they cross the Android bridge.
-/// Only HTTP and HTTPS are accepted; bare hosts default to HTTPS.
-pub fn normalize_navigation(raw: str) -> Option<str> {
+/// Blood must not interpret browser input. The Android browser's existing
+/// onUserSubmitUrl(rawInput) owns URL-vs-search resolution, special commands,
+/// and the app's established navigation policy. This helper only rejects empty
+/// input; it deliberately preserves the user's raw query.
+pub fn navigation_input(raw: str) -> Option<str> {
     let input = raw.trim()
-    if input.is_empty() || input.contains(" ") || input.contains("\\t") || input.contains("\\n") {
-        return .None
-    }
-    let candidate = if input.starts_with("https://") || input.starts_with("http://") {
-        input.clone()
-    } else if input.contains(":") || input.starts_with("//") {
-        return .None
-    } else {
-        "https://$input"
-    }
-    if candidate.contains("@") || candidate.contains("\\") {
-        return .None
-    }
-    let parts = candidate.split("://")
-    if parts.len() != 2 { return .None }
-    let scheme = parts[0]
-    if scheme != "http" && scheme != "https" { return .None }
-    let authority_and_path = parts[1]
-    if authority_and_path.is_empty() { return .None }
-    let host = authority_and_path.split("/")[0]
-    if host.is_empty() || host.contains("?") || host.contains("#") { return .None }
-    if authority_and_path == host {
-        return .Some("$candidate/")
-    }
-    .Some(candidate)
+    if input.is_empty() { .None } else { .Some(input) }
 }
 
-test "normalizes bare browser hosts to HTTPS" {
-    assert(normalize_navigation("kaspa.org/") == .Some("https://kaspa.org/"))
-    assert(normalize_navigation("kaspa.org") == .Some("https://kaspa.org/"))
+test "preserves search queries for the Android browser resolver" {
+    assert navigation_input("kaspa price today") == .Some("kaspa price today")
+    assert navigation_input("https://kaspa.org/docs") == .Some("https://kaspa.org/docs")
+    assert navigation_input("kaspa.org") == .Some("kaspa.org")
 }
 
-test "preserves explicit web schemes and paths" {
-    assert(normalize_navigation("https://kaspa.org/docs") == .Some("https://kaspa.org/docs"))
-    assert(normalize_navigation("http://example.com") == .Some("http://example.com/"))
+test "preserves browser special commands for the host" {
+    assert navigation_input("/agent") == .Some("/agent")
+    assert navigation_input("javascript:alert(1)") == .Some("javascript:alert(1)")
 }
 
-test "rejects non-web and malformed destinations" {
-    assert(normalize_navigation("javascript:alert(1)").is_none())
-    assert(normalize_navigation("file:///etc/passwd").is_none())
-    assert(normalize_navigation("content://provider/item").is_none())
-    assert(normalize_navigation("https://").is_none())
-    assert(normalize_navigation("not a website").is_none())
-    assert(normalize_navigation("https://user:pass@example.com").is_none())
+test "rejects only empty input" {
+    assert navigation_input("") == .None
+    assert navigation_input("   ") == .None
 }
 
 pub struct BrowserModel {
@@ -102,8 +77,8 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
     match move msg {
         .AddressChanged(value) => { model.address = move value }
         .Submit => {
-            if normalize_navigation(model.address) is .Some(url) {
-                model.pending_url = move url
+            if navigation_input(model.address) is .Some(raw_input) {
+                model.pending_url = move raw_input
                 dispatch(CMD_NAVIGATE, mut model)
             } else {
                 model.status = 2u8
@@ -113,9 +88,9 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .Forward => { dispatch(CMD_FORWARD, mut model) }
         .Reload => { dispatch(CMD_RELOAD, mut model) }
         .NewTab => {
+            // The Android host creates the real tab and reports the resulting
+            // tab identity/count back; never fabricate tab state in Blood.
             dispatch(CMD_NEW_TAB, mut model)
-            model.tab_count += 1u64
-            model.active_tab = model.tab_count
         }
     }
     cmds
