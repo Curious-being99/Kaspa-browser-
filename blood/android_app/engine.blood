@@ -246,25 +246,8 @@ pub fn kazview_protocol_envelope(tab_id: str, url: str) -> KazviewProtocolEnvelo
     }
 }
 
-/// Coordinator requests are intent only. The Android adapter validates and
-/// executes them against the existing WebView/WebKit APIs.
-pub const KAZVIEW_CMD_REFRESH_STATUS: u32 = 1u32
-pub const KAZVIEW_CMD_WARM_UP: u32 = 2u32
-pub const KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS: u32 = 3u32
-pub const KAZVIEW_CMD_PREPARE_STANDBY: u32 = 4u32
-pub const KAZVIEW_CMD_CONSUME_STANDBY: u32 = 5u32
-pub const KAZVIEW_CMD_EVICT_STANDBY: u32 = 6u32
-pub const KAZVIEW_CMD_PRECONNECT: u32 = 7u32
-pub const KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD: u32 = 8u32
-pub const KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK: u32 = 9u32
-pub const KAZVIEW_CMD_CLEAR_SITE_DATA: u32 = 10u32
-pub const KAZVIEW_CMD_OPEN_CUSTOM_TAB: u32 = 11u32
-pub const KAZVIEW_CMD_PAUSE_TAB: u32 = 12u32
-pub const KAZVIEW_CMD_RESUME_TAB: u32 = 13u32
-pub const KAZVIEW_CMD_HIBERNATE_COLD_TABS: u32 = 14u32
-pub const KAZVIEW_CMD_SAVE_TAB_STATE: u32 = 15u32
-pub const KAZVIEW_CMD_DESTROY_TAB: u32 = 16u32
-
+/// Request payload consumed by the Android platform adapter. Command IDs above
+/// are the single protocol definition and match KazviewBloodCoordinator.kt.
 pub struct KazviewRequest {
     pub command: u32,
     pub tab_id: u64,
@@ -288,10 +271,14 @@ pub fn kazview_request(command: u32) -> KazviewRequest {
 }
 
 
-/// Backend-neutral rendering contract. Blood owns document/navigation intent;
-/// the selected backend owns pixels, compositor surfaces and renderer callbacks.
-/// Backend kind 1 is the existing Android Chromium WebView adapter. Kind 2 is
-/// reserved for a separately built and validated native Blood renderer.
+/// Backend-neutral rendering contract. Blood owns browser policy and
+/// navigation intent; a backend owns page execution, pixels and compositor
+/// surfaces. The only enabled backend is the Android Chromium WebView adapter.
+/// A native Blood renderer must not be selected until it passes the same
+/// navigation, lifecycle, snapshot and web-platform compatibility suite.
+pub const RENDERER_BACKEND_ANDROID_CHROMIUM: u8 = 1u8
+pub const RENDERER_BACKEND_NATIVE_BLOOD: u8 = 2u8
+
 pub struct RenderingBackendDescriptor {
     pub backend_kind: u8,
     pub protocol_version: u32,
@@ -336,9 +323,11 @@ pub struct RenderingTabSnapshot {
 /// to the Android rendering adapter.
 pub fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> bool {
     backend.protocol_version == KAZVIEW_PROTOCOL_VERSION
-        && backend.backend_kind == 1u8
+        && backend.backend_kind == RENDERER_BACKEND_ANDROID_CHROMIUM
         && backend.supports_live_tabs
+        && backend.supports_snapshot_restore
         && backend.supports_navigation_events
+        && backend.supports_surface_recreation
 }
 
 pub fn rendering_command_is_valid(command: RenderingCommand) -> bool {
