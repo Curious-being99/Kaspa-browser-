@@ -530,7 +530,7 @@ priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool
         profile_id: if privacy_mode { "stealth" } else { "default" },
         privacy_mode,
         url: url.clone(),
-        reason,
+        reason: reason.clone(),
     }
     model.pending_url = std.json.encode(payload)
     dispatch(command, mut model)
@@ -584,11 +584,11 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .KazviewApplyProfiles => { dispatch_kazview(KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS, "", "", false, "Blood profile optimization", mut model) }
         .KazviewPrepareStandby => { dispatch_kazview(KAZVIEW_CMD_PREPARE_STANDBY, "", "", false, "Blood standby preparation", mut model) }
         .KazviewEvictStandby => { dispatch_kazview(KAZVIEW_CMD_EVICT_STANDBY, "", "", false, "Blood standby eviction", mut model) }
-        .KazviewPreconnect(url) => { dispatch_kazview(KAZVIEW_CMD_PRECONNECT, "", move url, false, "Blood preconnect", mut model) }
-        .KazviewScheduleSpeculative(url) => { dispatch_kazview(KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD, "", move url, false, "Blood speculative load", mut model) }
+        .KazviewPreconnect(url) => { dispatch_kazview(KAZVIEW_CMD_PRECONNECT, "", url, false, "Blood preconnect", mut model) }
+        .KazviewScheduleSpeculative(url) => { dispatch_kazview(KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD, "", url, false, "Blood speculative load", mut model) }
         .KazviewCancelSpeculative(reason) => { dispatch_kazview(KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK, "", "", false, move reason, mut model) }
-        .KazviewClearSiteData(url) => { dispatch_kazview(KAZVIEW_CMD_CLEAR_SITE_DATA, "", move url, false, "Blood clear site data", mut model) }
-        .KazviewOpenCustomTab(url) => { dispatch_kazview(KAZVIEW_CMD_OPEN_CUSTOM_TAB, "", move url, false, "Blood open custom tab", mut model) }
+        .KazviewClearSiteData(url) => { dispatch_kazview(KAZVIEW_CMD_CLEAR_SITE_DATA, "", url, false, "Blood clear site data", mut model) }
+        .KazviewOpenCustomTab(url) => { dispatch_kazview(KAZVIEW_CMD_OPEN_CUSTOM_TAB, "", url, false, "Blood open custom tab", mut model) }
         .KazviewPauseTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_PAUSE_TAB, move tab_id, "", false, "Blood pause tab", mut model) }
         .KazviewResumeTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_RESUME_TAB, move tab_id, "", false, "Blood resume tab", mut model) }
         .KazviewSaveTabState(tab_id) => { dispatch_kazview(KAZVIEW_CMD_SAVE_TAB_STATE, move tab_id, "", false, "Blood save tab state", mut model) }
