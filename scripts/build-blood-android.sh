@@ -121,6 +121,9 @@ Package {
 BLOOD_TEST_MANIFEST
 (
   cd "$TEST_PACKAGE"
+  # The isolated test package has its own manifest and must receive its own
+  # lockfile; the production workspace lock does not automatically apply here.
+  "$BLOOD" pkg lock
   "$BLOOD" test
 )
 
