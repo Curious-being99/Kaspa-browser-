@@ -33,6 +33,7 @@ pub enum Msg {
     Kasmap
     KaspaRocket
     AddressChanged(str)
+    SaveCustomShortcuts(str)
 }
 
 /// The Android browser owns URL/search interpretation. Blood only trims
@@ -66,6 +67,8 @@ pub struct BrowserModel {
     pub pending_url: str = ""
     pub pending_command: u32 = 0u32
     pub menu_open: bool = false
+    /// Canonical JSON from the existing Android CustomShortcutManager store.
+    pub custom_shortcuts_json: str = "[]"
 }
 
 @derive(std.Storable)
@@ -268,6 +271,10 @@ priv fn dispatch(command: u32, mut model: BrowserModel) {
 priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .AddressChanged(value) => { model.address = move value }
+        .SaveCustomShortcuts(value) => {
+            model.pending_url = move value
+            dispatch(30u32, mut model)
+        }
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 model.pending_url = move raw_input
@@ -359,7 +366,22 @@ pub fn event(
     text: [u8],
 ) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost } {
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
-        if kind == ui.android.EV_EXTERNAL && a == 1i32 {
+        if kind == ui.android.EV_EXTERNAL && a == 2i32 {
+            let decoded: Option<str> = try {
+                .Some(std.bytes.to_str(text)?)
+            } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 262144u64 {
+                        host.model.custom_shortcuts_json = json
+                        host.surface.inner.window.invalidate()
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 1i32 {
             let decoded: Option<str> = try {
                 .Some(std.bytes.to_str(text)?)
             } catch {
