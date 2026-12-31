@@ -618,7 +618,7 @@ pub fn oauth_callback_operation(
     callback_uri: str,
     user_gesture: bool,
 ) -> Option<OAuthCallbackRequest> {
-    let request = OAuthCallbackRequest { identity, callback_uri, user_gesture }
+    let request = OAuthCallbackRequest { identity, callback_uri: callback_uri.clone(), user_gesture }
     if !valid_request_identity(identity) || callback_uri.is_empty() || callback_uri.len() > 16384 {
         .None
     } else if user_gesture || oauth_callback_destination_is_valid(callback_uri) {
@@ -704,7 +704,7 @@ pub fn oauth_callback_launch_operation(
     } else {
         .Some(OAuthCallbackCapabilityRequest {
             identity,
-            callback_url,
+            callback_url: callback_url.clone(),
             has_user_gesture,
             is_intent_uri,
         })
