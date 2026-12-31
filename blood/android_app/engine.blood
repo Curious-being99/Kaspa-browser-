@@ -286,3 +286,72 @@ pub fn kazview_request(command: u32) -> KazviewRequest {
         limit: 0u64,
     }
 }
+
+
+/// Backend-neutral rendering contract. Blood owns document/navigation intent;
+/// the selected backend owns pixels, compositor surfaces and renderer callbacks.
+/// Backend kind 1 is the existing Android Chromium WebView adapter. Kind 2 is
+/// reserved for a separately built and validated native Blood renderer.
+pub struct RenderingBackendDescriptor {
+    pub backend_kind: u8,
+    pub protocol_version: u32,
+    pub supports_live_tabs: bool,
+    pub supports_snapshot_restore: bool,
+    pub supports_navigation_events: bool,
+    pub supports_surface_recreation: bool,
+}
+
+pub struct RenderingCommand {
+    pub request_id: u64,
+    pub session_id: u64,
+    pub tab_id: u64,
+    pub command_kind: u8,
+    pub url: str,
+    pub user_gesture: bool,
+}
+
+pub struct RenderingEvent {
+    pub request_id: u64,
+    pub session_id: u64,
+    pub tab_id: u64,
+    pub event_kind: u8,
+    pub progress_percent: u8,
+    pub succeeded: bool,
+    pub error_code: u32,
+    pub committed_url: str,
+}
+
+pub struct RenderingTabSnapshot {
+    pub tab_id: u64,
+    pub is_active: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub progress_percent: u8,
+    pub committed_url: str,
+    pub title: str,
+}
+
+/// Reject unsupported backends and malformed commands before dispatching them
+/// to the Android rendering adapter.
+pub fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> bool {
+    backend.protocol_version == KAZVIEW_PROTOCOL_VERSION
+        && backend.backend_kind == 1u8
+        && backend.supports_live_tabs
+        && backend.supports_navigation_events
+}
+
+pub fn rendering_command_is_valid(command: RenderingCommand) -> bool {
+    command.request_id != 0
+        && command.session_id != 0
+        && command.tab_id != 0
+        && command.command_kind >= 1u8
+        && command.command_kind <= 5u8
+        && command.url.len() <= 16384u64
+}
+
+pub fn rendering_event_matches_command(command: RenderingCommand, event: RenderingEvent) -> bool {
+    command.request_id == event.request_id
+        && command.session_id == event.session_id
+        && command.tab_id == event.tab_id
+}
