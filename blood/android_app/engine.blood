@@ -238,7 +238,7 @@ pub struct KazviewProtocolEnvelope {
 pub fn kazview_protocol_envelope(tab_id: str, url: str) -> KazviewProtocolEnvelope {
     KazviewProtocolEnvelope {
         protocol_version: KAZVIEW_PROTOCOL_VERSION,
-        tab_id,
+        tab_id: tab_id.clone(),
         profile_id: "default",
         privacy_mode: false,
         url,
