@@ -34,6 +34,12 @@ pub enum Msg {
     KaspaRocket
     AddressChanged(str)
     SaveCustomShortcuts(str)
+    ToggleAddShortcut
+    ShortcutNameChanged(str)
+    ShortcutUrlChanged(str)
+    AddShortcut
+    OpenShortcut(str)
+    RemoveShortcut(str)
 }
 
 /// The Android browser owns URL/search interpretation. Blood only trims
@@ -59,6 +65,19 @@ test "rejects only empty input" {
     assert navigation_input("   ") == .None
 }
 
+@derive(std.Storable, std.Json)
+pub struct Shortcut {
+    pub id: str
+    pub name: str
+    pub url: str
+}
+
+@derive(std.Json)
+priv struct ShortcutInput {
+    name: str
+    url: str
+}
+
 pub struct BrowserModel {
     pub tab_count: u64 = 1u64
     pub active_tab: u64 = 1u64
@@ -69,6 +88,10 @@ pub struct BrowserModel {
     pub menu_open: bool = false
     /// Canonical JSON from the existing Android CustomShortcutManager store.
     pub custom_shortcuts_json: str = "[]"
+    pub custom_shortcuts: Vec<Shortcut> = []
+    pub add_shortcut_open: bool = false
+    pub shortcut_name: str = ""
+    pub shortcut_url: str = "https://"
 }
 
 @derive(std.Storable)
@@ -229,6 +252,36 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
             v.button("shortcut_kasmap", "Kasmap", .Kasmap)
             v.button("shortcut_kasparocket", "KaspaRocket", .KaspaRocket)
         }
+        // User-created shortcuts are rendered from Android's canonical persisted snapshot.
+        v.col("custom_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+            for shortcut in model.custom_shortcuts {
+                v.row("custom_shortcut_\${shortcut.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    v.button("open_custom_\${shortcut.id}", shortcut.name, .OpenShortcut(shortcut.url))
+                    v.button("remove_custom_\${shortcut.id}", "×", .RemoveShortcut(shortcut.id))
+                }
+            }
+            v.button("add_custom_shortcut", "+ Add shortcut", .ToggleAddShortcut)
+            if model.add_shortcut_open {
+                v.field(
+                    "custom_shortcut_name",
+                    "Shortcut name",
+                    model.shortcut_name,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                    { move value => .ShortcutNameChanged(move value) },
+                )
+                v.field(
+                    "custom_shortcut_url",
+                    "https://",
+                    model.shortcut_url,
+                    ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                    { move value => .ShortcutUrlChanged(move value) },
+                )
+                v.row("custom_shortcut_actions", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                    v.button("save_custom_shortcut", "Save", .AddShortcut)
+                    v.button("cancel_custom_shortcut", "Cancel", .ToggleAddShortcut)
+                }
+            }
+        }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
             v.text("active_tab", "Active: ${model.active_tab}", ui.StyleId.none())
@@ -275,6 +328,22 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             model.pending_url = move value
             dispatch(30u32, mut model)
         }
+        .ToggleAddShortcut => {
+            model.add_shortcut_open = !model.add_shortcut_open
+            if !model.add_shortcut_open { model.shortcut_name = ""; model.shortcut_url = "https://" }
+        }
+        .ShortcutNameChanged(value) => { model.shortcut_name = move value }
+        .ShortcutUrlChanged(value) => { model.shortcut_url = move value }
+        .AddShortcut => {
+            let input = ShortcutInput { name: model.shortcut_name, url: model.shortcut_url }
+            model.pending_url = std.json.encode(input)
+            dispatch(31u32, mut model)
+            model.add_shortcut_open = false
+            model.shortcut_name = ""
+            model.shortcut_url = "https://"
+        }
+        .OpenShortcut(url) => { model.pending_url = move url; dispatch(CMD_NAVIGATE, mut model) }
+        .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 model.pending_url = move raw_input
@@ -375,8 +444,21 @@ pub fn event(
             match decoded {
                 .Some(json) => {
                     if json.len() <= 262144u64 {
-                        host.model.custom_shortcuts_json = json
-                        host.surface.inner.window.invalidate()
+                        let parsed: Option<Vec<Shortcut>> = try {
+                            .Some(std.json.decode<Vec<Shortcut>>(json)?)
+                        } catch {
+                            std.json.Bad { .. } => .None
+                        }
+                        match parsed {
+                            .Some(items) => {
+                                if items.len() <= 128u64 {
+                                    host.model.custom_shortcuts_json = json
+                                    host.model.custom_shortcuts = move items
+                                    host.surface.inner.window.invalidate()
+                                }
+                            }
+                            .None => {}
+                        }
                     }
                 }
                 .None => {}
