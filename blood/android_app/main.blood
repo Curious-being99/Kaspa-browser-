@@ -1,6 +1,5 @@
 namespace kazium_blood_browser
 
-@derive(std.Storable)
 pub enum Msg {
     NewTab
     Back
@@ -91,7 +90,7 @@ test "rejects only empty input" {
     assert navigation_input("   ") == .None
 }
 
-@derive(std.Storable, std.Json)
+@derive(std.Json)
 pub struct Shortcut {
     pub id: str
     pub name: str
@@ -110,7 +109,7 @@ priv struct HomePreferences {
     news_visible: bool
 }
 
-@derive(std.Storable, std.Json)
+@derive(std.Json)
 pub struct NewsItem {
     pub title: str
     pub desc: str
@@ -188,7 +187,6 @@ priv struct RendererTabsSnapshot {
     tabs: Vec<RendererTabSnapshot>
 }
 
-@derive(std.Storable)
 pub struct BrowserHost {
     pub surface: ui.android.Surface<Msg>
     pub model: BrowserModel
@@ -251,7 +249,7 @@ priv fn queue_navigation(raw: str, target_kind: u64, user_gesture: bool, command
     let request = browser_core.make_navigation_request(model.browser_state, target_kind, user_gesture)
     if browser_core.valid_navigation_request(request) {
         model.browser_state = browser_core.navigation_requested(model.browser_state, request)
-        model.pending_url = raw
+        model.pending_url = raw.clone()
         dispatch(command, mut model)
     } else {
         model.status = 2u8
@@ -528,7 +526,7 @@ priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool
     let payload = KazviewRequestPayload {
         protocol_version: KAZVIEW_PROTOCOL_VERSION,
         request_id: model.browser_state.next_request_id,
-        tab_id,
+        tab_id: tab_id.clone(),
         profile_id: if privacy_mode { "stealth" } else { "default" },
         privacy_mode,
         url,
@@ -559,7 +557,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             model.shortcut_name = ""
             model.shortcut_url = "https://"
         }
-        .OpenShortcut(url) => { queue_navigation(move url, 1u64, true, CMD_NAVIGATE, mut model) }
+        .OpenShortcut(url) => { queue_navigation(url, 1u64, true, CMD_NAVIGATE, mut model) }
         .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
         .ToggleShortcuts => {
             model.shortcuts_visible = !model.shortcuts_visible
