@@ -1,0 +1,42 @@
+namespace kazium_blood_browser
+
+test "Kazview defaults preserve existing WebView security policy" {
+    let config = kazview_default_configuration()
+    assert kazview_configuration_is_safe(config)
+    assert config.javascript_enabled
+    assert config.dom_storage_enabled
+    assert !config.file_access_enabled
+    assert !config.content_access_enabled
+    assert config.mixed_content_never_allow
+    assert config.back_forward_cache_max_pages == 6u64
+    assert config.back_forward_cache_timeout_seconds == 300u64
+    assert config.max_saved_tab_state_bytes == 524288u64
+    assert config.max_live_webviews == 6u64
+}
+
+test "Kazview defaults preserve compatibility gates" {
+    let config = kazview_default_configuration()
+    assert config.accept_first_party_cookies
+    assert !config.accept_third_party_cookies_by_default
+    assert config.webauthn_browser_mode_requested
+    assert config.document_start_scripts_requested
+    assert config.service_worker_enabled
+    assert !config.service_worker_file_access
+    assert !config.service_worker_content_access
+    assert !config.service_worker_block_network_loads
+}
+
+test "Kazview defaults retain bounded renderer policy" {
+    let config = kazview_default_configuration()
+    assert config.standby_webview_pool_capacity == 1u64
+    assert config.preconnect_cooldown_ms == 60000u64
+    assert config.max_live_webviews == 6u64
+}
+
+test "coordinator request factory preserves caller command" {
+    let request = kazview_request(KAZVIEW_CMD_WARM_UP)
+    assert request.command == KAZVIEW_CMD_WARM_UP
+    assert request.tab_id == 0u64
+    assert request.url.is_empty()
+    assert !request.privacy_mode
+}
