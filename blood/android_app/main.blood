@@ -52,6 +52,20 @@ pub enum Msg {
     MenuUpdate
     MenuTheme
     MenuQr
+    KazviewRefresh
+    KazviewWarmUp
+    KazviewApplyProfiles
+    KazviewPrepareStandby
+    KazviewEvictStandby
+    KazviewPreconnect(str)
+    KazviewScheduleSpeculative(str)
+    KazviewCancelSpeculative(str)
+    KazviewClearSiteData(str)
+    KazviewOpenCustomTab(str)
+    KazviewPauseTab(str)
+    KazviewResumeTab(str)
+    KazviewSaveTabState(str)
+    KazviewDestroyTab(str)
 }
 
 /// The Android browser owns URL/search interpretation. Blood only trims
@@ -122,6 +136,16 @@ priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
     Shortcut { id: "kasmap", name: "Kasmap", url: "https://kasmap.org" },
     Shortcut { id: "kasparocket", name: "KaspaRocket", url: "https://kasparocket.fun" },
 ]
+
+@derive(std.Json)
+priv struct KazviewRequestPayload {
+    protocol_version: u32
+    tab_id: str
+    profile_id: str
+    privacy_mode: bool
+    url: str
+    reason: str
+}
 
 pub struct BrowserModel {
     pub tab_count: u64 = 1u64
@@ -433,6 +457,20 @@ priv fn dispatch(command: u32, mut model: BrowserModel) {
     model.pending_command = command
 }
 
+/// Serialize coordinator requests through the existing bounded JNI command path.
+priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool, reason: str, mut model: BrowserModel) {
+    let payload = KazviewRequestPayload {
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        tab_id,
+        profile_id: if privacy_mode { "stealth" } else { "default" },
+        privacy_mode,
+        url,
+        reason,
+    }
+    model.pending_url = std.json.encode(payload)
+    dispatch(command, mut model)
+}
+
 priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
         .AddressChanged(value) => { model.address = move value }
@@ -476,6 +514,20 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .MenuUpdate => { model.menu_open = false; dispatch(37u32, mut model) }
         .MenuTheme => { model.menu_open = false; dispatch(16u32, mut model) }
         .MenuQr => { model.menu_open = false; dispatch(38u32, mut model) }
+        .KazviewRefresh => { dispatch(KAZVIEW_CMD_REFRESH_STATUS, mut model) }
+        .KazviewWarmUp => { dispatch_kazview(KAZVIEW_CMD_WARM_UP, "", "", false, "Blood warm-up", mut model) }
+        .KazviewApplyProfiles => { dispatch_kazview(KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS, "", "", false, "Blood profile optimization", mut model) }
+        .KazviewPrepareStandby => { dispatch_kazview(KAZVIEW_CMD_PREPARE_STANDBY, "", "", false, "Blood standby preparation", mut model) }
+        .KazviewEvictStandby => { dispatch_kazview(KAZVIEW_CMD_EVICT_STANDBY, "", "", false, "Blood standby eviction", mut model) }
+        .KazviewPreconnect(url) => { dispatch_kazview(KAZVIEW_CMD_PRECONNECT, "", move url, false, "Blood preconnect", mut model) }
+        .KazviewScheduleSpeculative(url) => { dispatch_kazview(KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD, "", move url, false, "Blood speculative load", mut model) }
+        .KazviewCancelSpeculative(reason) => { dispatch_kazview(KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK, "", "", false, move reason, mut model) }
+        .KazviewClearSiteData(url) => { dispatch_kazview(KAZVIEW_CMD_CLEAR_SITE_DATA, "", move url, false, "Blood clear site data", mut model) }
+        .KazviewOpenCustomTab(url) => { dispatch_kazview(KAZVIEW_CMD_OPEN_CUSTOM_TAB, "", move url, false, "Blood open custom tab", mut model) }
+        .KazviewPauseTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_PAUSE_TAB, move tab_id, "", false, "Blood pause tab", mut model) }
+        .KazviewResumeTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_RESUME_TAB, move tab_id, "", false, "Blood resume tab", mut model) }
+        .KazviewSaveTabState(tab_id) => { dispatch_kazview(KAZVIEW_CMD_SAVE_TAB_STATE, move tab_id, "", false, "Blood save tab state", mut model) }
+        .KazviewDestroyTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_DESTROY_TAB, move tab_id, "", false, "Blood destroy tab", mut model) }
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 model.pending_url = move raw_input
