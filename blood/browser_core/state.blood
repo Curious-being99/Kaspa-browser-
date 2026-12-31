@@ -180,3 +180,44 @@ pub fn restore_legacy_state(session_id: u64, active_tab_id: u64, tab_count: u64)
         }
     }
 }
+
+
+/// Reconcile a complete renderer tab snapshot without treating observation as
+/// tab creation. A snapshot for the same active tab must never clear an
+/// in-flight navigation. A genuine active-tab change invalidates that request.
+pub fn reconcile_tab_snapshot(
+    state: BrowserState,
+    active_tab_id: u64,
+    tab_count: u64,
+) -> BrowserState {
+    if active_tab_id == 0 || tab_count == 0 {
+        state
+    } else {
+        let same_active_tab = active_tab_id == state.active_tab_id
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: if same_active_tab { state.pending_request_id } else { 0 },
+            navigation_phase: if same_active_tab { state.navigation_phase } else { 0 },
+            active_tab_id,
+            tab_count,
+            has_active_tab: true,
+        }
+    }
+}
+
+/// Renderer callbacks are observations, not authority to create/select tabs.
+/// The full snapshot reconciliation path validates and applies tab membership.
+pub fn renderer_event_received(state: BrowserState, event: RendererEvent, resulting_tab_count: u64) -> BrowserState {
+    if !valid_renderer_event(event)
+        || event.identity.session_id != state.session_id
+        || event.identity.tab_id != state.active_tab_id
+        || event.phase != 1
+        || !event.succeeded
+        || resulting_tab_count != state.tab_count
+    {
+        state
+    } else {
+        state
+    }
+}
