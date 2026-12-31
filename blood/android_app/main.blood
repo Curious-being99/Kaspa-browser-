@@ -655,7 +655,7 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
 
 @export("blood_android_open")
 pub fn open(snapshot: [u8]) -> u64 {
-    let mut model = match decode_snapshot(snapshot) {
+    let model = match decode_snapshot(snapshot) {
         .Some(restored) => restored,
         .None => BrowserModel {},
     }
