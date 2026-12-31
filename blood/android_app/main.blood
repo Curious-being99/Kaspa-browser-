@@ -428,8 +428,16 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         }
         .OpenShortcut(url) => { model.pending_url = move url; dispatch(CMD_NAVIGATE, mut model) }
         .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
-        .ToggleShortcuts => { model.shortcuts_visible = !model.shortcuts_visible; dispatch(39u32, mut model) }
-        .ToggleNews => { model.news_visible = !model.news_visible; dispatch(40u32, mut model) }
+        .ToggleShortcuts => {
+            model.shortcuts_visible = !model.shortcuts_visible
+            model.pending_url = if model.shortcuts_visible { "1" } else { "0" }
+            dispatch(39u32, mut model)
+        }
+        .ToggleNews => {
+            model.news_visible = !model.news_visible
+            model.pending_url = if model.news_visible { "1" } else { "0" }
+            dispatch(40u32, mut model)
+        }
         .RefreshNews => { dispatch(41u32, mut model) }
         .SetNewsFilter(value) => { model.news_filter = move value }
         .OpenNews(url) => { model.pending_url = move url; dispatch(42u32, mut model) }
@@ -578,6 +586,27 @@ pub fn event(
                             }
                             .None => {}
                         }
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 4i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    let parsed: Option<(bool, bool)> = try {
+                        let prefs = std.json.decode<struct { shortcuts_visible: bool, news_visible: bool }>(json)?
+                        .Some((prefs.shortcuts_visible, prefs.news_visible))
+                    } catch { std.json.Bad { .. } => .None }
+                    match parsed {
+                        .Some((shortcuts, news)) => {
+                            host.model.shortcuts_visible = shortcuts
+                            host.model.news_visible = news
+                            host.surface.inner.window.invalidate()
+                        }
+                        .None => {}
                     }
                 }
                 .None => {}
