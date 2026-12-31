@@ -136,7 +136,7 @@ priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
     Shortcut { id: "kasparocket", name: "KaspaRocket", url: "https://kasparocket.fun" },
 ]
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 priv struct BloodServiceCompletionPayload {
     protocol_version: u32
     service_kind: u64
