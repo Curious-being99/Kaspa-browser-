@@ -65,6 +65,7 @@ pub struct BrowserModel {
     pub active_tab: u64 = 1u64
     pub status: u8 = 0u8
     pub address: str = ""
+    pub pending_url: str = ""
     pub pending_command: u32 = 0u32
 }
 
@@ -101,9 +102,12 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
     match move msg {
         .AddressChanged(value) => { model.address = move value }
         .Submit => {
-            // The Android host owns the existing Kotlin address field. An empty
-            // payload means submit that exact field value without Blood rewriting it.
-            dispatch(CMD_NAVIGATE, mut model)
+            if normalize_navigation(model.address) is .Some(url) {
+                model.pending_url = move url
+                dispatch(CMD_NAVIGATE, mut model)
+            } else {
+                model.status = 2u8
+            }
         }
         .Back => { dispatch(CMD_BACK, mut model) }
         .Forward => { dispatch(CMD_FORWARD, mut model) }
@@ -175,12 +179,14 @@ pub fn event(
             // The native bridge uses a length-delimited byte slice:
             // const uint8_t * plus size_t. Empty payload keeps the existing
             // Kotlin address field authoritative.
-            if HostBridge.dispatch(host.model.pending_command, []) {
+            let payload = std.bytes.of_str(host.model.pending_url)
+            if HostBridge.dispatch(host.model.pending_command, payload.view_of()) {
                 host.model.status = 1u8
             } else {
                 host.model.status = 2u8
             }
             host.model.pending_command = 0u32
+            host.model.pending_url = ""
         }
         if kind == ui.engine.EV_TICK {
             host.surface.frame(host.model, handle)
