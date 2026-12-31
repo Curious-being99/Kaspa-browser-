@@ -98,6 +98,12 @@ trap cleanup EXIT
 mkdir -p "$TEST_PACKAGE" "$TEST_WORKSPACE/browser_core"
 cp -a "$PACKAGE/." "$TEST_PACKAGE/"
 cp -a "${ROOT}/blood/browser_core/." "$TEST_WORKSPACE/browser_core/"
+cat > "$TEST_WORKSPACE/workspace.blood" <<'BLOOD_TEST_WORKSPACE'
+Workspace {
+    toolchain: "0.0.27"
+    members: ["browser_core", "android_app"]
+}
+BLOOD_TEST_WORKSPACE
 cat > "$TEST_PACKAGE/package.blood" <<'BLOOD_TEST_MANIFEST'
 Package {
     name: "kazium_blood_browser"
@@ -124,10 +130,11 @@ Package {
 }
 BLOOD_TEST_MANIFEST
 (
-  cd "$TEST_PACKAGE"
-  # The isolated test package has its own manifest and must receive its own
-  # lockfile; the production workspace lock does not automatically apply here.
+  # Register both copied packages as members before resolving the workspace
+  # dependency. A standalone android_app directory cannot resolve ../browser_core.
+  cd "$TEST_WORKSPACE"
   "$BLOOD" pkg lock
+  cd "$TEST_PACKAGE"
   "$BLOOD" test
 )
 
