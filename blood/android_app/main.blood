@@ -770,7 +770,7 @@ pub fn event(
             match decoded {
                 .Some(json) => {
                     if json.len() <= 262144u64 {
-                        host.model.kazview_snapshot_json = json
+                        host.model.kazview_snapshot_json = json.clone()
                         let parsed: Option<RendererTabsSnapshot> = try {
                             .Some(std.json.decode<RendererTabsSnapshot>(json)?)
                         } catch { std.json.Bad { .. } => .None }
