@@ -279,7 +279,7 @@ internal class AndroidBrowserCapabilityAdapter(
     private fun executeCookies(request: BloodCapabilityRequest): String {
         val manager = CookieManager.getInstance()
         return when (request.operation) {
-            COOKIE_READ -> if (request.privateProfile) privateCookies[request.origin].orEmpty()
+            COOKIE_READ -> if (request.privateProfile) privateCookies["${request.identity.sessionId}:${request.origin}"].orEmpty()
                 else onMainBlocking { manager.getCookie(request.origin).orEmpty() }
             COOKIE_SET -> {
                 if (request.privateProfile) {
