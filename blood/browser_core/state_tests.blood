@@ -330,3 +330,63 @@ test "legacy snapshot restoration retains active tab and count in new session" {
     assert restored.tab_count == 4
     assert restored.has_active_tab
 }
+
+
+test "network requests require scoped origin resource and known method" {
+    let good = BrowserNetworkRequest {
+        identity: identity(), origin_id: 8, resource_id: 9,
+        method_kind: 1, body_size: 0, allow_credentials: true,
+        private_profile: false,
+    }
+    assert valid_browser_network_request(good)
+    let unscoped = BrowserNetworkRequest {
+        identity: identity(), origin_id: 0, resource_id: 9,
+        method_kind: 1, body_size: 0, allow_credentials: false,
+        private_profile: false,
+    }
+    assert !valid_browser_network_request(unscoped)
+}
+
+test "private cookie requests cannot mutate persistent cookie state" {
+    let read = CookieRequest {
+        identity: identity(), origin_id: 8, operation_kind: 1,
+        value_size: 0, private_profile: true,
+    }
+    assert valid_cookie_request(read)
+    let write = CookieRequest {
+        identity: identity(), origin_id: 8, operation_kind: 2,
+        value_size: 32, private_profile: true,
+    }
+    assert !valid_cookie_request(write)
+}
+
+test "private history requests cannot append or delete durable entries" {
+    let query = HistoryRequest {
+        identity: identity(), operation_kind: 2, entry_id: 0,
+        private_profile: true,
+    }
+    assert valid_history_request(query)
+    let append = HistoryRequest {
+        identity: identity(), operation_kind: 1, entry_id: 0,
+        private_profile: true,
+    }
+    assert !valid_history_request(append)
+    let invalid_delete = HistoryRequest {
+        identity: identity(), operation_kind: 3, entry_id: 0,
+        private_profile: false,
+    }
+    assert !valid_history_request(invalid_delete)
+}
+
+test "resource lifecycle requests require stable resource identity" {
+    let good = BrowserResourceRequest {
+        identity: identity(), resource_id: 44, operation_kind: 3,
+        estimated_bytes: 4096, priority: 2,
+    }
+    assert valid_browser_resource_request(good)
+    let invalid = BrowserResourceRequest {
+        identity: identity(), resource_id: 0, operation_kind: 3,
+        estimated_bytes: 4096, priority: 2,
+    }
+    assert !valid_browser_resource_request(invalid)
+}
