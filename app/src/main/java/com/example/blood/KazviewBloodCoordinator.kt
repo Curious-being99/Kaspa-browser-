@@ -36,6 +36,10 @@ internal class KazviewBloodCoordinator(
         tabManager = manager
         activeTabId = activeTabProvider
         requestHibernation = onHibernationRequested
+        capabilityAdapter?.close()
+        capabilityAdapter = AndroidBrowserCapabilityAdapter(appContext, manager) { completion ->
+            postEvent(EVENT_BLOOD_SERVICE_COMPLETION, completion.toJson().toByteArray(Charsets.UTF_8))
+        }
         publishSnapshot()
     }
 
@@ -155,6 +159,9 @@ internal class KazviewBloodCoordinator(
     /** Returns true only for a recognized, validated coordinator command. */
     fun handleCommand(command: Int, rawJson: String): Boolean {
         if (rawJson.length > MAX_REQUEST_CHARS) return false
+        if (command == CMD_SERVICE_REQUEST) {
+            return capabilityAdapter?.submitJson(rawJson) == true
+        }
         val request = try { JSONObject(rawJson) } catch (_: Exception) { return false }
         if (request.optInt("protocol_version", -1) != PROTOCOL_VERSION) return false
         val url = request.optString("url", "")
@@ -250,6 +257,8 @@ internal class KazviewBloodCoordinator(
 
     companion object {
         const val PROTOCOL_VERSION = 1
+        const val CMD_SERVICE_REQUEST = 1017
+        const val EVENT_BLOOD_SERVICE_COMPLETION = 7
         const val EVENT_KAZVIEW_SNAPSHOT = 5
         const val EVENT_KAZVIEW_COMMAND_RESULT = 6
         const val CMD_REFRESH_STATUS = 1001
