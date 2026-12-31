@@ -85,6 +85,7 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
     var webViewCacheBytes by remember { mutableLongStateOf(0L) }
     var databaseBytes by remember { mutableLongStateOf(0L) }
     var siteStorageBytes by remember { mutableLongStateOf(0L) }
+    var indexedDbBytes by remember { mutableLongStateOf(0L) }
     var siteOriginCount by remember { mutableLongStateOf(0L) }
     var measuring by remember { mutableStateOf(false) }
     var showConfirm by remember { mutableStateOf(false) }
@@ -100,37 +101,29 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                         directorySize(context.cacheDir) + (context.externalCacheDir?.let(::directorySize) ?: 0L),
                         webViewCacheSize(context),
                         directorySize(context.getDatabasePath("placeholder").parentFile),
-                        webViewSiteStorageSize(context)
+                        webViewSiteStorageSize(context),
+                        webViewIndexedDbSize(context)
                     )
                 }
                 cacheBytes = sizes[0]
                 webViewCacheBytes = sizes[1]
                 databaseBytes = sizes[2]
                 siteStorageBytes = sizes[3]
+                indexedDbBytes = sizes[4]
             } catch (_: Throwable) {
             } finally {
                 measuring = false
             }
 
-            // Asynchronously query WebStorage origins to enrich storage diagnostics
+            // Origin count is metadata only. Do not combine WebStorage quota usage
+            // with directory bytes: they are different accounting sources/scopes.
             try {
                 WebStorage.getInstance().getOrigins { origins ->
-                    if (origins != null) {
-                        siteOriginCount = origins.size.toLong()
-                        var totalWebUsage = 0L
-                        origins.values.forEach { originObj ->
-                            (originObj as? WebStorage.Origin)?.let { orig ->
-                                totalWebUsage += orig.usage
-                            }
-                        }
-                        if (totalWebUsage > 0L) {
-                            siteStorageBytes = maxOf(siteStorageBytes, totalWebUsage)
-                        }
-                    } else {
-                        siteOriginCount = 0L
-                    }
+                    siteOriginCount = origins?.size?.toLong() ?: 0L
                 }
-            } catch (_: Throwable) {}
+            } catch (_: Throwable) {
+                siteOriginCount = 0L
+            }
         }
     }
 
@@ -200,7 +193,7 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
             }
 
             Text(
-                text = "Measurements are calculated directly from on-disk app and WebView storage directories. Cache cleanup clears temporary files while preserving website logins, tabs, and wallet keys.",
+                text = "Website storage is data saved by sites, such as cookies, local storage, service-worker data and offline files. IndexedDB is a separate structured database websites use for larger data and offline features. Both are measured separately from temporary cache and are preserved when cache is cleared.",
                 fontSize = 11.5.sp,
                 lineHeight = 15.sp,
                 color = TextSecondary
@@ -220,10 +213,11 @@ fun BrowserStorageDiagnosticsCard(context: Context) {
                 StorageLine("WebView disk cache", webViewCacheBytes)
                 StorageLine("Database & user records", databaseBytes)
                 StorageLine(
-                    if (siteOriginCount > 0) "Website storage ($siteOriginCount origins)" else "Website storage (HTML5 / PWA / IndexedDB)",
+                    if (siteOriginCount > 0) "Website storage ($siteOriginCount origins)" else "Website storage (excluding IndexedDB)",
                     siteStorageBytes,
-                    statusHint = if (siteStorageBytes == 0L && siteOriginCount == 0L) "Available · Clean" else "Available · Preserved"
+                    statusHint = "Preserved"
                 )
+                StorageLine("IndexedDB (website databases)", indexedDbBytes, statusHint = "Preserved")
             }
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -433,39 +427,54 @@ private fun webViewCacheSize(context: Context): Long {
     return totalSize
 }
 
-private fun webViewSiteStorageSize(context: Context): Long {
-    val roots = getWebViewDataDirs(context)
-    val subPaths = listOf(
-        "Default/Local Storage",
-        "Default/IndexedDB",
-        "Default/Service Worker",
-        "Default/databases",
-        "Default/File System",
-        "Default/Cookies",
-        "Default/blob_storage",
-        "Default/WebStorage",
-        "Default/Storage",
-        "Local Storage",
-        "IndexedDB",
-        "Service Worker",
-        "databases",
-        "File System",
-        "Cookies",
-        "blob_storage",
-        "WebStorage",
-        "Storage"
+private fun webViewSiteStorageSize(context: Context): Long =
+    webViewStorageDirectorySize(
+        context,
+        listOf(
+            "Default/Local Storage",
+            "Default/Service Worker",
+            "Default/databases",
+            "Default/File System",
+            "Default/Cookies",
+            "Default/blob_storage",
+            "Default/WebStorage",
+            "Default/Storage",
+            "Local Storage",
+            "Service Worker",
+            "databases",
+            "File System",
+            "Cookies",
+            "blob_storage",
+            "WebStorage",
+            "Storage"
+        )
     )
-    var totalSize = 0L
-    for (root in roots) {
-        if (!root.exists()) continue
-        for (sub in subPaths) {
-            val f = File(root, sub)
-            if (f.exists()) {
-                totalSize += directorySize(f)
+
+private fun webViewIndexedDbSize(context: Context): Long =
+    webViewStorageDirectorySize(context, listOf("Default/IndexedDB", "IndexedDB"))
+
+/**
+ * Sums unique canonical directories so alternate WebView roots or overlapping
+ * paths cannot cause the same on-disk bytes to be counted more than once.
+ */
+private fun webViewStorageDirectorySize(context: Context, relativePaths: List<String>): Long {
+    val candidates = getWebViewDataDirs(context)
+        .flatMap { root -> relativePaths.map { File(root, it) } }
+        .filter { it.exists() }
+        .mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        .distinctBy { it.path }
+        .sortedBy { it.path.length }
+
+    val nonOverlapping = mutableListOf<File>()
+    for (candidate in candidates) {
+        if (nonOverlapping.none { parent ->
+                candidate.path == parent.path || candidate.toPath().startsWith(parent.toPath())
             }
+        ) {
+            nonOverlapping += candidate
         }
     }
-    return totalSize
+    return nonOverlapping.sumOf(::directorySize)
 }
 
 private suspend fun clearCacheOnly(context: Context): Long {
