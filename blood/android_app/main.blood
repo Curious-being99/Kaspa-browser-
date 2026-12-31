@@ -143,8 +143,10 @@ pub fn event(
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
         // BloodView.postEvent dispatches application-defined events with kind 265.
         // Code 1 carries the active WebView URL as validated UTF-8 bytes.
-        if kind == 265u32 && a == 1i32 {
-            host.model.address = std.str_utf8(text)
+        if kind == ui.android.EV_EXTERNAL && a == 1i32 {
+            // Blood v0.0.27 exposes byte-slice UTF-8 conversion as
+            // std.bytes.to_str([u8]); reject malformed host payloads safely.
+            host.model.address = std.bytes.to_str(text) catch { _ => "" }
         } else {
             let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
             ui.android.route_with(
