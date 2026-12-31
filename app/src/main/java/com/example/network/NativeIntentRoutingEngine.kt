@@ -68,7 +68,6 @@ object NativeIntentRoutingEngine {
         if (cleanUrl.isBlank()) return false
 
         if (cleanUrl.startsWith("intent://", ignoreCase = true)) {
-            if (!hasUserGesture) return true
             return try {
                 val grantFlagsMask = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -87,6 +86,11 @@ object NativeIntentRoutingEngine {
                     it.component = null
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     it.flags = it.flags and grantFlagsMask.inv()
+                }
+
+                if (!hasUserGesture && !isOAuthCallbackUri(parsedIntent.data)) {
+                    Log.d(TAG, "Blocked non-gesture intent:// navigation without an OAuth result")
+                    return true
                 }
 
                 if (parsedIntent.`package` == context.packageName ||
