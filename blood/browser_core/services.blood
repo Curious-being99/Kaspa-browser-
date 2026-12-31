@@ -281,3 +281,164 @@ test "service results must match request session tab and sequence" {
     assert service_result_matches(expected, matching)
     assert !service_result_matches(expected, stale_tab)
 }
+
+/// One outstanding operation per service domain. Request IDs come from one
+/// monotonic allocator, while each service retains its own pending identity.
+/// Zero request_id means that service has no outstanding operation.
+@derive(Copy)
+pub struct BrowserServiceLedger {
+    pub next_request_id: u64,
+    pub storage_pending: RequestIdentity,
+    pub history_pending: RequestIdentity,
+    pub cookie_pending: RequestIdentity,
+    pub network_pending: RequestIdentity,
+    pub resource_pending: RequestIdentity,
+}
+
+pub fn initial_service_ledger() -> BrowserServiceLedger {
+    BrowserServiceLedger {
+        next_request_id: 1,
+        storage_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        history_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        cookie_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        network_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        resource_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+    }
+}
+
+pub fn allocate_service_identity(
+    ledger: BrowserServiceLedger,
+    session_id: u64,
+    tab_id: u64,
+    sequence: u64,
+) -> (BrowserServiceLedger, RequestIdentity) {
+    let identity = RequestIdentity {
+        request_id: ledger.next_request_id,
+        session_id,
+        tab_id,
+        sequence,
+    }
+    let updated = BrowserServiceLedger {
+        next_request_id: ledger.next_request_id + 1,
+        storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending,
+        cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending,
+        resource_pending: ledger.resource_pending,
+    }
+    (updated, identity)
+}
+
+pub fn begin_storage(
+    ledger: BrowserServiceLedger,
+    identity: RequestIdentity,
+) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.storage_pending.request_id != 0 {
+        .None
+    } else {
+        .Some(BrowserServiceLedger {
+            next_request_id: ledger.next_request_id,
+            storage_pending: identity,
+            history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending,
+            network_pending: ledger.network_pending,
+            resource_pending: ledger.resource_pending,
+        })
+    }
+}
+
+pub fn begin_history(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.history_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: identity, cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_cookie(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.cookie_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: identity,
+        network_pending: ledger.network_pending, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_network(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.network_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+        network_pending: identity, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_resource(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.resource_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending, resource_pending: identity,
+    }) }
+}
+
+/// A completion is accepted only for the exact pending identity in its own
+/// service domain. A stale or cross-service completion leaves the ledger intact.
+pub fn accept_service_completion(
+    ledger: BrowserServiceLedger,
+    service_kind: u64,
+    identity: RequestIdentity,
+) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) { .None }
+    else if service_kind == 1 && service_result_matches(ledger.storage_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+            network_pending: ledger.network_pending, resource_pending: ledger.resource_pending })
+    } else if service_kind == 2 && service_result_matches(ledger.history_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending,
+            history_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            cookie_pending: ledger.cookie_pending, network_pending: ledger.network_pending,
+            resource_pending: ledger.resource_pending })
+    } else if service_kind == 3 && service_result_matches(ledger.cookie_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            network_pending: ledger.network_pending, resource_pending: ledger.resource_pending })
+    } else if service_kind == 4 && service_result_matches(ledger.network_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending,
+            network_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            resource_pending: ledger.resource_pending })
+    } else if service_kind == 5 && service_result_matches(ledger.resource_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending, network_pending: ledger.network_pending,
+            resource_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 } })
+    } else { .None }
+}
+
+test "service ledger allocates unique identities and tracks independent services" {
+    let ledger = initial_service_ledger()
+    let (allocated, first) = allocate_service_identity(ledger, 7, 9, 1)
+    let (allocated, second) = allocate_service_identity(allocated, 7, 9, 2)
+    assert first.request_id != second.request_id
+    let with_storage = begin_storage(allocated, first).unwrap()
+    let with_cookie = begin_cookie(with_storage, second).unwrap()
+    assert with_cookie.storage_pending.request_id == first.request_id
+    assert with_cookie.cookie_pending.request_id == second.request_id
+}
+
+test "service ledger rejects stale and cross-domain completions" {
+    let ledger = initial_service_ledger()
+    let (ledger, identity) = allocate_service_identity(ledger, 7, 9, 1)
+    let pending = begin_storage(ledger, identity).unwrap()
+    let wrong = RequestIdentity { request_id: identity.request_id, session_id: 7, tab_id: 10, sequence: 1 }
+    assert accept_service_completion(pending, 1, wrong).is_none()
+    assert accept_service_completion(pending, 2, identity).is_none()
+    let completed = accept_service_completion(pending, 1, identity).unwrap()
+    assert completed.storage_pending.request_id == 0
+}
