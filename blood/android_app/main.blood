@@ -7,6 +7,20 @@ pub enum Msg {
     Forward
     Reload
     Submit
+    ToggleMenu
+    Wallet
+    Agent
+    Bookmarks
+    FindPage
+    DevConsole
+    DesktopSite
+    SharePage
+    AddToDevice
+    ReaderMode
+    TranslatePage
+    CustomizeBackground
+    OfflineGames
+    NetworkRadar
     AddressChanged(str)
 }
 
@@ -40,6 +54,7 @@ pub struct BrowserModel {
     pub address: str = ""
     pub pending_url: str = ""
     pub pending_command: u32 = 0u32
+    pub menu_open: bool = false
 }
 
 @derive(std.Storable)
@@ -184,6 +199,32 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
             v.text("active_tab", "Active: ${model.active_tab}", ui.StyleId.none())
             v.space()
             v.button("new_tab", "+ New tab", .NewTab)
+            v.button("browser_menu", "⋮", .ToggleMenu)
+        }
+        if model.menu_open {
+            v.col("browser_menu_panel", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                v.row("menu_primary", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_wallet", "Kaspa Wallet", .Wallet)
+                    v.button("menu_agent", "Si Agent", .Agent)
+                    v.button("menu_bookmarks", "Bookmarks", .Bookmarks)
+                }
+                v.row("menu_tools", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_find", "Find in Page", .FindPage)
+                    v.button("menu_console", "Dev Console", .DevConsole)
+                    v.button("menu_desktop", "Desktop site", .DesktopSite)
+                }
+                v.row("menu_page", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_share", "Share Page", .SharePage)
+                    v.button("menu_install", "Add to device", .AddToDevice)
+                    v.button("menu_reader", "Reader Mode", .ReaderMode)
+                }
+                v.row("menu_more", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_translate", "Translate", .TranslatePage)
+                    v.button("menu_customize", "Customize", .CustomizeBackground)
+                    v.button("menu_games", "Offline Games", .OfflineGames)
+                    v.button("menu_network", "Mesh Radar", .NetworkRadar)
+                }
+            }
         }
     }
 }
@@ -207,6 +248,20 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .Forward => { dispatch(CMD_FORWARD, mut model) }
         .Reload => { dispatch(CMD_RELOAD, mut model) }
         .NewTab => { dispatch(CMD_NEW_TAB, mut model) }
+        .ToggleMenu => { model.menu_open = !model.menu_open }
+        .Wallet => { model.menu_open = false; dispatch(6u32, mut model) }
+        .Agent => { model.menu_open = false; dispatch(7u32, mut model) }
+        .Bookmarks => { model.menu_open = false; dispatch(8u32, mut model) }
+        .FindPage => { model.menu_open = false; dispatch(9u32, mut model) }
+        .DevConsole => { model.menu_open = false; dispatch(10u32, mut model) }
+        .DesktopSite => { model.menu_open = false; dispatch(11u32, mut model) }
+        .SharePage => { model.menu_open = false; dispatch(12u32, mut model) }
+        .AddToDevice => { model.menu_open = false; dispatch(13u32, mut model) }
+        .ReaderMode => { model.menu_open = false; dispatch(14u32, mut model) }
+        .TranslatePage => { model.menu_open = false; dispatch(15u32, mut model) }
+        .CustomizeBackground => { model.menu_open = false; dispatch(16u32, mut model) }
+        .OfflineGames => { model.menu_open = false; dispatch(17u32, mut model) }
+        .NetworkRadar => { model.menu_open = false; dispatch(18u32, mut model) }
     }
     cmds
 }
