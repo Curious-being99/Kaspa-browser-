@@ -172,6 +172,7 @@ pub fn valid_storage_request(request: StorageRequest) -> bool {
         && request.operation_kind <= 5
         && request.store_kind > 0
         && request.origin_id != 0
+        && (!request.private_profile || request.operation_kind == 1)
 }
 
 /// Renderer commands are correlated and use only defined operation kinds.
@@ -265,6 +266,7 @@ pub fn valid_cookie_request(request: CookieRequest) -> bool {
         && request.origin_id != 0
         && request.operation_kind > 0
         && request.operation_kind <= 4
+        && (!request.private_profile || request.operation_kind == 1)
 }
 
 pub fn valid_history_request(request: HistoryRequest) -> bool {
