@@ -14,7 +14,6 @@ import java.io.File
  */
 class BloodBrowserHostView private constructor(
     context: Context,
-    bloodView: View,
     private val bloodView: View,
     private var onCommand: (Int, String) -> Unit
 ) : FrameLayout(context) {
@@ -117,7 +116,7 @@ class BloodBrowserHostView private constructor(
                 val viewClass = Class.forName(BLOOD_VIEW_CLASS, true, context.classLoader)
                 val constructor = viewClass.getConstructor(Context::class.java)
                 val bloodView = constructor.newInstance(context) as? View ?: return null
-                BloodBrowserHostView(context, bloodView, bloodView, onCommand)
+                BloodBrowserHostView(context, bloodView, onCommand)
             } catch (_: ReflectiveOperationException) {
                 null
             } catch (_: LinkageError) {
