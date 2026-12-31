@@ -89,6 +89,12 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_CUSTOMIZE_BACKGROUND = 16
         const val COMMAND_OFFLINE_GAMES = 17
         const val COMMAND_NETWORK_RADAR = 18
+        const val COMMAND_KASPAD = 24
+        const val COMMAND_KACHAT = 25
+        const val COMMAND_KASPLAY = 26
+        const val COMMAND_DOTK = 27
+        const val COMMAND_KASMAP = 28
+        const val COMMAND_KASPA_ROCKET = 29
 
         // Matches the application-defined code in main.blood. BloodView itself
         // delivers it as ui.android EV_EXTERNAL (wire kind 265).
