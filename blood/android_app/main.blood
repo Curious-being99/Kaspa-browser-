@@ -514,7 +514,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .MenuUpdate => { model.menu_open = false; dispatch(37u32, mut model) }
         .MenuTheme => { model.menu_open = false; dispatch(16u32, mut model) }
         .MenuQr => { model.menu_open = false; dispatch(38u32, mut model) }
-        .KazviewRefresh => { dispatch(KAZVIEW_CMD_REFRESH_STATUS, mut model) }
+        .KazviewRefresh => { dispatch_kazview(KAZVIEW_CMD_REFRESH_STATUS, "", "", false, "Blood status refresh", mut model) }
         .KazviewWarmUp => { dispatch_kazview(KAZVIEW_CMD_WARM_UP, "", "", false, "Blood warm-up", mut model) }
         .KazviewApplyProfiles => { dispatch_kazview(KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS, "", "", false, "Blood profile optimization", mut model) }
         .KazviewPrepareStandby => { dispatch_kazview(KAZVIEW_CMD_PREPARE_STANDBY, "", "", false, "Blood standby preparation", mut model) }
