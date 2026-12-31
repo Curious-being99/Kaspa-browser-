@@ -78,3 +78,15 @@ jobs:
       - name: Lint browser core
         working-directory: blood/browser_core
         run: blood lint
+
+      - name: Load Blood Android application
+        working-directory: blood/android_app
+        run: blood load .
+
+      - name: Check Blood Android application
+        working-directory: blood/android_app
+        run: blood check
+
+      - name: Lint Blood Android application
+        working-directory: blood/android_app
+        run: blood lint
