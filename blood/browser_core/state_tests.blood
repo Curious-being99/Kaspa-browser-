@@ -283,3 +283,28 @@ test "tab state transitions preserve session and request sequence" {
     assert closed.active_tab_id == 1
     assert closed.tab_count == 1
 }
+
+
+test "renderer ready event updates Blood-owned tab state only for current session" {
+    let initial = initial_state(1234)
+    let event = RendererEvent {
+        identity: RequestIdentity { request_id: 1, session_id: 1234, tab_id: 9, sequence: 1 },
+        phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
+    }
+    let updated = renderer_event_received(initial, event, 2)
+    assert updated.active_tab_id == 9
+    assert updated.tab_count == 2
+    let stale = RendererEvent {
+        identity: RequestIdentity { request_id: 1, session_id: 9999, tab_id: 10, sequence: 1 },
+        phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
+    }
+    assert renderer_event_received(updated, stale, 3).active_tab_id == 9
+}
+
+test "legacy snapshot restoration retains active tab and count in new session" {
+    let restored = restore_legacy_state(9876, 3, 4)
+    assert restored.session_id == 9876
+    assert restored.active_tab_id == 3
+    assert restored.tab_count == 4
+    assert restored.has_active_tab
+}
