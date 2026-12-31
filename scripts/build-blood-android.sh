@@ -108,7 +108,6 @@ cat > "$TEST_PACKAGE/package.blood" <<'BLOOD_TEST_MANIFEST'
 Package {
     name: "kazium_blood_browser"
     entry: "kazium_blood_browser.main"
-    toolchain: "0.0.27"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.android", source: .Blood, allow_ffi: true },
