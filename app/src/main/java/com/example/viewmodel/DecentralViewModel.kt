@@ -1249,13 +1249,13 @@ class DecentralViewModel(
         onComplete: (Boolean) -> Unit
     ) {
         viewModelScope.launch {
-            val count = runCatching {
+            val result = runCatching {
                 hibernateColdTabsFromCoordinator(maxLiveWebViews)
-            }.getOrElse {
-                android.util.Log.w("DecentralViewModel", "Coordinator hibernation failed: ${it.message}")
-                0
             }
-            onComplete(count > 0)
+            result.onFailure {
+                android.util.Log.w("DecentralViewModel", "Coordinator hibernation failed: ${it.message}")
+            }
+            onComplete(result.getOrNull()?.let { it >= 0 } ?: false)
         }
     }
 
@@ -1296,7 +1296,7 @@ class DecentralViewModel(
             )
             false
         }
-        if (!committed) return 0
+        if (!committed) return -1
 
         val destroyed = withContext(Dispatchers.Main.immediate) {
             webViewTabManager.completeColdTabHibernation(
