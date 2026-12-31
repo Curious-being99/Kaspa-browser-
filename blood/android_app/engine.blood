@@ -241,7 +241,7 @@ pub fn kazview_protocol_envelope(tab_id: str, url: str) -> KazviewProtocolEnvelo
         tab_id: tab_id.clone(),
         profile_id: "default",
         privacy_mode: false,
-        url,
+        url: url.clone(),
         reason: "Blood coordinator request",
     }
 }
