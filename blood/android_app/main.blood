@@ -26,7 +26,7 @@ pub struct BrowserHost {
 }
 
 extern service HostBridge {
-    fn dispatch(command: u32, input: str) -> bool = "blood_browser_dispatch";
+    fn dispatch(command: u32, input: std.ffi.CStr) -> bool = "blood_browser_dispatch";
 }
 
 priv const CMD_NAVIGATE: u32 = 1u32
@@ -42,7 +42,7 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
     v.button_box("blood-go", "Go", .Fixed(52.0), .Fixed(40.0), style, .Submit)
 }
 
-priv fn dispatch(command: u32, input: str, mut model: BrowserModel) {
+priv fn dispatch(command: u32, move input: str, mut model: BrowserModel) {
     // The ui.App callback is deliberately pure. Defer native side effects until
     // blood_android_event regains the host capability after routing.
     model.pending_command = command
@@ -71,7 +71,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
 
 impl ui.App<Msg> for BrowserModel {
     fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
-    fn on(mut model: BrowserModel, move msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = on(mut model, move msg, move cmds) }
+    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) { let _ = on(mut model, move msg.clone(), move cmds) }
 }
 
 extern service Bridge {
@@ -112,7 +112,7 @@ pub fn event(
     now_ns: u64,
     reduce_motion: bool,
     text: [u8],
-) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost } {
+) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost, std.mem.Arena } {
     let _ = text
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
@@ -124,10 +124,15 @@ pub fn event(
             on,
         )
         if host.model.pending_command != 0u32 {
-            if HostBridge.dispatch(host.model.pending_command, host.model.pending_input) {
-                host.model.status = 1u8
-            } else {
-                host.model.status = 2u8
+            match std.ffi.CStr.from_str(host.model.pending_input) {
+                .Ok(c_input) => {
+                    if HostBridge.dispatch(host.model.pending_command, c_input) {
+                        host.model.status = 1u8
+                    } else {
+                        host.model.status = 2u8
+                    }
+                }
+                .Err(_) => { host.model.status = 2u8 }
             }
             host.model.pending_command = 0u32
             host.model.pending_input = ""
