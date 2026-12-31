@@ -941,6 +941,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         viewModel.onUserSubmitUrl("https://kasparocket.fun")
                     }
                 }
+            }?.also { host ->
+                host.attachKazviewCoordinator(viewModel.webViewTabManager) { activeTabId }
             }
         } else null
     }
