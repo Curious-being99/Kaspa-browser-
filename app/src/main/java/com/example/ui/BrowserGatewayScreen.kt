@@ -877,6 +877,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         viewModel.webViewTabManager.activateTab(tabId)
         val tabWv = viewModel.webViewTabManager.getWebView(tabId)
         val tabUrl = tabWv?.url
+        // Publish only committed WebView state; never overwrite an address
+        // currently being edited in the Compose toolbar.
+        if (!isInputFocused) bloodGoHost?.publishBrowserUrl(tabUrl.orEmpty())
         val tabProg = tabWv?.progress ?: 0
         if (tabWv != null && com.example.util.ToolbarProgressTracker.isTrackableUrl(tabUrl)) {
             if (tabProg in 1..99) {
@@ -3066,6 +3069,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 }
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     val viewUrl = view?.url
+                                    if (view != null && view === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                        bloodGoHost?.publishBrowserUrl(viewUrl.orEmpty())
+                                    }
                                     val pendingTarget = progressTracker.state.value.activeUrl ?: currentResource?.url
                                     if (newProgress >= 100) {
                                         val completed = progressTracker.finishNavigationIfMatches(
@@ -3268,6 +3274,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                             override fun onPageStarted(wv: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                 super.onPageStarted(wv, url, favicon)
+                                                if (wv != null && wv === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                                    bloodGoHost?.publishBrowserUrl(url ?: wv.url.orEmpty())
+                                                }
                                                 if (wv != null) {
                                                     if (url != null) {
                                                         com.example.util.KaspaWebViewConfigurator.checkAndConfigureForUrl(wv, url)
@@ -3660,6 +3669,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     val curUrl = view?.url
+                                    if (view != null && view === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                        bloodGoHost?.publishBrowserUrl(curUrl.orEmpty())
+                                    }
                                     val curProg = view?.progress ?: 100
                                     val isBlankWhileTrackable = !com.example.util.ToolbarProgressTracker.isTrackableUrl(url) &&
                                         (com.example.util.ToolbarProgressTracker.isTrackableUrl(currentResource?.url) ||
