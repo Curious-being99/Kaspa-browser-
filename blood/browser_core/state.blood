@@ -156,11 +156,19 @@ pub fn tab_closed(
 
 
 /// Apply renderer lifecycle observations to the Blood-owned tab/session state.
+/// Renderer callbacks are observations, not authority to create/select tabs.
+/// The complete snapshot reconciliation path owns tab membership updates.
 pub fn renderer_event_received(state: BrowserState, event: RendererEvent, resulting_tab_count: u64) -> BrowserState {
-    if !valid_renderer_event(event) || event.identity.session_id != state.session_id || event.phase != 1 || !event.succeeded {
+    if !valid_renderer_event(event)
+        || event.identity.session_id != state.session_id
+        || event.identity.tab_id != state.active_tab_id
+        || event.phase != 1
+        || !event.succeeded
+        || resulting_tab_count != state.tab_count
+    {
         state
     } else {
-        tab_opened(state, event.identity.tab_id, resulting_tab_count)
+        state
     }
 }
 
@@ -208,16 +216,3 @@ pub fn reconcile_tab_snapshot(
 
 /// Renderer callbacks are observations, not authority to create/select tabs.
 /// The full snapshot reconciliation path validates and applies tab membership.
-pub fn renderer_event_received(state: BrowserState, event: RendererEvent, resulting_tab_count: u64) -> BrowserState {
-    if !valid_renderer_event(event)
-        || event.identity.session_id != state.session_id
-        || event.identity.tab_id != state.active_tab_id
-        || event.phase != 1
-        || !event.succeeded
-        || resulting_tab_count != state.tab_count
-    {
-        state
-    } else {
-        state
-    }
-}
