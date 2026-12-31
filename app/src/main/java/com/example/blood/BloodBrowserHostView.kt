@@ -50,6 +50,41 @@ class BloodBrowserHostView private constructor(
         onCommand = handler
     }
 
+    fun publishNewsItems(items: List<com.example.data.KaspaNewsItem>): Boolean {
+        if (items.size > MAX_NEWS_ITEMS) return false
+        val array = org.json.JSONArray()
+        for (item in items) {
+            if (item.url.isBlank() || item.url.length > MAX_URL_CHARS) continue
+            array.put(org.json.JSONObject().apply {
+                put("title", item.title.take(2048))
+                put("desc", item.desc.take(4096))
+                put("url", item.url)
+                put("category", item.category)
+                put("timestamp", item.timestamp)
+                put("author", item.author.take(512))
+                put("video_id", item.videoId.orEmpty())
+                put("duration", item.duration.orEmpty())
+                put("image_url", item.imageUrl.orEmpty())
+            })
+        }
+        return postBloodEvent(EVENT_NEWS_ITEMS, array.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun publishHomePreferences() {
+        val prefs = context.getSharedPreferences(HOME_UI_PREFS, Context.MODE_PRIVATE)
+        val payload = org.json.JSONObject().apply {
+            put("shortcuts_visible", prefs.getBoolean(KEY_SHOW_SHORTCUTS, true))
+            put("news_visible", prefs.getBoolean(KEY_SHOW_NEWS, true))
+        }
+        postBloodEvent(EVENT_HOME_PREFERENCES, payload.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun setHomeSectionVisibility(key: String, visible: Boolean) {
+        context.getSharedPreferences(HOME_UI_PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(key, visible).apply()
+        publishHomePreferences()
+    }
+
     /**
      * Uses the same SharedPreferences contract as the original Kotlin
      * CustomShortcutManager. Blood owns the shortcut UI/model; Android owns
@@ -225,6 +260,8 @@ class BloodBrowserHostView private constructor(
                 COMMAND_REMOVE_CUSTOM_SHORTCUT -> {
                     if (removeCustomShortcut(rawInput)) publishCustomShortcuts()
                 }
+                COMMAND_TOGGLE_SHORTCUTS -> setHomeSectionVisibility(KEY_SHOW_SHORTCUTS, rawInput == "1")
+                COMMAND_TOGGLE_NEWS -> setHomeSectionVisibility(KEY_SHOW_NEWS, rawInput == "1")
                 else -> onCommand(command, rawInput)
             }
         }
@@ -233,7 +270,10 @@ class BloodBrowserHostView private constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         nativeBindHost()
-        post { publishCustomShortcuts() }
+        post {
+            publishCustomShortcuts()
+            publishHomePreferences()
+        }
     }
 
     override fun onDetachedFromWindow() {
@@ -277,6 +317,16 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_SAVE_CUSTOM_SHORTCUTS = 30
         const val COMMAND_ADD_CUSTOM_SHORTCUT = 31
         const val COMMAND_REMOVE_CUSTOM_SHORTCUT = 32
+        const val COMMAND_HOME_SETTINGS = 33
+        const val COMMAND_HOME_HISTORY = 34
+        const val COMMAND_HOME_PASSWORDS = 35
+        const val COMMAND_HOME_PASSKEY_DIAGNOSTICS = 36
+        const val COMMAND_HOME_UPDATE = 37
+        const val COMMAND_HOME_QR = 38
+        const val COMMAND_TOGGLE_SHORTCUTS = 39
+        const val COMMAND_TOGGLE_NEWS = 40
+        const val COMMAND_REFRESH_NEWS = 41
+        const val COMMAND_OPEN_NEWS = 42
 
         private const val SHORTCUT_PREFS = "browser_custom_shortcuts"
         private const val SHORTCUTS_KEY = "shortcuts_list"
@@ -288,6 +338,12 @@ class BloodBrowserHostView private constructor(
         // delivers it as ui.android EV_EXTERNAL (wire kind 265).
         private const val EVENT_BROWSER_URL = 1
         private const val EVENT_CUSTOM_SHORTCUTS = 2
+        private const val EVENT_NEWS_ITEMS = 3
+        private const val EVENT_HOME_PREFERENCES = 4
+        private const val HOME_UI_PREFS = "kazium_home_ui_prefs"
+        private const val KEY_SHOW_SHORTCUTS = "show_home_shortcuts"
+        private const val KEY_SHOW_NEWS = "show_home_news_feed"
+        private const val MAX_NEWS_ITEMS = 250
 
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
