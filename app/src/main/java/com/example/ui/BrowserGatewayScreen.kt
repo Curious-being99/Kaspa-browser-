@@ -880,6 +880,21 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
                         viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
                     }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ORG -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.org")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BRAID -> {
+                        viewModel.onUserSubmitUrl("https://app.braidswap.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_COM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_STREAM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.stream")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_IGRALABS -> {
+                        viewModel.onUserSubmitUrl("https://igralabs.com")
+                    }
                     com.example.blood.BloodBrowserHostView.COMMAND_KASPAD -> {
                         viewModel.onUserSubmitUrl("https://kaskad.live")
                     }
