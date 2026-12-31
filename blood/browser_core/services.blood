@@ -1,0 +1,139 @@
+namespace browser_core
+
+/// Blood-owned browser service boundary. Implementations decide what operation
+/// is permitted and produce typed requests. Platform adapters only execute
+/// these requests and return correlated results; they must not make policy.
+pub struct BrowserServicePolicy {
+    pub profile: ProfileState,
+    pub session_id: u64,
+    pub active_tab_id: u64,
+}
+
+/// Storage service entry point. Payload bytes are transported separately; the
+/// request carries identity, scope and bounded metadata.
+pub fn storage_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    operation_kind: u64,
+    store_kind: u64,
+    origin_id: u64,
+    key_id: u64,
+    payload_size: u64,
+) -> Option<StorageRequest> {
+    let request = StorageRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        operation_kind,
+        store_kind,
+        origin_id,
+        key_id,
+        payload_size,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_storage_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Validate a platform storage completion against the originating request.
+pub fn accept_storage_result(request: StorageRequest, result: StorageResult) -> bool {
+    valid_storage_request(request)
+        && valid_storage_result(result)
+        && request.identity.request_id == result.identity.request_id
+        && request.identity.session_id == result.identity.session_id
+        && request.identity.tab_id == result.identity.tab_id
+        && request.identity.sequence == result.identity.sequence
+}
+
+/// Cookie service policy is evaluated in Blood before the platform adapter
+/// accesses the browser cookie store.
+pub fn cookie_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    origin_id: u64,
+    operation_kind: u64,
+    value_size: u64,
+) -> Option<CookieRequest> {
+    let request = CookieRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        origin_id,
+        operation_kind,
+        value_size,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_cookie_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// History service policy prevents private-profile writes before the Room
+/// adapter is called. Private profiles may query only their session context.
+pub fn history_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    operation_kind: u64,
+    entry_id: u64,
+) -> Option<HistoryRequest> {
+    let request = HistoryRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        operation_kind,
+        entry_id,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_history_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Resource lifecycle decisions originate in Blood; Android owns only the
+/// actual native allocation/release operation.
+pub fn resource_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    resource_id: u64,
+    operation_kind: u64,
+    estimated_bytes: u64,
+    priority: u64,
+) -> Option<BrowserResourceRequest> {
+    let request = BrowserResourceRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        resource_id,
+        operation_kind,
+        estimated_bytes,
+        priority,
+    }
+    if !valid_profile_state(policy.profile) || !valid_browser_resource_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
