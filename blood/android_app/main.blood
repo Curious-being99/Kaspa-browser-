@@ -596,7 +596,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 let target_kind = navigation_target_kind(raw_input)
-                queue_navigation(move raw_input, target_kind, true, mut model)
+                queue_navigation(move raw_input, target_kind, true, CMD_NAVIGATE, mut model)
             } else {
                 model.status = 2u8
             }
