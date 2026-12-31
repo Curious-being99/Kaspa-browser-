@@ -649,3 +649,111 @@ test "OAuth callback policy requires a valid request identity and bounded URI" {
     assert oauth_callback_operation(invalid, "myapp://oauth/callback?code=abc", false).is_none()
     assert oauth_callback_operation(valid, "", true).is_none()
 }
+
+
+/// OAuth callback launch authorization is decided in Blood. Android receives
+/// only this typed, already-approved capability request and performs the
+/// ACTION_VIEW launch; it must not re-decide whether a redirect is OAuth.
+@derive(Copy)
+pub struct OAuthCallbackCapabilityRequest {
+    pub identity: RequestIdentity,
+    pub callback_url: str,
+    pub has_user_gesture: bool,
+    pub is_intent_uri: bool,
+}
+
+/// Callback-shaped authorization results are the only no-gesture exception.
+/// The caller supplies parsed URI facts; URI parsing and package resolution
+/// remain platform mechanics, while these authorization rules stay in Blood.
+pub fn oauth_callback_launch_operation(
+    identity: RequestIdentity,
+    callback_url: str,
+    scheme: str,
+    destination: str,
+    has_authorization_result: bool,
+    has_user_gesture: bool,
+    is_intent_uri: bool,
+    targets_host_package: bool,
+) -> Option<OAuthCallbackCapabilityRequest> {
+    let normalized_scheme = scheme.to_lowercase()
+    let normalized_destination = destination.to_lowercase()
+    let callback_destination =
+        normalized_destination.contains("callback")
+        || normalized_destination.contains("oauth")
+        || normalized_destination.contains("authorize")
+        || normalized_destination.contains("auth")
+        || normalized_destination.contains("redirect")
+        || normalized_destination.contains("signin")
+        || normalized_destination.contains("login")
+    let web_or_internal_scheme =
+        normalized_scheme == "http"
+        || normalized_scheme == "https"
+        || normalized_scheme == "file"
+        || normalized_scheme == "content"
+        || normalized_scheme == "javascript"
+        || normalized_scheme == "data"
+        || normalized_scheme == "blob"
+        || normalized_scheme == "about"
+    let is_authorized_oauth_callback =
+        !web_or_internal_scheme && has_authorization_result && callback_destination
+    if !valid_request_identity(identity)
+        || callback_url.is_empty()
+        || normalized_scheme.is_empty()
+        || targets_host_package
+        || (!has_user_gesture && !is_authorized_oauth_callback)
+    {
+        .None
+    } else {
+        .Some(OAuthCallbackCapabilityRequest {
+            identity,
+            callback_url,
+            has_user_gesture,
+            is_intent_uri,
+        })
+    }
+}
+
+test "OAuth callback allows an authorization redirect without a user gesture" {
+    let identity = RequestIdentity { request_id: 41, session_id: 7, tab_id: 9, sequence: 12 }
+    assert oauth_callback_launch_operation(
+        identity, "myapp://oauth/callback?code=abc", "myapp", "/oauth/callback",
+        true, false, false, false,
+    ).is_some()
+}
+
+test "OAuth callback policy blocks arbitrary background custom schemes" {
+    let identity = RequestIdentity { request_id: 42, session_id: 7, tab_id: 9, sequence: 13 }
+    assert oauth_callback_launch_operation(
+        identity, "evil://open?token=abc", "evil", "/open",
+        true, false, false, false,
+    ).is_none()
+    assert oauth_callback_launch_operation(
+        identity, "evil://oauth/callback", "evil", "/oauth/callback",
+        false, false, false, false,
+    ).is_none()
+}
+
+test "OAuth callback policy preserves gesture launches but blocks host self-targeting" {
+    let identity = RequestIdentity { request_id: 43, session_id: 7, tab_id: 9, sequence: 14 }
+    assert oauth_callback_launch_operation(
+        identity, "custom://open", "custom", "/open",
+        false, true, false, false,
+    ).is_some()
+    assert oauth_callback_launch_operation(
+        identity, "intent://oauth/callback?code=abc", "custom", "/oauth/callback",
+        true, false, true, true,
+    ).is_none()
+}
+
+test "OAuth callback policy rejects malformed request identities and web URLs" {
+    let invalid = RequestIdentity { request_id: 0, session_id: 7, tab_id: 9, sequence: 15 }
+    let valid = RequestIdentity { request_id: 44, session_id: 7, tab_id: 9, sequence: 15 }
+    assert oauth_callback_launch_operation(
+        invalid, "myapp://oauth/callback?code=abc", "myapp", "/oauth/callback",
+        true, false, false, false,
+    ).is_none()
+    assert oauth_callback_launch_operation(
+        valid, "https://example.com/oauth/callback?code=abc", "https", "/oauth/callback",
+        true, false, false, false,
+    ).is_none()
+}
