@@ -797,6 +797,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     // Keep the native callback reading the latest Compose address text even
     // though the native Blood view itself is remembered across recompositions.
     val latestBloodAddress = androidx.compose.runtime.rememberUpdatedState(textFieldValue.text)
+    val latestBloodActiveTabId = androidx.compose.runtime.rememberUpdatedState(activeTabId)
     val bloodGoHost = remember(context) {
         if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
             com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
@@ -942,9 +943,15 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     }
                 }
             }?.also { host ->
-                host.attachKazviewCoordinator(viewModel.webViewTabManager) { activeTabId }
+                host.attachKazviewCoordinator(viewModel.webViewTabManager) { latestBloodActiveTabId.value }
             }
         } else null
+    }
+
+    // Keep Blood's coordinator view synchronized with the real WebView registry
+    // after tab switches, navigation commits and loading transitions.
+    LaunchedEffect(activeTabId, webViewInstance, urlInput, isWebLoading) {
+        bloodGoHost?.publishKazviewState()
     }
 
     LaunchedEffect(isInputFocused) {
