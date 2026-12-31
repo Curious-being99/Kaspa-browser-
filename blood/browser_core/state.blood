@@ -153,3 +153,30 @@ pub fn tab_closed(
         }
     }
 }
+
+
+/// Apply renderer lifecycle observations to the Blood-owned tab/session state.
+pub fn renderer_event_received(state: BrowserState, event: RendererEvent, resulting_tab_count: u64) -> BrowserState {
+    if !valid_renderer_event(event) || event.identity.session_id != state.session_id || event.phase != 1 || !event.succeeded {
+        state
+    } else {
+        tab_opened(state, event.identity.tab_id, resulting_tab_count)
+    }
+}
+
+/// Restore the legacy KZB1 snapshot counters into a fresh Blood session.
+pub fn restore_legacy_state(session_id: u64, active_tab_id: u64, tab_count: u64) -> BrowserState {
+    if session_id == 0 || active_tab_id == 0 || tab_count == 0 {
+        initial_state(session_id)
+    } else {
+        BrowserState {
+            session_id,
+            next_request_id: 1,
+            pending_request_id: 0,
+            navigation_phase: 0,
+            active_tab_id,
+            tab_count,
+            has_active_tab: true,
+        }
+    }
+}
