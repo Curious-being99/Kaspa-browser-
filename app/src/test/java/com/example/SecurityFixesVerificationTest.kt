@@ -331,7 +331,7 @@ class SecurityFixesVerificationTest {
         val callback = "lightermobile://oauth/callback?code=authorization-code&state=abc"
         val handled = com.example.network.NativeIntentRoutingEngine.routeUrl(
             recordingContext, callback, hasUserGesture = false
-        ) { fail("OAuth callback must not fall back to browser navigation") }
+        ) { assertTrue("OAuth callback must not fall back to browser navigation", false) }
         assertTrue("OAuth callback redirect must be routed to the installed app", handled)
         assertEquals("lightermobile", launched?.data?.scheme)
         assertEquals("callback", launched?.data?.lastPathSegment)
@@ -340,9 +340,9 @@ class SecurityFixesVerificationTest {
         val arbitraryDeepLink = "lightermobile://open/settings?token=not-an-oauth-result"
         val arbitraryHandled = com.example.network.NativeIntentRoutingEngine.routeUrl(
             recordingContext, arbitraryDeepLink, hasUserGesture = false
-        ) { fail("Non-OAuth background URI must not be routed") }
+        ) { assertTrue("Non-OAuth background URI must not be routed", false) }
         assertTrue("Untrusted background custom schemes must remain consumed", arbitraryHandled)
-        assertNull("Arbitrary non-gesture URI must not launch another app", launched)
+        assertEquals("Arbitrary non-gesture URI must not launch another app", null, launched)
 
         assertFalse(
             "Ordinary HTTPS navigation must not be classified as an OAuth callback",
