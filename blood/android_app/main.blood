@@ -316,10 +316,9 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
         .None => return 0u64,
     }
     if out.len() < encoded.length { return encoded.length }
-    let _ = std.slice.copy_bytes(
-        mut out[0u64..encoded.length],
-        encoded.bytes[0u64..encoded.length].view_of(),
-    )
+    for i in 0u64..encoded.length {
+        out[i] = encoded.bytes[i]
+    }
     encoded.length
 }
 
