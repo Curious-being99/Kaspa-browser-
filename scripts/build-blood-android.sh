@@ -6,9 +6,11 @@ PACKAGE="${ROOT}/blood/android_app"
 OUTPUT="${1:?usage: build-blood-android.sh OUTPUT_SO}"
 OUTPUT="$(mkdir -p "$(dirname "$OUTPUT")" && cd "$(dirname "$OUTPUT")" && pwd)/$(basename "$OUTPUT")"
 
-# Prefer an explicit override, then PATH, then the checksum-verified
-# location used by the Android CI workflow. Gradle may launch this task from
-# a daemon whose PATH does not include entries appended through GITHUB_PATH.
+# Resolve Blood independently of the caller's PATH or Gradle daemon environment.
+# The CI setup step also installs this pinned toolchain, but Gradle tasks can be
+# invoked from other entry points; bootstrap it here if that installation is absent.
+BLOOD_VERSION_REQUIRED="0.0.27"
+BLOOD_SHA256="cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
 BLOOD_CANDIDATES=()
 if [[ -n "${BLOOD_BIN:-}" ]]; then
   BLOOD_CANDIDATES+=("$BLOOD_BIN")
@@ -17,7 +19,7 @@ PATH_BLOOD="$(command -v blood || true)"
 if [[ -n "$PATH_BLOOD" ]]; then
   BLOOD_CANDIDATES+=("$PATH_BLOOD")
 fi
-BLOOD_CANDIDATES+=("$HOME/.blood/blood")
+BLOOD_CANDIDATES+=("$HOME/.blood/blood" "$HOME/.blood/bin/blood")
 
 BLOOD=""
 for candidate in "${BLOOD_CANDIDATES[@]}"; do
@@ -26,14 +28,40 @@ for candidate in "${BLOOD_CANDIDATES[@]}"; do
     break
   fi
 done
+
 if [[ -z "$BLOOD" ]]; then
-  echo "::error::Blood compiler 0.0.27 not found. Checked BLOOD_BIN, PATH, and $HOME/.blood/blood." >&2
+  command -v curl >/dev/null || { echo "::error::curl is required to bootstrap Blood." >&2; exit 1; }
+  command -v sha256sum >/dev/null || { echo "::error::sha256sum is required to verify Blood." >&2; exit 1; }
+  ARCHIVE="blood-${BLOOD_VERSION_REQUIRED}-linux-x86_64.tar.gz"
+  URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION_REQUIRED}/${ARCHIVE}"
+  TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/blood-${BLOOD_VERSION_REQUIRED}.XXXXXX")"
+  trap 'rm -rf "$TEMP_DIR"' EXIT
+  curl --proto '=https' --tlsv1.2 -fL "$URL" -o "$TEMP_DIR/$ARCHIVE"
+  printf '%s  %s\n' "$BLOOD_SHA256" "$TEMP_DIR/$ARCHIVE" | sha256sum --check --status
+  mkdir -p "$TEMP_DIR/extracted" "$HOME/.blood"
+  tar -xzf "$TEMP_DIR/$ARCHIVE" -C "$TEMP_DIR/extracted"
+  BOOTSTRAPPED_BLOOD="$(find "$TEMP_DIR/extracted" -type f -name blood -perm -u+x -print -quit)"
+  BOOTSTRAPPED_SYSROOT="$(find "$TEMP_DIR/extracted" -type f -path '*/std-store/sysroot.k2' -print -quit)"
+  if [[ -z "$BOOTSTRAPPED_BLOOD" || -z "$BOOTSTRAPPED_SYSROOT" ]]; then
+    echo "::error::Verified Blood archive is missing its compiler or std-store." >&2
+    find "$TEMP_DIR/extracted" -maxdepth 5 -type f -print >&2
+    exit 1
+  fi
+  install -m 0755 "$BOOTSTRAPPED_BLOOD" "$HOME/.blood/blood"
+  rm -rf "$HOME/.blood/std-store"
+  cp -a "$(dirname "$BOOTSTRAPPED_SYSROOT")" "$HOME/.blood/std-store"
+  BLOOD="$HOME/.blood/blood"
+  "$BLOOD" --version | grep -F "$BLOOD_VERSION_REQUIRED" >/dev/null
+fi
+
+if [[ ! -x "$BLOOD" ]]; then
+  echo "::error::Blood compiler path is not executable: $BLOOD" >&2
   exit 1
 fi
 
 VERSION="$("$BLOOD" --version)"
 echo "Blood compiler: $VERSION"
-if [[ "$VERSION" != *"0.0.27"* ]]; then
+if [[ "$VERSION" != *"$BLOOD_VERSION_REQUIRED"* ]]; then
   echo "::error::Expected Blood 0.0.27, got: $VERSION" >&2
   exit 1
 fi
