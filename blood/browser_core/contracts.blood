@@ -79,6 +79,13 @@ pub struct StorageResult {
     pub error_code: u64,
 }
 
+/// Storage results must be correlated and cannot report success with an error.
+pub fn valid_storage_result(result: StorageResult) -> bool {
+    valid_request_identity(result.identity)
+        && (!result.succeeded || result.error_code == 0)
+        && (!result.found || result.succeeded)
+}
+
 /// Backend-neutral rendering request. operation_kind: 1 = create,
 /// 2 = destroy, 3 = load, 4 = stop, 5 = reload, 6 = back,
 /// 7 = forward, 8 = capture, 9 = restore, 10 = viewport.
@@ -142,6 +149,20 @@ pub fn valid_navigation_request(request: NavigationRequest) -> bool {
 pub fn valid_profile_state(profile: ProfileState) -> bool {
     profile.profile_id != 0
         && (!profile.is_private || (!profile.allow_persistent_storage && !profile.allow_history))
+}
+
+/// A tab must have stable tab/profile identity and a nonzero creation order.
+pub fn valid_tab_state(tab: TabState) -> bool {
+    tab.tab_id != 0 && tab.profile_id != 0 && tab.created_sequence != 0
+}
+
+/// Navigation lifecycle events must use a known phase and consistent status.
+pub fn valid_navigation_event(event: NavigationEvent) -> bool {
+    valid_request_identity(event.identity)
+        && event.phase > 0
+        && event.phase <= 6
+        && (event.phase != 5 || event.has_error)
+        && (event.phase == 5 || !event.has_error)
 }
 
 /// Storage writes and reads must be scoped to a profile/session and origin.
