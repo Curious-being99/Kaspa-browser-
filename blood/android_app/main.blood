@@ -975,7 +975,7 @@ pub fn service_request(
                 host.model.browser_state.active_tab_id,
                 state.ledger.next_request_id,
             )
-            let ledger = if service_kind == 1u64 {
+            let ledger: Option<browser_core.BrowserServiceLedger> = if service_kind == 1u64 {
                 browser_core.begin_storage(allocated, identity)
             } else if service_kind == 2u64 {
                 browser_core.begin_history(allocated, identity)
