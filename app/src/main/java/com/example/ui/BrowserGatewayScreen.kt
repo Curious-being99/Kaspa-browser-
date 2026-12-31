@@ -1680,102 +1680,109 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                Box(
-                                    modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (textFieldValue.text.isEmpty()) {
-                                        Text(
-                                            text = "Search or type URL",
-                                            color = TextMuted,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = textFieldValue,
-                                        onValueChange = { newValue ->
-                                            textFieldValue = newValue
-                                            if (urlInput != newValue.text) {
-                                                viewModel.setUrlInput(newValue.text)
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(urlFocusRequester)
-                                            .onFocusChanged { focusState ->
-                                                if (focusState.isFocused) {
-                                                    isInputFocused = true
+                                if (bloodGoHost == null) {
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (textFieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = "Search or type URL",
+                                                color = TextMuted,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = textFieldValue,
+                                            onValueChange = { newValue ->
+                                                textFieldValue = newValue
+                                                if (urlInput != newValue.text) {
+                                                    viewModel.setUrlInput(newValue.text)
                                                 }
-                                            }
-                                            .onKeyEvent { keyEvent ->
-                                                if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                                                    keyEvent.type == KeyEventType.KeyUp) {
-                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via Enter key: input='${textFieldValue.text}'")
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(urlFocusRequester)
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        isInputFocused = true
+                                                    }
+                                                }
+                                                .onKeyEvent { keyEvent ->
+                                                    if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                                        keyEvent.type == KeyEventType.KeyUp) {
+                                                        android.util.Log.d("BrowserGateway", "Search-submit handler invoked via Enter key: input='${textFieldValue.text}'")
+                                                        isInputFocused = false
+                                                        focusManager.clearFocus()
+                                                        viewSourceMode = false
+                                                        val input = textFieldValue.text.trim()
+                                                        if (input.isNotBlank()) {
+                                                            viewModel.onUserSubmitUrl(input)
+                                                        }
+                                                        android.util.Log.d("BrowserGateway", "Search-submit handler finished via Enter key")
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                .testTag("url_input_field"),
+                                            singleLine = true,
+                                            cursorBrush = SolidColor(if (isKaspaAddress) KaspaTea else ElectricCyan),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                            keyboardActions = KeyboardActions(
+                                                onGo = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onGo: input='${textFieldValue.text}'")
                                                     isInputFocused = false
                                                     focusManager.clearFocus()
                                                     viewSourceMode = false
                                                     val input = textFieldValue.text.trim()
-                                                    if (input.isNotBlank()) {
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
                                                         viewModel.onUserSubmitUrl(input)
                                                     }
-                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via Enter key")
-                                                    true
-                                                } else {
-                                                    false
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onGo")
+                                                },
+                                                onSearch = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onSearch: input='${textFieldValue.text}'")
+                                                    isInputFocused = false
+                                                    focusManager.clearFocus()
+                                                    viewSourceMode = false
+                                                    val input = textFieldValue.text.trim()
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
+                                                        viewModel.onUserSubmitUrl(input)
+                                                    }
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onSearch")
+                                                },
+                                                onDone = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onDone: input='${textFieldValue.text}'")
+                                                    isInputFocused = false
+                                                    focusManager.clearFocus()
+                                                    viewSourceMode = false
+                                                    val input = textFieldValue.text.trim()
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
+                                                        viewModel.onUserSubmitUrl(input)
+                                                    }
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onDone")
                                                 }
-                                            }
-                                            .testTag("url_input_field"),
-                                        singleLine = true,
-                                        cursorBrush = SolidColor(if (isKaspaAddress) KaspaTea else ElectricCyan),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                        keyboardActions = KeyboardActions(
-                                            onGo = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onGo: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onGo")
-                                            },
-                                            onSearch = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onSearch: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onSearch")
-                                            },
-                                            onDone = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onDone: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onDone")
-                                            }
-                                        ),
-                                        textStyle = TextStyle(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 14.sp,
-                                            color = TextPrimary
+                                            ),
+                                            textStyle = TextStyle(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 14.sp,
+                                                color = TextPrimary
+                                            )
                                         )
+                                    }
+    
+    
+                                }
+
                                     )
                                 }
 
@@ -1783,8 +1790,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     AndroidView(
                                         factory = { bloodGoHost },
                                         modifier = Modifier
-                                            .size(width = 56.dp, height = 40.dp)
-                                            .testTag("blood_go_control")
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .testTag("blood_browser_chrome")
                                     )
                                 } else {
                                     // Exact Kotlin fallback while Blood is unavailable or disabled.
