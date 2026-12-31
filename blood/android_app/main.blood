@@ -140,16 +140,21 @@ pub fn event(
     reduce_motion: bool,
     text: [u8],
 ) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost } {
-    let _ = text
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
-        let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-        ui.android.route_with(
-            mut host.surface.inner.window,
-            mut host.model,
-            ev,
-            draw,
-            on,
-        )
+        // BloodView.postEvent dispatches application-defined events with kind 265.
+        // Code 1 carries the active WebView URL as validated UTF-8 bytes.
+        if kind == 265u32 && a == 1i32 {
+            host.model.address = std.str_utf8(text)
+        } else {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(
+                mut host.surface.inner.window,
+                mut host.model,
+                ev,
+                draw,
+                on,
+            )
+        }
         if host.model.pending_command != 0u32 {
             // The native bridge uses a length-delimited byte slice:
             // const uint8_t * plus size_t. Empty payload keeps the existing
