@@ -1243,6 +1243,13 @@ class DecentralViewModel(
      * we destroy the captured WebViews. A failed capture or DB write leaves
      * every original WebView alive.
      */
+    /** Queue a Blood-requested hibernation on the ViewModel-owned scope. */
+    fun requestColdTabHibernation(maxLiveWebViews: Int = 6) {
+        viewModelScope.launch {
+            hibernateColdTabsFromCoordinator(maxLiveWebViews)
+        }
+    }
+
     suspend fun hibernateColdTabsFromCoordinator(maxLiveWebViews: Int = 6): Int {
         val activeId = _activeTabId.value
         val snapshots = withContext(Dispatchers.Main.immediate) {
