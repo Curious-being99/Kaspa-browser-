@@ -800,21 +800,39 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     val bloodGoHost = remember(context) {
         if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
             com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
-                if (command == com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE) {
-                    val submitted = payload.ifBlank { latestBloodAddress.value.trim() }
-                    if (submitted == "/" || submitted.equals("/agent", ignoreCase = true) ||
-                        submitted.equals("/ai", ignoreCase = true) ||
-                        submitted.startsWith("/si", ignoreCase = true) ||
-                        submitted.equals("agent", ignoreCase = true)
-                    ) {
+                when (command) {
+                    com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE -> {
+                        // Forward the raw text unchanged. The existing ViewModel
+                        // owns URL/search resolution and special browser commands.
+                        val submitted = payload.ifBlank { latestBloodAddress.value }
+                        if (submitted.isNotBlank()) {
+                            isInputFocused = false
+                            focusManager.clearFocus()
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(submitted)
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BACK -> {
                         isInputFocused = false
                         focusManager.clearFocus()
-                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                    } else if (submitted.isNotBlank()) {
+                        webViewInstance?.let { webView ->
+                            if (webView.canGoBack()) webView.goBack()
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FORWARD -> {
                         isInputFocused = false
                         focusManager.clearFocus()
-                        viewSourceMode = false
-                        viewModel.onUserSubmitUrl(submitted)
+                        webViewInstance?.let { webView ->
+                            if (webView.canGoForward()) webView.goForward()
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_RELOAD -> {
+                        webViewInstance?.reload()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NEW_TAB -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        viewModel.createNewTab()
                     }
                 }
             }
