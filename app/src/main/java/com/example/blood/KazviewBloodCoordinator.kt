@@ -2,6 +2,8 @@ package com.example.blood
 
 import android.content.Context
 import android.webkit.WebView
+import android.os.Handler
+import android.os.Looper
 import androidx.webkit.WebViewFeature
 import com.example.engine.BrowserEngineManager
 import com.example.util.BrowserTabWebViewManager
@@ -20,6 +22,7 @@ internal class KazviewBloodCoordinator(
 ) {
     private val appContext = context.applicationContext ?: context
     private val revision = AtomicLong(0L)
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile private var tabManager: BrowserTabWebViewManager? = null
     @Volatile private var activeTabId: (() -> String?)? = null
@@ -37,6 +40,9 @@ internal class KazviewBloodCoordinator(
     }
 
     fun publishSnapshot(): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return mainHandler.post { publishSnapshot() }
+        }
         val status = BrowserEngineManager.engineStatus.value
         val manager = tabManager
         val activeId = runCatching { activeTabId?.invoke() }.getOrNull()
