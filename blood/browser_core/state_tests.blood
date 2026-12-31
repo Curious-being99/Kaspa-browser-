@@ -1,58 +1,172 @@
 namespace browser_core
 
-test "initial state has no active tab" {
-    let state = initial_state()
-    assert state.active_tab_id == 0
-    assert state.tab_count == 0
-    assert !state.has_active_tab
+fn identity() -> RequestIdentity {
+    RequestIdentity {
+        request_id: 11,
+        session_id: 3,
+        tab_id: 7,
+        sequence: 1,
+    }
 }
 
-test "opening a host-created tab selects it" {
-    let state = tab_opened(initial_state(), 7, 1)
-    assert state.active_tab_id == 7
-    assert state.tab_count == 1
-    assert state.has_active_tab
+test "request identity rejects zero correlation fields" {
+    let good = identity()
+    assert valid_request_identity(good)
+    let bad = RequestIdentity {
+        request_id: 0,
+        session_id: good.session_id,
+        tab_id: good.tab_id,
+        sequence: good.sequence,
+    }
+    assert !valid_request_identity(bad)
 }
 
-test "invalid tab creation preserves prior state" {
-    let initial = tab_opened(initial_state(), 4, 1)
-    let invalid = tab_opened(initial, 0, 2)
-    assert invalid.active_tab_id == initial.active_tab_id
-    assert invalid.tab_count == initial.tab_count
-    assert invalid.has_active_tab == initial.has_active_tab
+test "navigation accepts only defined explicit intent kinds" {
+    let good = NavigationRequest {
+        identity: identity(),
+        target_kind: 2,
+        replace_history_entry: false,
+        user_gesture: true,
+    }
+    assert valid_navigation_request(good)
+    let bad = NavigationRequest {
+        identity: identity(),
+        target_kind: 0,
+        replace_history_entry: false,
+        user_gesture: true,
+    }
+    assert !valid_navigation_request(bad)
 }
 
-test "selection requires host confirmation" {
-    let initial = tab_opened(initial_state(), 4, 1)
-    let rejected = tab_selected(initial, 9, false)
-    assert rejected.active_tab_id == initial.active_tab_id
-    assert rejected.tab_count == initial.tab_count
-    assert rejected.has_active_tab == initial.has_active_tab
-    let selected = tab_selected(initial, 9, true)
-    assert selected.active_tab_id == 9
-    assert selected.tab_count == 1
+test "private profiles cannot enable persistent storage or history" {
+    let private_profile = ProfileState {
+        profile_id: 1,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    assert valid_profile_state(private_profile)
+    let unsafe_profile = ProfileState {
+        profile_id: 1,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: true,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    assert !valid_profile_state(unsafe_profile)
 }
 
-test "closing active tab adopts host replacement" {
-    let initial = tab_opened(initial_state(), 4, 2)
-    let closed = tab_closed(initial, 4, 8, 1)
-    assert closed.active_tab_id == 8
-    assert closed.tab_count == 1
-    assert closed.has_active_tab
+test "storage requests reject private writes and unscoped origins" {
+    let read_private = StorageRequest {
+        identity: identity(),
+        operation_kind: 1,
+        store_kind: 1,
+        origin_id: 8,
+        key_id: 4,
+        payload_size: 0,
+        private_profile: true,
+    }
+    assert valid_storage_request(read_private)
+    let write_private = StorageRequest {
+        identity: identity(),
+        operation_kind: 2,
+        store_kind: 1,
+        origin_id: 8,
+        key_id: 4,
+        payload_size: 12,
+        private_profile: true,
+    }
+    assert !valid_storage_request(write_private)
+    let unscoped = StorageRequest {
+        identity: identity(),
+        operation_kind: 1,
+        store_kind: 1,
+        origin_id: 0,
+        key_id: 4,
+        payload_size: 0,
+        private_profile: false,
+    }
+    assert !valid_storage_request(unscoped)
 }
 
-test "closing last active tab clears active state" {
-    let initial = tab_opened(initial_state(), 4, 1)
-    let closed = tab_closed(initial, 4, 0, 0)
-    assert closed.active_tab_id == 0
-    assert closed.tab_count == 0
-    assert !closed.has_active_tab
+test "renderer requests require a tab and known operation" {
+    let good = RendererRequest {
+        identity: identity(),
+        operation_kind: 3,
+        value_id: 0,
+        width: 0,
+        height: 0,
+    }
+    assert valid_renderer_request(good)
+    let bad = RendererRequest {
+        identity: RequestIdentity {
+            request_id: 11,
+            session_id: 3,
+            tab_id: 0,
+            sequence: 1,
+        },
+        operation_kind: 3,
+        value_id: 0,
+        width: 0,
+        height: 0,
+    }
+    assert !valid_renderer_request(bad)
 }
 
-test "closing inactive tab does not change active identity" {
-    let initial = tab_opened(initial_state(), 4, 2)
-    let closed = tab_closed(initial, 9, 0, 1)
-    assert closed.active_tab_id == 4
-    assert closed.tab_count == 1
-    assert closed.has_active_tab
+test "renderer events reject contradictory success and error" {
+    let good = RendererEvent {
+        identity: identity(),
+        phase: 1,
+        value: 0,
+        succeeded: true,
+        has_error: false,
+        error_code: 0,
+    }
+    assert valid_renderer_event(good)
+    let contradictory = RendererEvent {
+        identity: identity(),
+        phase: 5,
+        value: 0,
+        succeeded: true,
+        has_error: true,
+        error_code: 9,
+    }
+    assert !valid_renderer_event(contradictory)
+}
+
+test "browser actions reject unknown action kinds" {
+    let good = BrowserAction {
+        identity: identity(),
+        action_kind: 7,
+        value_id: 2,
+        approved: true,
+    }
+    assert valid_browser_action(good)
+    let bad = BrowserAction {
+        identity: identity(),
+        action_kind: 0,
+        value_id: 2,
+        approved: true,
+    }
+    assert !valid_browser_action(bad)
+}
+
+test "action success requires completion and no error" {
+    let good = BrowserActionResult {
+        identity: identity(),
+        completed: true,
+        succeeded: true,
+        error_code: 0,
+    }
+    assert valid_browser_action_result(good)
+    let false_success = BrowserActionResult {
+        identity: identity(),
+        completed: false,
+        succeeded: true,
+        error_code: 0,
+    }
+    assert !valid_browser_action_result(false_success)
 }
