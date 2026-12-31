@@ -1235,6 +1235,60 @@ class DecentralViewModel(
         }
     }
 
+    /**
+     * Coordinator entry point for cold-tab hibernation.
+     *
+     * Capture is performed on Android's WebView thread. All tab rows are then
+     * updated in one Room transaction. Only after that transaction commits do
+     * we destroy the captured WebViews. A failed capture or DB write leaves
+     * every original WebView alive.
+     */
+    suspend fun hibernateColdTabsFromCoordinator(maxLiveWebViews: Int = 6): Int {
+        val activeId = _activeTabId.value
+        val snapshots = withContext(Dispatchers.Main.immediate) {
+            webViewTabManager.captureColdTabsForHibernation(
+                activeTabId = activeId,
+                maxLiveWebViews = maxLiveWebViews
+            )
+        }
+        if (snapshots.isEmpty()) return 0
+
+        val committed = try {
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    val updates = snapshots.map { snapshot ->
+                        val bytes = BrowserTabWebViewManager.bundleToByteArray(snapshot.bundle)
+                            ?: throw IllegalStateException("Could not serialize WebView state for tab ${snapshot.tabId}")
+                        val existing = database.browserTabDao().getTabById(snapshot.tabId)
+                            ?: throw IllegalStateException("Tab disappeared during hibernation: ${snapshot.tabId}")
+                        existing.copy(
+                            webViewState = bytes,
+                            scrollX = snapshot.scroll?.first ?: existing.scrollX,
+                            scrollY = snapshot.scroll?.second ?: existing.scrollY,
+                            historyJson = snapshot.historyJson.takeIf { it != "[]" } ?: existing.historyJson
+                        )
+                    }
+                    database.browserTabDao().insertAll(updates)
+                }
+            }
+            true
+        } catch (failure: Throwable) {
+            android.util.Log.w(
+                "DecentralViewModel",
+                "Cold-tab state transaction failed; WebViews retained: ${failure.message}"
+            )
+            false
+        }
+        if (!committed) return 0
+
+        return withContext(Dispatchers.Main.immediate) {
+            webViewTabManager.completeColdTabHibernation(
+                snapshots = snapshots,
+                activeTabId = _activeTabId.value
+            )
+        }
+    }
+
     fun trimMemoryUnderPressure(level: Int) {
         val appContext = getApplication<android.app.Application>()
         com.example.engine.BrowserEngineManager.trimMemory(level, appContext)
