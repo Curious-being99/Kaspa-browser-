@@ -581,7 +581,6 @@ test "malformed failed completion cannot release a pending request" {
 /// OAuth callback policy is owned by Blood. The Android adapter receives only
 /// a callback URI that passed this classifier; it never decides whether a
 /// background custom-scheme navigation is an OAuth response.
-@derive(Copy)
 pub struct OAuthCallbackRequest {
     pub identity: RequestIdentity,
     pub callback_uri: str,
@@ -589,7 +588,7 @@ pub struct OAuthCallbackRequest {
 }
 
 pub fn oauth_callback_destination_is_valid(uri: str) -> bool {
-    let lower = uri.to_lowercase()
+    let lower = std.text.lower(uri)
     let has_custom_scheme = lower.contains(":")
         && !lower.starts_with("http:")
         && !lower.starts_with("https:")
@@ -654,7 +653,6 @@ test "OAuth callback policy requires a valid request identity and bounded URI" {
 /// OAuth callback launch authorization is decided in Blood. Android receives
 /// only this typed, already-approved capability request and performs the
 /// ACTION_VIEW launch; it must not re-decide whether a redirect is OAuth.
-@derive(Copy)
 pub struct OAuthCallbackCapabilityRequest {
     pub identity: RequestIdentity,
     pub callback_url: str,
@@ -675,8 +673,8 @@ pub fn oauth_callback_launch_operation(
     is_intent_uri: bool,
     targets_host_package: bool,
 ) -> Option<OAuthCallbackCapabilityRequest> {
-    let normalized_scheme = scheme.to_lowercase()
-    let normalized_destination = destination.to_lowercase()
+    let normalized_scheme = std.text.lower(scheme)
+    let normalized_destination = std.text.lower(destination)
     let callback_destination =
         normalized_destination.contains("callback")
         || normalized_destination.contains("oauth")
