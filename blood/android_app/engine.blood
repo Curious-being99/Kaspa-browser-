@@ -344,3 +344,80 @@ pub fn rendering_event_matches_command(command: RenderingCommand, event: Renderi
         && command.session_id == event.session_id
         && command.tab_id == event.tab_id
 }
+
+
+test "Chromium is the only selectable renderer until native Blood passes validation" {
+    let chromium = RenderingBackendDescriptor {
+        backend_kind: RENDERER_BACKEND_ANDROID_CHROMIUM,
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        supports_live_tabs: true,
+        supports_snapshot_restore: true,
+        supports_navigation_events: true,
+        supports_surface_recreation: true,
+    }
+    assert rendering_backend_is_compatible(chromium)
+
+    let native_blood = RenderingBackendDescriptor {
+        backend_kind: RENDERER_BACKEND_NATIVE_BLOOD,
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        supports_live_tabs: true,
+        supports_snapshot_restore: true,
+        supports_navigation_events: true,
+        supports_surface_recreation: true,
+    }
+    assert !rendering_backend_is_compatible(native_blood)
+}
+
+test "renderer commands require complete session and tab identity" {
+    let valid = RenderingCommand {
+        request_id: 1,
+        session_id: 2,
+        tab_id: 3,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    assert rendering_command_is_valid(valid)
+    let invalid = RenderingCommand {
+        request_id: 1,
+        session_id: 0,
+        tab_id: 3,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    assert !rendering_command_is_valid(invalid)
+}
+
+test "renderer events must match the originating command identity" {
+    let command = RenderingCommand {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 30,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    let matching = RenderingEvent {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 30,
+        event_kind: 1,
+        progress_percent: 100,
+        succeeded: true,
+        error_code: 0,
+        committed_url: "https://kaspa.org",
+    }
+    assert rendering_event_matches_command(command, matching)
+    let stale = RenderingEvent {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 31,
+        event_kind: 1,
+        progress_percent: 100,
+        succeeded: true,
+        error_code: 0,
+        committed_url: "https://kaspa.org",
+    }
+    assert !rendering_event_matches_command(command, stale)
+}
