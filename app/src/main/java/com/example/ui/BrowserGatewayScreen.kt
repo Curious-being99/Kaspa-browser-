@@ -794,170 +794,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         )
     }
 
-    // Keep the native callback reading the latest Compose address text even
-    // though the native Blood view itself is remembered across recompositions.
-    val latestBloodAddress = androidx.compose.runtime.rememberUpdatedState(textFieldValue.text)
-    val latestBloodActiveTabId = androidx.compose.runtime.rememberUpdatedState(activeTabId)
-    val bloodGoHost = remember(context) {
-        if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
-            com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
-                when (command) {
-                    com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE -> {
-                        // Forward the raw text unchanged. The existing ViewModel
-                        // owns URL/search resolution and special browser commands.
-                        val submitted = payload.ifBlank { latestBloodAddress.value }
-                        if (submitted.isNotBlank()) {
-                            isInputFocused = false
-                            focusManager.clearFocus()
-                            viewSourceMode = false
-                            viewModel.onUserSubmitUrl(submitted)
-                        }
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_BACK -> {
-                        isInputFocused = false
-                        focusManager.clearFocus()
-                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
-                        if (activeWebView?.canGoBack() == true) activeWebView.goBack()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_FORWARD -> {
-                        isInputFocused = false
-                        focusManager.clearFocus()
-                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
-                        if (activeWebView?.canGoForward() == true) activeWebView.goForward()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_RELOAD -> {
-                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
-                        activeWebView?.reload()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_NEW_TAB -> {
-                        isInputFocused = false
-                        focusManager.clearFocus()
-                        viewModel.createNewTab()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_WALLET -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_AGENT -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_BOOKMARKS -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_FIND_PAGE -> {
-                        showFindInPage = true
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_DEV_CONSOLE -> {
-                        showProviderDiagnostics = true
-                        refreshProviderDiagnostics()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_DESKTOP_SITE -> {
-                        applyDesktopModeAndReload(!desktopModeEnabled)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_READER_MODE -> {
-                        toggleReaderMode()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_SHARE_PAGE -> {
-                        val shareUrl = activeTabId?.let { viewModel.webViewTabManager.getWebView(it)?.url }.orEmpty()
-                        if (shareUrl.isNotBlank()) {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, shareUrl)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "Share URL"))
-                        }
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_ADD_TO_DEVICE -> {
-                        showInstallSheet = true
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_TRANSLATE_PAGE -> {
-                        showTranslateBar = true
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_CUSTOMIZE_BACKGROUND -> {
-                        showThemeDialog = true
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_OFFLINE_GAMES -> {
-                        viewModel.onUserSubmitUrl("kaspa://offline-game")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_SETTINGS -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_HISTORY -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSWORDS -> {
-                        viewModel.setShowPasswordVaultSheet(true)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSKEY_DIAGNOSTICS -> {
-                        viewModel.setShowWebAuthnRpIdDialog(true)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_UPDATE -> {
-                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_QR -> {
-                        showQrScanner = true
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_REFRESH_NEWS -> {
-                        viewModel.refreshNewsFeeds()
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_OPEN_NEWS -> {
-                        if (payload.isNotBlank()) {
-                            viewSourceMode = false
-                            viewModel.onUserSubmitUrl(payload)
-                        }
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ORG -> {
-                        viewModel.onUserSubmitUrl("https://kaspa.org")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_BRAID -> {
-                        viewModel.onUserSubmitUrl("https://app.braidswap.com")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_COM -> {
-                        viewModel.onUserSubmitUrl("https://kaspa.com")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_STREAM -> {
-                        viewModel.onUserSubmitUrl("https://kaspa.stream")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_IGRALABS -> {
-                        viewModel.onUserSubmitUrl("https://igralabs.com")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPAD -> {
-                        viewModel.onUserSubmitUrl("https://kaskad.live")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KACHAT -> {
-                        viewModel.onUserSubmitUrl("https://kachat.app/home/")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPLAY -> {
-                        viewModel.onUserSubmitUrl("https://kasplay.fun/")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_DOTK -> {
-                        viewModel.onUserSubmitUrl("https://dotk.name/")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASMAP -> {
-                        viewModel.onUserSubmitUrl("https://kasmap.org")
-                    }
-                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ROCKET -> {
-                        viewModel.onUserSubmitUrl("https://kasparocket.fun")
-                    }
-                }
-            }?.also { host ->
-                host.attachKazviewCoordinator(
-                    viewModel.webViewTabManager,
-                    { latestBloodActiveTabId.value },
-                    { complete -> viewModel.requestColdTabHibernation(onComplete = complete) }
-                )
-            }
-        } else null
-    }
-
-    // Keep Blood's coordinator view synchronized with the real WebView registry
-    // after tab switches, navigation commits and loading transitions.
-    LaunchedEffect(activeTabId, webViewInstance, urlInput, isWebLoading) {
-        bloodGoHost?.publishKazviewState()
-    }
-
     LaunchedEffect(isInputFocused) {
         if (isInputFocused) {
             try {
@@ -999,7 +835,6 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         val tabUrl = tabWv?.url
         // Publish only committed WebView state; never overwrite an address
         // currently being edited in the Compose toolbar.
-        if (!isInputFocused) bloodGoHost?.publishBrowserUrl(tabUrl.orEmpty())
         val tabProg = tabWv?.progress ?: 0
         if (tabWv != null && com.example.util.ToolbarProgressTracker.isTrackableUrl(tabUrl)) {
             if (tabProg in 1..99) {
@@ -1467,6 +1302,176 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
     var showSecuritySheet by remember { mutableStateOf(false) }
     var showInstallSheet by remember { mutableStateOf(false) }
+
+    // Keep the native callback reading the latest Compose address text even
+    // though the native Blood view itself is remembered across recompositions.
+    val latestBloodAddress = androidx.compose.runtime.rememberUpdatedState(textFieldValue.text)
+    val latestBloodActiveTabId = androidx.compose.runtime.rememberUpdatedState(activeTabId)
+    val bloodGoHost = remember(context) {
+        if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
+            com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
+                when (command) {
+                    com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE -> {
+                        // Forward the raw text unchanged. The existing ViewModel
+                        // owns URL/search resolution and special browser commands.
+                        val submitted = payload.ifBlank { latestBloodAddress.value }
+                        if (submitted.isNotBlank()) {
+                            isInputFocused = false
+                            focusManager.clearFocus()
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(submitted)
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BACK -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoBack() == true) activeWebView.goBack()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FORWARD -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoForward() == true) activeWebView.goForward()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_RELOAD -> {
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        activeWebView?.reload()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NEW_TAB -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        viewModel.createNewTab()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_WALLET -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_AGENT -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BOOKMARKS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FIND_PAGE -> {
+                        showFindInPage = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DEV_CONSOLE -> {
+                        showProviderDiagnostics = true
+                        refreshProviderDiagnostics()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DESKTOP_SITE -> {
+                        applyDesktopModeAndReload(!desktopModeEnabled)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_READER_MODE -> {
+                        toggleReaderMode()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_SHARE_PAGE -> {
+                        val shareUrl = activeTabId?.let { viewModel.webViewTabManager.getWebView(it)?.url }.orEmpty()
+                        if (shareUrl.isNotBlank()) {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share URL"))
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_ADD_TO_DEVICE -> {
+                        showInstallSheet = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_TRANSLATE_PAGE -> {
+                        showTranslateBar = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_CUSTOMIZE_BACKGROUND -> {
+                        showThemeDialog = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OFFLINE_GAMES -> {
+                        viewModel.onUserSubmitUrl("kaspa://offline-game")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_SETTINGS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_HISTORY -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSWORDS -> {
+                        viewModel.setShowPasswordVaultSheet(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSKEY_DIAGNOSTICS -> {
+                        viewModel.setShowWebAuthnRpIdDialog(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_UPDATE -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_QR -> {
+                        viewModel.setStatusMessage("QR scanner is not available yet")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_REFRESH_NEWS -> {
+                        viewModel.refreshNewsFeeds()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OPEN_NEWS -> {
+                        if (payload.isNotBlank()) {
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(payload)
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ORG -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.org")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BRAID -> {
+                        viewModel.onUserSubmitUrl("https://app.braidswap.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_COM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_STREAM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.stream")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_IGRALABS -> {
+                        viewModel.onUserSubmitUrl("https://igralabs.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPAD -> {
+                        viewModel.onUserSubmitUrl("https://kaskad.live")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KACHAT -> {
+                        viewModel.onUserSubmitUrl("https://kachat.app/home/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPLAY -> {
+                        viewModel.onUserSubmitUrl("https://kasplay.fun/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DOTK -> {
+                        viewModel.onUserSubmitUrl("https://dotk.name/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASMAP -> {
+                        viewModel.onUserSubmitUrl("https://kasmap.org")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ROCKET -> {
+                        viewModel.onUserSubmitUrl("https://kasparocket.fun")
+                    }
+                }
+            }?.also { host ->
+                host.attachKazviewCoordinator(
+                    viewModel.webViewTabManager,
+                    { latestBloodActiveTabId.value },
+                    { complete -> viewModel.requestColdTabHibernation(onComplete = complete) }
+                )
+            }
+        } else null
+    }
+
+
+    // Publish the current committed URL after the Blood host has been created.
+    LaunchedEffect(activeTabId) {
+        val tabId = activeTabId ?: return@LaunchedEffect
+        val tabUrl = viewModel.webViewTabManager.getWebView(tabId)?.url
+        if (!isInputFocused) bloodGoHost?.publishBrowserUrl(tabUrl.orEmpty())
+    }
+
+    LaunchedEffect(activeTabId, webViewInstance, urlInput, isWebLoading) {
+        bloodGoHost?.publishKazviewState()
+    }
     var showProtocolMenu by remember { mutableStateOf(false) }
 
     var accountDialogInitialTab by remember { mutableStateOf(0) }
