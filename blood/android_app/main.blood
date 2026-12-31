@@ -58,7 +58,7 @@ priv fn write_u64(mut out: [u8], at: u64, value: u64) {
 }
 
 priv fn read_u64(data: [u8], at: u64) -> u64 {
-    let mut value = 0u64
+    let value = 0u64
     for i in 0u64..8u64 {
         value = value | (data[at + i].to_u64() << (i * 8u64))
     }
