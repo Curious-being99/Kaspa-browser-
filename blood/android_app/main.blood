@@ -529,7 +529,7 @@ priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool
         tab_id: tab_id.clone(),
         profile_id: if privacy_mode { "stealth" } else { "default" },
         privacy_mode,
-        url,
+        url: url.clone(),
         reason,
     }
     model.pending_url = std.json.encode(payload)
@@ -571,7 +571,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         }
         .RefreshNews => { dispatch(41u32, mut model) }
         .SetNewsFilter(value) => { model.news_filter = move value }
-        .OpenNews(url) => { queue_navigation(move url, 1u64, true, mut model) }
+        .OpenNews(url) => { queue_navigation(url, 1u64, true, CMD_NAVIGATE, mut model) }
         .MenuSettings => { model.menu_open = false; dispatch(33u32, mut model) }
         .MenuHistory => { model.menu_open = false; dispatch(34u32, mut model) }
         .MenuPasswords => { model.menu_open = false; dispatch(35u32, mut model) }
