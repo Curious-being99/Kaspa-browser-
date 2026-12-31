@@ -155,7 +155,14 @@ object KaspaWebViewConfigurator {
     fun checkAndConfigureForUrl(webView: WebView, url: String?) {
         if (url.isNullOrBlank()) return
         try {
-            if (KaspaPrivacyEngine.isGoogleAuthUrl(url) || KaspaPrivacyEngine.isEssentialAuthOrCaptchaUrl(url)) {
+            val isGoogleAuth = KaspaPrivacyEngine.isGoogleAuthUrl(url)
+            // Google consent can submit through a window.open()/target=_blank flow.
+            // The browser's generic popup handler re-creates popup URLs in a new tab,
+            // which loses POST bodies and OAuth state. Keep Google auth navigation in
+            // the current WebView so Chromium can complete the original form submission.
+            webView.settings.setSupportMultipleWindows(!isGoogleAuth)
+
+            if (isGoogleAuth || KaspaPrivacyEngine.isEssentialAuthOrCaptchaUrl(url)) {
                 val cookieManager = CookieManager.getInstance()
                 cookieManager.setAcceptCookie(true)
                 cookieManager.setAcceptThirdPartyCookies(webView, true)
