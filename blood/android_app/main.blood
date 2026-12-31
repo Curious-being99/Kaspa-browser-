@@ -136,6 +136,39 @@ priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
     Shortcut { id: "kasparocket", name: "KaspaRocket", url: "https://kasparocket.fun" },
 ]
 
+@derive(Copy, std.Json)
+priv struct BloodServiceCompletionPayload {
+    protocol_version: u32
+    service_kind: u64
+    request_id: u64
+    session_id: u64
+    tab_id: u64
+    sequence: u64
+    succeeded: bool
+    error_code: u64
+    payload: str
+}
+
+@derive(std.Json)
+priv struct BloodServiceRequestPayload {
+    protocol_version: u32
+    service_kind: u64
+    request_id: u64
+    session_id: u64
+    tab_id: u64
+    sequence: u64
+    operation: u32
+    origin: str
+    key: str
+    value: str
+    url: str
+    title: str
+    resource_id: str
+    method: str
+    allow_credentials: bool
+    private_profile: bool
+}
+
 @derive(std.Json)
 priv struct KazviewRequestPayload {
     protocol_version: u32
@@ -150,6 +183,8 @@ priv struct KazviewRequestPayload {
 pub struct BrowserModel {
     /// Canonical Blood-owned browser session and logical tab state.
     pub browser_state: browser_core.BrowserState = browser_core.initial_state(0u64)
+    /// Independent typed service pending identities and completion revision.
+    pub service_state: browser_core.BrowserServiceState = browser_core.initial_browser_service_state()
     /// Legacy KZB1 snapshot mirrors retained for byte-for-byte compatibility.
     pub tab_count: u64 = 1u64
     pub active_tab: u64 = 1u64
@@ -795,6 +830,42 @@ pub fn event(
                 }
                 .None => {}
             }
+        } else if kind == ui.android.EV_EXTERNAL && a == 7i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    let parsed: Option<BloodServiceCompletionPayload> = try {
+                        .Some(std.json.decode<BloodServiceCompletionPayload>(json)?)
+                    } catch { std.json.Bad { .. } => .None }
+                    match parsed {
+                        .Some(payload) => {
+                            if payload.protocol_version == 1u32 {
+                                let completion = browser_core.BrowserServiceCompletion {
+                                    service_kind: payload.service_kind,
+                                    identity: browser_core.RequestIdentity {
+                                        request_id: payload.request_id,
+                                        session_id: payload.session_id,
+                                        tab_id: payload.tab_id,
+                                        sequence: payload.sequence,
+                                    },
+                                    succeeded: payload.succeeded,
+                                    error_code: payload.error_code,
+                                    payload_size: payload.payload.len(),
+                                }
+                                host.model.service_state = browser_core.service_completion_received(
+                                    host.model.service_state,
+                                    completion,
+                                )
+                                host.surface.inner.window.invalidate()
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
         } else if kind == ui.android.EV_EXTERNAL && a == 6i32 {
             let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
                 std.Malformed { .. } => .None
@@ -866,6 +937,80 @@ pub fn event(
         .Some(flags) => flags,
         .None => 0u32,
     }
+}
+
+/// Entry point for Blood services to submit one typed capability request.
+/// Each domain gets its own pending slot and a globally unique request identity.
+@export("blood_android_service_request")
+pub fn service_request(
+    handle: u64,
+    service_kind: u64,
+    operation: u32,
+    origin: str,
+    key: str,
+    value: str,
+    url: str,
+    title: str,
+    resource_id: str,
+    method: str,
+    allow_credentials: bool,
+    private_profile: bool,
+) -> bool needs { HostBridge } {
+    std.hot.try_with_box_mut<BrowserHost, bool>(
+        handle,
+        |mut host: BrowserHost| -> bool {
+            let state = host.model.service_state
+            let (allocated, identity) = browser_core.allocate_service_identity(
+                state.ledger,
+                state.ledger.next_request_id,
+                host.model.browser_state.active_tab_id,
+                state.ledger.next_request_id,
+            )
+            let ledger = if service_kind == 1u64 {
+                browser_core.begin_storage(allocated, identity)
+            } else if service_kind == 2u64 {
+                browser_core.begin_history(allocated, identity)
+            } else if service_kind == 3u64 {
+                browser_core.begin_cookie(allocated, identity)
+            } else if service_kind == 4u64 {
+                browser_core.begin_network(allocated, identity)
+            } else if service_kind == 5u64 {
+                browser_core.begin_resource(allocated, identity)
+            } else {
+                .None
+            }
+            match ledger {
+                .Some(pending) => {
+                    host.model.service_state = browser_core.BrowserServiceState {
+                        ledger: pending,
+                        data_revision: state.data_revision,
+                        last_successful_request_id: state.last_successful_request_id,
+                    }
+                    let request = BloodServiceRequestPayload {
+                        protocol_version: 1u32,
+                        service_kind,
+                        request_id: identity.request_id,
+                        session_id: identity.session_id,
+                        tab_id: identity.tab_id,
+                        sequence: identity.sequence,
+                        operation,
+                        origin: origin.clone(),
+                        key: key.clone(),
+                        value: value.clone(),
+                        url: url.clone(),
+                        title: title.clone(),
+                        resource_id: resource_id.clone(),
+                        method: method.clone(),
+                        allow_credentials,
+                        private_profile,
+                    }
+                    let bytes = std.bytes.of_str(std.json.encode(request))
+                    HostBridge.dispatch(1017u32, bytes)
+                }
+                .None => false
+            }
+        },
+    ) ?? false
 }
 
 @export("blood_android_snapshot")
