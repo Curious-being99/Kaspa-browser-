@@ -137,3 +137,147 @@ pub fn resource_operation(
         .Some(request)
     }
 }
+
+/// Network service policy creates a request only for a valid profile and
+/// disallows credential forwarding from private profiles.
+pub fn network_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    origin_id: u64,
+    resource_id: u64,
+    method_kind: u64,
+    body_size: u64,
+    allow_credentials: bool,
+) -> Option<BrowserNetworkRequest> {
+    let request = BrowserNetworkRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        origin_id,
+        resource_id,
+        method_kind,
+        body_size,
+        allow_credentials,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile)
+        || !valid_browser_network_request(request)
+        || (policy.profile.is_private && allow_credentials)
+    {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Correlate a service completion before its result can update Blood state.
+pub fn service_result_matches(identity: RequestIdentity, result: RequestIdentity) -> bool {
+    valid_request_identity(identity)
+        && valid_request_identity(result)
+        && identity.request_id == result.request_id
+        && identity.session_id == result.session_id
+        && identity.tab_id == result.tab_id
+        && identity.sequence == result.sequence
+}
+
+test "history service blocks durable private-profile operations" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert history_operation(policy, 1, 1, 2, 0).is_some()
+    assert history_operation(policy, 2, 2, 1, 0).is_none()
+    assert history_operation(policy, 3, 3, 3, 4).is_none()
+}
+
+test "cookie service rejects private profile mutations" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert cookie_operation(policy, 1, 1, 44, 1, 0).is_some()
+    assert cookie_operation(policy, 2, 2, 44, 2, 12).is_none()
+    assert cookie_operation(policy, 3, 3, 44, 4, 0).is_none()
+}
+
+test "network service rejects private credential forwarding" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert network_operation(policy, 1, 1, 44, 55, 1, 0, false).is_some()
+    assert network_operation(policy, 2, 2, 44, 55, 1, 0, true).is_none()
+}
+
+test "resource service requires stable resource and request identity" {
+    let profile = ProfileState {
+        profile_id: 1,
+        is_private: false,
+        is_locked: false,
+        allow_persistent_storage: true,
+        allow_history: true,
+        allow_downloads: true,
+    }
+    let policy = BrowserServicePolicy {
+        profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert resource_operation(policy, 1, 1, 55, 1, 1024, 2).is_some()
+    assert resource_operation(policy, 2, 2, 0, 1, 1024, 2).is_none()
+    assert resource_operation(policy, 3, 3, 55, 1, 1024, 4).is_none()
+}
+
+test "service results must match request session tab and sequence" {
+    let expected = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 9,
+        sequence: 12,
+    }
+    let matching = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 9,
+        sequence: 12,
+    }
+    let stale_tab = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 10,
+        sequence: 12,
+    }
+    assert service_result_matches(expected, matching)
+    assert !service_result_matches(expected, stale_tab)
+}
