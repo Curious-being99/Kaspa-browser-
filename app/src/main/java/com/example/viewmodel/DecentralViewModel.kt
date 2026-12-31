@@ -1244,9 +1244,18 @@ class DecentralViewModel(
      * every original WebView alive.
      */
     /** Queue a Blood-requested hibernation on the ViewModel-owned scope. */
-    fun requestColdTabHibernation(maxLiveWebViews: Int = 6) {
+    fun requestColdTabHibernation(
+        maxLiveWebViews: Int = 6,
+        onComplete: (Boolean) -> Unit
+    ) {
         viewModelScope.launch {
-            hibernateColdTabsFromCoordinator(maxLiveWebViews)
+            val count = runCatching {
+                hibernateColdTabsFromCoordinator(maxLiveWebViews)
+            }.getOrElse {
+                android.util.Log.w("DecentralViewModel", "Coordinator hibernation failed: ${it.message}")
+                0
+            }
+            onComplete(count > 0)
         }
     }
 
@@ -1289,12 +1298,28 @@ class DecentralViewModel(
         }
         if (!committed) return 0
 
-        return withContext(Dispatchers.Main.immediate) {
+        val destroyed = withContext(Dispatchers.Main.immediate) {
             webViewTabManager.completeColdTabHibernation(
                 snapshots = snapshots,
                 activeTabId = _activeTabId.value
             )
         }
+        // If a captured tab became active while Room was committing, keep its
+        // live WebView and clear the stale suspended marker from that row.
+        if (destroyed < snapshots.size) {
+            val retainedIds = snapshots.map { it.tabId }.filter { webViewTabManager.hasWebView(it) }
+            if (retainedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    database.withTransaction {
+                        retainedIds.forEach { id ->
+                            val row = database.browserTabDao().getTabById(id) ?: return@forEach
+                            if (row.isSuspended) database.browserTabDao().insert(row.copy(isSuspended = false))
+                        }
+                    }
+                }
+            }
+        }
+        return destroyed
     }
 
     fun trimMemoryUnderPressure(level: Int) {
