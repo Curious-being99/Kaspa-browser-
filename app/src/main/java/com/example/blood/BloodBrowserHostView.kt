@@ -99,6 +99,62 @@ class BloodBrowserHostView private constructor(
         }
     }
 
+    private fun addCustomShortcut(rawInput: String): Boolean {
+        if (rawInput.length > MAX_URL_CHARS + 512) return false
+        return try {
+            val input = org.json.JSONObject(rawInput)
+            val rawUrl = input.optString("url", "").trim()
+            if (rawUrl.isEmpty() || rawUrl.length > MAX_URL_CHARS) return false
+            val formattedUrl = if (
+                rawUrl.startsWith("http://", ignoreCase = true) ||
+                rawUrl.startsWith("https://", ignoreCase = true)
+            ) rawUrl else "https://$rawUrl"
+            val uri = android.net.Uri.parse(formattedUrl)
+            val scheme = uri.scheme?.lowercase()
+            if ((scheme != "http" && scheme != "https") || uri.host.isNullOrBlank()) return false
+            val suppliedName = input.optString("name", "").trim()
+            val derivedName = uri.host.orEmpty().removePrefix("www.")
+                .substringBefore(".").replaceFirstChar { it.uppercase() }
+            val name = (suppliedName.ifEmpty { derivedName.ifEmpty { "Shortcut" } })
+                .takeIf { it.length <= 256 } ?: return false
+            val prefs = context.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
+            val current = org.json.JSONArray(loadCustomShortcutsJson())
+            if (current.length() >= MAX_CUSTOM_SHORTCUTS) return false
+            val id = java.util.UUID.randomUUID().toString()
+            current.put(org.json.JSONObject().apply {
+                put("id", id)
+                put("name", name)
+                put("url", formattedUrl)
+            })
+            saveCustomShortcutsJson(current.toString())
+        } catch (_: org.json.JSONException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun removeCustomShortcut(id: String): Boolean {
+        if (id.isEmpty() || id.length > 128) return false
+        return try {
+            val current = org.json.JSONArray(loadCustomShortcutsJson())
+            val updated = org.json.JSONArray()
+            var removed = false
+            for (index in 0 until current.length()) {
+                val item = current.optJSONObject(index) ?: return false
+                if (!removed && item.optString("id", "") == id) {
+                    removed = true
+                } else {
+                    updated.put(item)
+                }
+            }
+            if (!removed) return false
+            saveCustomShortcutsJson(updated.toString())
+        } catch (_: org.json.JSONException) {
+            false
+        }
+    }
+
     private fun saveCustomShortcutsJson(rawJson: String): Boolean {
         if (rawJson.length > MAX_SHORTCUTS_JSON_CHARS) return false
         return try {
@@ -108,9 +164,9 @@ class BloodBrowserHostView private constructor(
             val normalized = org.json.JSONArray()
             for (index in 0 until source.length()) {
                 val item = source.optJSONObject(index) ?: return false
-                val id = item.optString("id", "").trim()
-                val name = item.optString("name", "").trim()
-                val url = item.optString("url", "").trim()
+                val id = item.optString("id", "")
+                val name = item.optString("name", "")
+                val url = item.optString("url", "")
                 val scheme = android.net.Uri.parse(url).scheme?.lowercase()
                 if (id.isEmpty() || id.length > 128 || !ids.add(id)) return false
                 if (name.isEmpty() || name.length > 256) return false
@@ -159,10 +215,17 @@ class BloodBrowserHostView private constructor(
     fun onBloodCommand(command: Int, payload: ByteArray) {
         val rawInput = payload.toString(Charsets.UTF_8)
         post {
-            if (command == COMMAND_SAVE_CUSTOM_SHORTCUTS) {
-                if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
-            } else {
-                onCommand(command, rawInput)
+            when (command) {
+                COMMAND_SAVE_CUSTOM_SHORTCUTS -> {
+                    if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
+                }
+                COMMAND_ADD_CUSTOM_SHORTCUT -> {
+                    if (addCustomShortcut(rawInput)) publishCustomShortcuts()
+                }
+                COMMAND_REMOVE_CUSTOM_SHORTCUT -> {
+                    if (removeCustomShortcut(rawInput)) publishCustomShortcuts()
+                }
+                else -> onCommand(command, rawInput)
             }
         }
     }
@@ -212,6 +275,8 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_KASMAP = 28
         const val COMMAND_KASPA_ROCKET = 29
         const val COMMAND_SAVE_CUSTOM_SHORTCUTS = 30
+        const val COMMAND_ADD_CUSTOM_SHORTCUT = 31
+        const val COMMAND_REMOVE_CUSTOM_SHORTCUT = 32
 
         private const val SHORTCUT_PREFS = "browser_custom_shortcuts"
         private const val SHORTCUTS_KEY = "shortcuts_list"
