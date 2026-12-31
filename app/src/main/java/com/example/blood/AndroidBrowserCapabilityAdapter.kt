@@ -83,7 +83,7 @@ internal data class BloodCapabilityCompletion(
  * cannot consume another request or mutate the success revision.
  */
 internal class PendingCapabilityRegistry {
-    private val pending = CapabilityDomain.entries.associateWith { LinkedHashMap<Long, CapabilityIdentity>() }
+    private val pending = CapabilityDomain.values().associateWith { LinkedHashMap<Long, CapabilityIdentity>() }
         .toMutableMap()
     var successfulRevision: Long = 0
         private set
@@ -100,6 +100,7 @@ internal class PendingCapabilityRegistry {
     @Synchronized
     fun accept(completion: BloodCapabilityCompletion): Boolean {
         if (!completion.identity.isValid()) return false
+        if (completion.succeeded != (completion.errorCode == 0)) return false
         val domainPending = pending.getValue(completion.domain)
         val expected = domainPending[completion.identity.requestId] ?: return false
         if (!expected.sameRequest(completion.identity)) return false
@@ -122,6 +123,8 @@ internal class AndroidBrowserCapabilityAdapter(
     private val executor: ExecutorService = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     private val registry = PendingCapabilityRegistry()
+    private val privateStorage = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val privateCookies = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun submitJson(rawJson: String): Boolean {
         if (rawJson.length > MAX_REQUEST_CHARS) return false
@@ -166,22 +169,23 @@ internal class AndroidBrowserCapabilityAdapter(
     }
 
     private fun validatePolicy(request: BloodCapabilityRequest): Boolean {
+        // Validate only transport shape and platform-safe bounds here. Privacy,
+        // persistence, credential and operation authorization belong to Blood.
         if (!request.identity.isValid()) return false
-        if (request.privateProfile) {
-            when (request.domain) {
-                CapabilityDomain.STORAGE -> if (request.operation != STORAGE_READ) return false
-                CapabilityDomain.HISTORY -> if (request.operation != HISTORY_QUERY) return false
-                CapabilityDomain.COOKIES -> if (request.operation != COOKIE_READ) return false
-                CapabilityDomain.NETWORK -> if (request.allowCredentials) return false
-                CapabilityDomain.RESOURCES -> Unit
-            }
-        }
         return when (request.domain) {
-            CapabilityDomain.STORAGE -> request.origin.isNotBlank() && request.operation in 1..5
-            CapabilityDomain.HISTORY -> request.operation in 1..4
-            CapabilityDomain.COOKIES -> request.origin.isNotBlank() && request.operation in 1..4
-            CapabilityDomain.NETWORK -> request.url.startsWith("https://") || request.url.startsWith("http://")
-            CapabilityDomain.RESOURCES -> request.resourceId.isNotBlank() && request.operation in 1..4
+            CapabilityDomain.STORAGE -> request.origin.length <= MAX_ORIGIN_CHARS &&
+                request.key.length <= MAX_KEY_CHARS && request.value.length <= MAX_VALUE_CHARS &&
+                request.operation in 1..5
+            CapabilityDomain.HISTORY -> request.operation in 1..4 &&
+                request.url.length <= MAX_URL_CHARS && request.title.length <= MAX_TITLE_CHARS
+            CapabilityDomain.COOKIES -> request.origin.length <= MAX_ORIGIN_CHARS &&
+                request.key.length <= MAX_KEY_CHARS && request.value.length <= MAX_VALUE_CHARS &&
+                request.operation in 1..4
+            CapabilityDomain.NETWORK -> request.url.length <= MAX_URL_CHARS &&
+                (request.url.startsWith("https://") || request.url.startsWith("http://")) &&
+                request.method in setOf("GET", "POST", "PUT", "DELETE")
+            CapabilityDomain.RESOURCES -> request.resourceId.length <= MAX_RESOURCE_ID_CHARS &&
+                request.resourceId.isNotBlank() && request.operation in 1..4
         }
     }
 
@@ -198,21 +202,27 @@ internal class AndroidBrowserCapabilityAdapter(
 
     private fun executeStorage(request: BloodCapabilityRequest): String {
         val prefs = appContext.getSharedPreferences("blood_browser_origin_storage", Context.MODE_PRIVATE)
-        val scopedKey = "${request.origin}:${request.key}"
+        val prefix = "${request.identity.sessionId}:${request.origin}:"
+        val scopedKey = prefix + request.key
+        if (request.privateProfile) {
+            return when (request.operation) {
+                STORAGE_READ -> privateStorage[scopedKey].orEmpty()
+                STORAGE_WRITE -> { privateStorage[scopedKey] = request.value; "stored-ephemeral" }
+                STORAGE_DELETE -> { privateStorage.remove(scopedKey); "deleted-ephemeral" }
+                STORAGE_CLEAR_ORIGIN -> { privateStorage.keys.filter { it.startsWith(prefix) }.forEach(privateStorage::remove); "cleared-ephemeral" }
+                STORAGE_ENUMERATE -> JSONObject(privateStorage.filterKeys { it.startsWith(prefix) }).toString()
+                else -> error("Unsupported private storage operation")
+            }
+        }
+        val persistentKey = "${request.origin}:${request.key}"
         return when (request.operation) {
-            STORAGE_READ -> prefs.getString(scopedKey, null).orEmpty()
-            STORAGE_WRITE -> {
-                check(prefs.edit().putString(scopedKey, request.value).commit())
-                "stored"
-            }
-            STORAGE_DELETE -> {
-                check(prefs.edit().remove(scopedKey).commit())
-                "deleted"
-            }
+            STORAGE_READ -> prefs.getString(persistentKey, null).orEmpty()
+            STORAGE_WRITE -> { check(prefs.edit().putString(persistentKey, request.value).commit()); "stored" }
+            STORAGE_DELETE -> { check(prefs.edit().remove(persistentKey).commit()); "deleted" }
             STORAGE_CLEAR_ORIGIN -> {
-                val prefix = "${request.origin}:"
+                val originPrefix = "${request.origin}:"
                 val editor = prefs.edit()
-                prefs.all.keys.filter { it.startsWith(prefix) }.forEach(editor::remove)
+                prefs.all.keys.filter { it.startsWith(originPrefix) }.forEach(editor::remove)
                 check(editor.commit())
                 "cleared"
             }
@@ -223,6 +233,10 @@ internal class AndroidBrowserCapabilityAdapter(
 
     private fun executeHistory(request: BloodCapabilityRequest): String = runBlocking {
         withContext(Dispatchers.IO) {
+            if (request.privateProfile) {
+                check(request.operation == HISTORY_QUERY)
+                return@withContext "[]"
+            }
             val dao = database.historyDao()
             when (request.operation) {
                 HISTORY_APPEND -> {
@@ -251,28 +265,49 @@ internal class AndroidBrowserCapabilityAdapter(
     private fun executeCookies(request: BloodCapabilityRequest): String {
         val manager = CookieManager.getInstance()
         return when (request.operation) {
-            COOKIE_READ -> manager.getCookie(request.origin).orEmpty()
+            COOKIE_READ -> if (request.privateProfile) privateCookies[request.origin].orEmpty() else manager.getCookie(request.origin).orEmpty()
             COOKIE_SET -> {
-                check(!request.privateProfile)
-                val latch = java.util.concurrent.CountDownLatch(1)
-                var accepted = false
-                main.post { manager.setCookie(request.origin, request.value) { ok -> accepted = ok; latch.countDown() } }
-                check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS) && accepted)
-                "set"
+                if (request.privateProfile) {
+                    privateCookies[request.origin] = listOf(privateCookies[request.origin], request.value)
+                        .filterNotNull().filter { it.isNotBlank() }.joinToString("; ")
+                    "set-ephemeral"
+                } else {
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var accepted = false
+                    main.post { manager.setCookie(request.origin, request.value) { ok -> accepted = ok; latch.countDown() } }
+                    check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS) && accepted)
+                    "set"
+                }
             }
             COOKIE_DELETE -> {
-                check(!request.privateProfile)
-                val latch = java.util.concurrent.CountDownLatch(1)
-                main.post { manager.setCookie(request.origin, request.value) { ok -> acceptedCookie(latch, ok) } }
-                check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                "deleted"
+                if (request.privateProfile) {
+                    privateCookies.remove(request.origin)
+                    "deleted-ephemeral"
+                } else {
+                    val cookieName = request.key.substringBefore("=").trim()
+                    check(cookieName.isNotEmpty())
+                    val latch = java.util.concurrent.CountDownLatch(1)
+                    var accepted = false
+                    main.post { manager.setCookie(request.origin, "$cookieName=; Max-Age=0; Path=/") { ok -> accepted = ok; latch.countDown() } }
+                    check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS) && accepted)
+                    "deleted"
+                }
             }
             COOKIE_CLEAR_ORIGIN -> {
-                check(!request.privateProfile)
-                val latch = java.util.concurrent.CountDownLatch(1)
-                main.post { manager.setCookie(request.origin, " Max-Age=0;") { latch.countDown() } }
-                check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS))
-                "cleared"
+                if (request.privateProfile) {
+                    privateCookies.remove(request.origin)
+                    "cleared-ephemeral"
+                } else {
+                    val names = manager.getCookie(request.origin).orEmpty().split(";")
+                        .map { it.substringBefore("=").trim() }.filter { it.isNotEmpty() }.distinct()
+                    names.forEach { name ->
+                        val latch = java.util.concurrent.CountDownLatch(1)
+                        var accepted = false
+                        main.post { manager.setCookie(request.origin, "$name=; Max-Age=0; Path=/") { ok -> accepted = ok; latch.countDown() } }
+                        check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS) && accepted)
+                    }
+                    "cleared"
+                }
             }
             else -> error("Unsupported cookie operation")
         }
@@ -293,6 +328,7 @@ internal class AndroidBrowserCapabilityAdapter(
             if (!request.allowCredentials) {
                 connection.setRequestProperty("Cookie", "")
                 connection.setRequestProperty("Authorization", "")
+                connection.setRequestProperty("Proxy-Authorization", "")
             }
             val code = connection.responseCode
             val stream = if (code in 200..399) connection.inputStream else connection.errorStream
@@ -366,5 +402,11 @@ internal class AndroidBrowserCapabilityAdapter(
         const val RESOURCE_SUSPEND = 3
         const val RESOURCE_RESUME = 4
         const val ERROR_PLATFORM = 9001
+        private const val MAX_ORIGIN_CHARS = 4096
+        private const val MAX_KEY_CHARS = 1024
+        private const val MAX_VALUE_CHARS = 256 * 1024
+        private const val MAX_URL_CHARS = 16_384
+        private const val MAX_TITLE_CHARS = 2_048
+        private const val MAX_RESOURCE_ID_CHARS = 128
     }
 }
