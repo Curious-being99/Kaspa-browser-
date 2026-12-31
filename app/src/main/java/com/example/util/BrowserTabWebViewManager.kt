@@ -13,6 +13,18 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * Captured WebView state. The WebView identity is retained so a stale
+ * persistence completion can never destroy a replacement instance for the same tab.
+ */
+data class ColdTabSnapshot internal constructor(
+    val tabId: String,
+    val bundle: Bundle,
+    val scroll: Pair<Int, Int>?,
+    val historyJson: String,
+    internal val sourceWebView: WebView
+)
+
 class BrowserTabWebViewManager {
     private val webViewMap = ConcurrentHashMap<String, WebView>()
     private val tabScrollMap = ConcurrentHashMap<String, Pair<Int, Int>>() // tabId -> (scrollX, scrollY)
@@ -195,6 +207,64 @@ class BrowserTabWebViewManager {
         return hibernated
     }
 
+    /**
+     * Phase 1 of hibernation: capture eligible cold tabs on the WebView/UI
+     * thread, but do not destroy or unregister anything.
+     */
+    fun captureColdTabsForHibernation(
+        activeTabId: String?,
+        maxLiveWebViews: Int = 6
+    ): List<ColdTabSnapshot> {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            "WebView hibernation capture must run on the main thread"
+        }
+        if (maxLiveWebViews < 1 || webViewMap.size <= maxLiveWebViews) return emptyList()
+        val candidates = webViewMap.keys
+            .filter { it != activeTabId }
+            .sortedBy { tabLastActiveAt[it] ?: 0L }
+            .take(webViewMap.size - maxLiveWebViews)
+        val captured = ArrayList<ColdTabSnapshot>(candidates.size)
+        for (tabId in candidates) {
+            val webView = webViewMap[tabId] ?: continue
+            val bundle = saveTabBundle(tabId) ?: continue
+            captured += ColdTabSnapshot(
+                tabId = tabId,
+                bundle = bundle,
+                scroll = getTabScroll(tabId) ?: (webView.scrollX to webView.scrollY),
+                historyJson = extractHistoryJson(tabId),
+                sourceWebView = webView
+            )
+        }
+        return captured
+    }
+
+    /**
+     * Phase 2: call only after all snapshots have been committed atomically.
+     * A changed active tab or replaced WebView is never destroyed.
+     */
+    fun completeColdTabHibernation(
+        snapshots: List<ColdTabSnapshot>,
+        activeTabId: String?,
+        reason: String = "Kazview cold-tab hibernation"
+    ): Int {
+        check(android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            "WebView hibernation completion must run on the main thread"
+        }
+        var destroyed = 0
+        snapshots.forEach { snapshot ->
+            if (snapshot.tabId != activeTabId &&
+                webViewMap[snapshot.tabId] === snapshot.sourceWebView
+            ) {
+                destroyTab(snapshot.tabId, reason)
+                destroyed++
+            }
+        }
+        if (destroyed > 0) {
+            com.example.engine.BrowserEngineManager.recordTabLifecycleStats(frozenTabIds.size, destroyed)
+        }
+        return destroyed
+    }
+
     fun saveTabScroll(tabId: String, scrollX: Int, scrollY: Int) {
         tabScrollMap[tabId] = Pair(scrollX, scrollY)
     }
@@ -206,7 +276,9 @@ class BrowserTabWebViewManager {
         return if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             try {
                 val bundle = Bundle()
-                com.example.engine.BrowserEngineManager.saveWebViewStateBounded(wv, bundle)
+                if (!com.example.engine.BrowserEngineManager.saveWebViewStateBounded(wv, bundle)) {
+                    return null
+                }
                 BrowserStateLog.save("Captured bounded saveState bundle for tab $tabId")
                 bundle
             } catch (e: Exception) {
@@ -219,8 +291,9 @@ class BrowserTabWebViewManager {
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 try {
                     val b = Bundle()
-                    com.example.engine.BrowserEngineManager.saveWebViewStateBounded(wv, b)
-                    bundle = b
+                    if (com.example.engine.BrowserEngineManager.saveWebViewStateBounded(wv, b)) {
+                        bundle = b
+                    }
                 } catch (e: Exception) {
                     android.util.Log.w("BrowserTabWebViewManager", "Error saving bundle on main thread: ${e.message}")
                 } finally {
