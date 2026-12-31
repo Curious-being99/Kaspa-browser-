@@ -1,10 +1,13 @@
 namespace browser_core
 
-/// Host-owned browser tab identity and collection size.
+/// Blood-owned logical browser session state.
 ///
-/// The Android host remains authoritative for tab objects, ordering, WebView
-/// instances, navigation, cookies, and persistence. Blood only computes the
-/// small state transition needed by the Compose presentation layer.
+/// These values are the browser application's canonical tab selection and
+/// collection state. During the migration, the Android adapter may report
+/// platform observations (for example, whether a renderer-backed tab exists),
+/// but it must not become the owner of browser policy or duplicate this state.
+/// Rendering objects, Android Views, and platform handles are deliberately not
+/// stored in this model.
 @derive(Copy)
 pub struct BrowserState {
     pub active_tab_id: u64,
@@ -21,7 +24,7 @@ pub fn initial_state() -> BrowserState {
     }
 }
 
-/// Record a tab that the Android host has already created.
+/// Record a tab after the active rendering backend confirms creation.
 ///
 /// A zero identifier or zero count is rejected by preserving the prior state.
 pub fn tab_opened(state: BrowserState, new_tab_id: u64, new_count: u64) -> BrowserState {
@@ -36,7 +39,7 @@ pub fn tab_opened(state: BrowserState, new_tab_id: u64, new_count: u64) -> Brows
     }
 }
 
-/// Select a tab only when the Android host confirms that it exists.
+/// Select a tab only after the browser runtime confirms that it exists.
 pub fn tab_selected(state: BrowserState, tab_id: u64, exists: bool) -> BrowserState {
     if !exists || tab_id == 0 {
         state
@@ -49,10 +52,10 @@ pub fn tab_selected(state: BrowserState, tab_id: u64, exists: bool) -> BrowserSt
     }
 }
 
-/// Apply a close already performed by the Android host.
+/// Apply a close after the browser runtime has completed the close operation.
 ///
-/// If the active tab was closed, the host supplies the replacement active ID,
-/// or zero when no tabs remain. The supplied count is the host's actual count.
+/// If the active tab was closed, the runtime supplies the replacement active
+/// ID, or zero when no tabs remain. The count is the resulting logical count.
 pub fn tab_closed(
     state: BrowserState,
     closed_tab_id: u64,
@@ -74,5 +77,6 @@ pub fn tab_closed(
     }
 }
 
-// Keep the active tab's navigation capability flags in the Android host.
-// Blood does not issue WebView back/forward commands.
+// Transitional boundary: rendering capability observations may still arrive
+// from Android WebView. The browser model and navigation policy belong in Blood;
+// backend-specific handles and calls must remain behind the renderer adapter.
