@@ -386,7 +386,7 @@ pub fn event(
         }
         if host.model.pending_command != 0u32 {
             let payload = std.bytes.of_str(host.model.pending_url)
-            if HostBridge.dispatch(host.model.pending_command, payload.view_of()) {
+            if HostBridge.dispatch(host.model.pending_command, payload) {
                 host.model.status = 1u8
             } else {
                 host.model.status = 2u8
