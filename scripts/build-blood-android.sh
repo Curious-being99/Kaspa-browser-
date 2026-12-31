@@ -74,8 +74,14 @@ if [[ "$VERSION" != *"$BLOOD_VERSION_REQUIRED"* ]]; then
   exit 1
 fi
 
-cd "$PACKAGE"
+# Lock dependencies from the shared Blood workspace root. Locking from the
+# android_app member alone can leave its external .Blood dependencies unresolved
+# when Gradle invokes the package build directly.
+WORKSPACE="${ROOT}/blood"
+cd "$WORKSPACE"
 "$BLOOD" pkg lock
+
+cd "$PACKAGE"
 
 # The app manifest links Android NativeActivity/Vulkan C sources in Ffi.common.
 # Blood's native test runner targets the Linux CI host, so it must not compile
