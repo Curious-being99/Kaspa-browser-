@@ -3,6 +3,7 @@ package com.example.blood
 import android.content.Context
 import android.webkit.WebView
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebSettingsCompat
 import com.example.engine.BrowserEngineManager
 import com.example.util.BrowserTabWebViewManager
 import org.json.JSONArray
@@ -41,23 +42,23 @@ internal class KazviewBloodCoordinator(
         val manager = tabManager
         val activeId = runCatching { activeTabId?.invoke() }.getOrNull()
         val capabilities = JSONObject().apply {
-            put("async_startup", status.startupDurationMs > 0L)
+            put("async_startup", runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.STARTUP_FEATURE_SET_DATA_DIRECTORY_SUFFIX) }.getOrDefault(false))
             put("multi_process", status.isMultiProcess)
             put("webauthn", status.supportsWebAuthn)
             put("document_start_script", status.supportsDocumentStartScript)
             put("web_message_listener", status.supportsWebMessageListener)
             put("proxy_override", status.supportsProxyOverride)
             put("back_forward_cache", status.backForwardCacheEnabled)
-            put("back_forward_cache_settings", status.backForwardCacheEnabled)
+            put("back_forward_cache_settings", runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.BACK_FORWARD_CACHE_SETTINGS) }.getOrDefault(false))
             put("speculative_loading", status.speculativeWebSettingsEnabled)
             put("offscreen_pre_raster", status.offscreenPreRasterEnabled)
             put("attribution_registration_behavior", status.attributionPrivacyDisabled)
-            put("requested_with_header_allowlist", true)
+            put("requested_with_header_allowlist", runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST) }.getOrDefault(false))
             put("multi_profile", status.multiProfileSupported)
             put("renderer_process_warmup", status.standbyRendererReady)
             put("url_prefetch", status.supportsUrlPrefetch)
             put("url_prerender", status.supportsUrlPrerender)
-            put("service_worker", true)
+            put("service_worker", runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE) }.getOrDefault(false))
         }
         val metrics = JSONObject().apply {
             put("startup_duration_ms", status.startupDurationMs)
@@ -81,7 +82,7 @@ internal class KazviewBloodCoordinator(
         }
         val runtime = JSONObject().apply {
             put("startup_state", status.asyncStartupState)
-            put("startup_complete", status.asyncStartupState.equals("Ready", true))
+            put("startup_complete", status.asyncStartupState.startsWith("Async Warm", true) || status.asyncStartupState.startsWith("Async (", true) || status.asyncStartupState == "Standard Init")
             put("standby_renderer_ready", status.standbyRendererReady)
             put("stealth_profile_active", status.stealthProfileActive)
             put("native_engine_mode", status.nativeEngineMode)
@@ -96,6 +97,8 @@ internal class KazviewBloodCoordinator(
             put("has_set_origin_permission", status.hasSetOriginPermission)
             put("is_debug_signed", status.isDebugSigned)
             put("is_default_browser_role_held", status.isDefaultBrowserRoleHeld)
+            put("async_startup_duration_ms", status.startupDurationMs)
+            put("ui_blocking_locations_count", status.uiBlockingLocationsCount)
             put("webview_package", status.webViewPackage)
             put("webview_version", status.webViewVersion)
             put("package_name", status.packageName)
@@ -170,7 +173,10 @@ internal class KazviewBloodCoordinator(
                     true
                 }
                 CMD_PREPARE_STANDBY -> {
-                    BrowserEngineManager.prepareStandbyWebView(appContext, privacyMode)
+                    BrowserEngineManager.prepareStandbyWebView(appContext, privacyMode) { ready ->
+                        publishSnapshot()
+                        postCommandResult(command, ready)
+                    }
                     true
                 }
                 CMD_EVICT_STANDBY -> BrowserEngineManager.evictStandbyWebView()
@@ -217,13 +223,24 @@ internal class KazviewBloodCoordinator(
         } catch (_: Throwable) {
             false
         }
+        if (command != CMD_PREPARE_STANDBY) postCommandResult(command, handled)
         publishSnapshot()
         return handled
+    }
+
+    private fun postCommandResult(command: Int, accepted: Boolean) {
+        val result = JSONObject().apply {
+            put("protocol_version", PROTOCOL_VERSION)
+            put("command", command)
+            put("accepted", accepted)
+        }.toString()
+        postEvent(EVENT_KAZVIEW_COMMAND_RESULT, result.toByteArray(Charsets.UTF_8))
     }
 
     companion object {
         const val PROTOCOL_VERSION = 1
         const val EVENT_KAZVIEW_SNAPSHOT = 5
+        const val EVENT_KAZVIEW_COMMAND_RESULT = 6
         const val CMD_REFRESH_STATUS = 1001
         const val CMD_WARM_UP = 1002
         const val CMD_APPLY_PROFILE_OPTIMIZATIONS = 1003
