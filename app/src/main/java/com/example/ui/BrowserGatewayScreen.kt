@@ -815,19 +815,18 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     com.example.blood.BloodBrowserHostView.COMMAND_BACK -> {
                         isInputFocused = false
                         focusManager.clearFocus()
-                        webViewInstance?.let { webView ->
-                            if (webView.canGoBack()) webView.goBack()
-                        }
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoBack() == true) activeWebView.goBack()
                     }
                     com.example.blood.BloodBrowserHostView.COMMAND_FORWARD -> {
                         isInputFocused = false
                         focusManager.clearFocus()
-                        webViewInstance?.let { webView ->
-                            if (webView.canGoForward()) webView.goForward()
-                        }
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoForward() == true) activeWebView.goForward()
                     }
                     com.example.blood.BloodBrowserHostView.COMMAND_RELOAD -> {
-                        webViewInstance?.reload()
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        activeWebView?.reload()
                     }
                     com.example.blood.BloodBrowserHostView.COMMAND_NEW_TAB -> {
                         isInputFocused = false
