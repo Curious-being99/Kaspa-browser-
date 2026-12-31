@@ -167,6 +167,8 @@ pub struct BrowserModel {
     pub news_items: Vec<NewsItem> = []
     /// Latest versioned state snapshot published by the Android Kazview coordinator.
     pub kazview_snapshot_json: str = ""
+    /// Latest command acknowledgement from the Android coordinator.
+    pub kazview_command_result_json: str = ""
 }
 
 @derive(std.Storable)
@@ -699,6 +701,19 @@ pub fn event(
                 .Some(json) => {
                     if json.len() <= 262144u64 {
                         host.model.kazview_snapshot_json = json
+                        host.surface.inner.window.invalidate()
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 6i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 32768u64 {
+                        host.model.kazview_command_result_json = json
                         host.surface.inner.window.invalidate()
                     }
                 }
