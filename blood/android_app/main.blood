@@ -736,6 +736,38 @@ pub fn event(
                 .Some(json) => {
                     if json.len() <= 262144u64 {
                         host.model.kazview_snapshot_json = json
+                        let parsed: Option<RendererTabsSnapshot> = try {
+                            .Some(std.json.decode<RendererTabsSnapshot>(json)?)
+                        } catch { std.json.Bad { .. } => .None }
+                        match parsed {
+                            .Some(snapshot) => {
+                                if snapshot.tab_count > 0u64 && !snapshot.active_tab_id.is_empty() {
+                                    let tab_id = logical_tab_id(snapshot.active_tab_id)
+                                    let request_id = host.model.browser_state.next_request_id
+                                    let event = browser_core.RendererEvent {
+                                        identity: browser_core.RequestIdentity {
+                                            request_id,
+                                            session_id: host.model.browser_state.session_id,
+                                            tab_id,
+                                            sequence: request_id,
+                                        },
+                                        phase: 1u64,
+                                        value: snapshot.tab_count,
+                                        succeeded: true,
+                                        has_error: false,
+                                        error_code: 0u64,
+                                    }
+                                    host.model.browser_state = browser_core.renderer_event_received(
+                                        host.model.browser_state,
+                                        event,
+                                        snapshot.tab_count,
+                                    )
+                                    host.model.tab_count = host.model.browser_state.tab_count
+                                    host.model.active_tab = host.model.browser_state.active_tab_id
+                                }
+                            }
+                            .None => {}
+                        }
                         host.surface.inner.window.invalidate()
                     }
                 }
@@ -764,6 +796,21 @@ pub fn event(
                 .Some(url) => {
                     if host.model.address != url {
                         host.model.address = url
+                        if host.model.browser_state.pending_request_id != 0u64 {
+                            let request_id = host.model.browser_state.pending_request_id
+                            let event = browser_core.NavigationEvent {
+                                identity: browser_core.RequestIdentity {
+                                    request_id,
+                                    session_id: host.model.browser_state.session_id,
+                                    tab_id: host.model.browser_state.active_tab_id,
+                                    sequence: request_id,
+                                },
+                                phase: 3u64,
+                                error_code: 0u64,
+                                has_error: false,
+                            }
+                            host.model.browser_state = browser_core.navigation_event_received(host.model.browser_state, event)
+                        }
                         host.surface.inner.window.invalidate()
                     }
                 }
