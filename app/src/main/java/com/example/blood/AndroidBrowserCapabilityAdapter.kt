@@ -31,7 +31,7 @@ internal data class CapabilityIdentity(
 }
 
 internal enum class CapabilityDomain(val wireId: Int) {
-    STORAGE(1), HISTORY(2), COOKIES(3), NETWORK(4), RESOURCES(5);
+    STORAGE(1), HISTORY(2), COOKIES(3), NETWORK(4), RESOURCES(5), OAUTH_CALLBACK(6);
 
     companion object {
         fun fromWire(value: Int): CapabilityDomain? = entries.firstOrNull { it.wireId == value }
@@ -186,6 +186,8 @@ internal class AndroidBrowserCapabilityAdapter(
                 request.method in setOf("GET", "POST", "PUT", "DELETE")
             CapabilityDomain.RESOURCES -> request.resourceId.length <= MAX_RESOURCE_ID_CHARS &&
                 request.resourceId.isNotBlank() && request.operation in 1..4
+            CapabilityDomain.OAUTH_CALLBACK -> request.url.length <= MAX_URL_CHARS &&
+                request.url.isNotBlank() && request.operation in 1..2
         }
     }
 
@@ -196,6 +198,7 @@ internal class AndroidBrowserCapabilityAdapter(
             CapabilityDomain.COOKIES -> executeCookies(request)
             CapabilityDomain.NETWORK -> executeNetwork(request)
             CapabilityDomain.RESOURCES -> executeResource(request)
+            CapabilityDomain.OAUTH_CALLBACK -> executeOAuthCallback(request)
         }
         return BloodCapabilityCompletion(request.domain, request.identity, true, 0, payload)
     }
@@ -399,6 +402,41 @@ internal class AndroidBrowserCapabilityAdapter(
         return "resource-${request.operation}"
     }
 
+
+    /**
+     * Executes an OAuth callback launch already authorized by Blood.
+     * This is deliberately a platform executor, not an OAuth policy engine.
+     * operation 1 = ACTION_VIEW callback URI; 2 = parsed intent:// URI.
+     */
+    private fun executeOAuthCallback(request: BloodCapabilityRequest): String {
+        check(request.operation == OAUTH_CALLBACK_VIEW || request.operation == OAUTH_CALLBACK_INTENT)
+        val intent = if (request.operation == OAUTH_CALLBACK_INTENT) {
+            android.content.Intent.parseUri(request.url, android.content.Intent.URI_INTENT_SCHEME).apply {
+                action = android.content.Intent.ACTION_VIEW
+                addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                val grantFlagsMask = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+                flags = flags and grantFlagsMask.inv()
+                component = null
+            }
+        } else {
+            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(request.url)).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        // Defense in depth: Blood owns authorization; Android still refuses
+        // an explicit self-package target before invoking the OS resolver.
+        check(intent.getPackage() != appContext.packageName)
+        check(intent.selector?.getPackage() != appContext.packageName)
+        onMainBlocking {
+            appContext.startActivity(intent)
+            "launched"
+        }
+    }
+
     fun close() { executor.shutdown() }
 
     companion object {
@@ -421,6 +459,8 @@ internal class AndroidBrowserCapabilityAdapter(
         const val RESOURCE_RELEASE = 2
         const val RESOURCE_SUSPEND = 3
         const val RESOURCE_RESUME = 4
+        const val OAUTH_CALLBACK_VIEW = 1
+        const val OAUTH_CALLBACK_INTENT = 2
         const val ERROR_PLATFORM = 9001
         private const val MAX_ORIGIN_CHARS = 4096
         private const val MAX_KEY_CHARS = 1024
