@@ -43,7 +43,7 @@ shell_anchor = "pub fn Window.upload_image(mut sh: ui.Window, rgba: [u8], w: u64
 shell_replacement = """/// Uploads RGBA8 pixels to an explicitly borrowed Android host handle.
 /// The retained Android surface borrows its native handle only during frame/event calls.
 pub fn Window.upload_image_for_host(mut sh: ui.Window, host: u64, rgba: [u8], w: u64, h: u64) -> ui.ImageId needs { ui.WindowHost } {
-    if host == 0u64 || w == 0u64 || h == 0u64 || w > 4096u64 || h > 4096u64 || w * h > 16777216u64 {
+    if host == 0u64 || w == 0u64 || h == 0u64 || w > 4096u64 || h > 4096u64 || w * h > 4194304u64 {
         return ui.ImageId.none()
     }
     if rgba.len() != w * h * 4u64 { return ui.ImageId.none() }
