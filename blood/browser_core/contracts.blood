@@ -204,3 +204,83 @@ pub fn valid_browser_action_result(result: BrowserActionResult) -> bool {
     valid_request_identity(result.identity)
         && (!result.succeeded || (result.completed && result.error_code == 0))
 }
+
+
+/// Network requests are created by Blood policy and executed by a platform
+/// transport adapter. method_kind: 1 = GET, 2 = POST, 3 = PUT, 4 = DELETE.
+@derive(Copy)
+pub struct BrowserNetworkRequest {
+    pub identity: RequestIdentity,
+    pub origin_id: u64,
+    pub resource_id: u64,
+    pub method_kind: u64,
+    pub body_size: u64,
+    pub allow_credentials: bool,
+    pub private_profile: bool,
+}
+
+/// Cookie operations are origin-scoped and mediated by Blood privacy policy.
+/// operation_kind: 1 = read, 2 = set, 3 = delete, 4 = clear-origin.
+@derive(Copy)
+pub struct CookieRequest {
+    pub identity: RequestIdentity,
+    pub origin_id: u64,
+    pub operation_kind: u64,
+    pub value_size: u64,
+    pub private_profile: bool,
+}
+
+/// History operations are explicit; private profiles may read session-local
+/// navigation context but may not append durable history.
+/// operation_kind: 1 = append, 2 = query, 3 = delete-entry, 4 = clear.
+@derive(Copy)
+pub struct HistoryRequest {
+    pub identity: RequestIdentity,
+    pub operation_kind: u64,
+    pub entry_id: u64,
+    pub private_profile: bool,
+}
+
+/// Resource lifecycle is policy-owned. The adapter receives opaque resource
+/// identities and performs the platform-specific allocation or release.
+/// operation_kind: 1 = acquire, 2 = release, 3 = suspend, 4 = resume.
+@derive(Copy)
+pub struct BrowserResourceRequest {
+    pub identity: RequestIdentity,
+    pub resource_id: u64,
+    pub operation_kind: u64,
+    pub estimated_bytes: u64,
+    pub priority: u64,
+}
+
+pub fn valid_browser_network_request(request: BrowserNetworkRequest) -> bool {
+    valid_request_identity(request.identity)
+        && request.origin_id != 0
+        && request.resource_id != 0
+        && request.method_kind > 0
+        && request.method_kind <= 4
+}
+
+pub fn valid_cookie_request(request: CookieRequest) -> bool {
+    valid_request_identity(request.identity)
+        && request.origin_id != 0
+        && request.operation_kind > 0
+        && request.operation_kind <= 4
+        && (!request.private_profile || request.operation_kind == 1)
+}
+
+pub fn valid_history_request(request: HistoryRequest) -> bool {
+    valid_request_identity(request.identity)
+        && request.operation_kind > 0
+        && request.operation_kind <= 4
+        && (!request.private_profile || request.operation_kind == 2)
+        && (request.operation_kind != 3 || request.entry_id != 0)
+}
+
+pub fn valid_browser_resource_request(request: BrowserResourceRequest) -> bool {
+    valid_request_identity(request.identity)
+        && request.resource_id != 0
+        && request.operation_kind > 0
+        && request.operation_kind <= 4
+        && request.priority <= 3
+}
