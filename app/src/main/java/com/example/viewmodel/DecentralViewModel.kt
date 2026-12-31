@@ -1272,7 +1272,8 @@ class DecentralViewModel(
                             webViewState = bytes,
                             scrollX = snapshot.scroll?.first ?: existing.scrollX,
                             scrollY = snapshot.scroll?.second ?: existing.scrollY,
-                            historyJson = snapshot.historyJson.takeIf { it != "[]" } ?: existing.historyJson
+                            historyJson = snapshot.historyJson.takeIf { it != "[]" } ?: existing.historyJson,
+                            isSuspended = true
                         )
                     }
                     database.browserTabDao().insertAll(updates)
@@ -1372,7 +1373,7 @@ class DecentralViewModel(
                 savedStateHandle["active_tab_id"] = id
                 savedStateHandle["active_tab_url"] = tab.url
                 savedStateHandle["active_tab_title"] = tab.title
-                database.browserTabDao().insert(tab.copy(lastAccessed = System.currentTimeMillis()))
+                database.browserTabDao().insert(tab.copy(lastAccessed = System.currentTimeMillis(), isSuspended = false))
                 // Persist first, then release cold WebViews. The helper commits
                 // all captured states atomically before any renderer is destroyed.
                 hibernateColdTabsFromCoordinator(maxLiveWebViews = 6)
