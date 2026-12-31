@@ -3,5 +3,4 @@ Package {
     src: "."
     caps: []
     test_caps: []
-    toolchain: "0.0.27"
 }
