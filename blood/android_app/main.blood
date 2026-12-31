@@ -26,6 +26,12 @@ pub enum Msg {
     KaspaCom
     KaspaStream
     IgraLabs
+    Kaskad
+    KaChat
+    Kasplay
+    Dotk
+    Kasmap
+    KaspaRocket
     AddressChanged(str)
 }
 
@@ -204,12 +210,20 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
             )
             v.button("go", "Go", .Submit)
         }
-        v.row("kaspa_speed_dial", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+        v.row("kaspa_speed_dial_primary", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
             v.button("shortcut_kaspa_org", "Kaspa.org", .KaspaOrg)
             v.button("shortcut_braid", "Braid", .Braid)
             v.button("shortcut_kaspa_com", "Kaspa.com", .KaspaCom)
             v.button("shortcut_kaspa_stream", "Kaspa.stream", .KaspaStream)
             v.button("shortcut_igralabs", "igralabs.com", .IgraLabs)
+        }
+        v.row("kaspa_speed_dial_more", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.button("shortcut_kaskad", "Kaskad.live", .Kaskad)
+            v.button("shortcut_kachat", "KaChat", .KaChat)
+            v.button("shortcut_kasplay", "Kasplay", .Kasplay)
+            v.button("shortcut_dotk", "Dotk", .Dotk)
+            v.button("shortcut_kasmap", "Kasmap", .Kasmap)
+            v.button("shortcut_kasparocket", "KaspaRocket", .KaspaRocket)
         }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
@@ -284,6 +298,12 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .KaspaCom => { dispatch(21u32, mut model) }
         .KaspaStream => { dispatch(22u32, mut model) }
         .IgraLabs => { dispatch(23u32, mut model) }
+        .Kaskad => { dispatch(24u32, mut model) }
+        .KaChat => { dispatch(25u32, mut model) }
+        .Kasplay => { dispatch(26u32, mut model) }
+        .Dotk => { dispatch(27u32, mut model) }
+        .Kasmap => { dispatch(28u32, mut model) }
+        .KaspaRocket => { dispatch(29u32, mut model) }
     }
     cmds
 }
