@@ -21,6 +21,11 @@ pub enum Msg {
     CustomizeBackground
     OfflineGames
     NetworkRadar
+    KaspaOrg
+    Braid
+    KaspaCom
+    KaspaStream
+    IgraLabs
     AddressChanged(str)
 }
 
@@ -175,6 +180,11 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(6.0, 4.0),
     })
     v.col("browser_chrome", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: root }) { mut v =>
+        v.row("home_brand", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("kaspa_brand", "Kaspa", ui.StyleId.none())
+            v.space()
+            v.text("decentralized_badge", "● DECENTRALIZED NET", ui.StyleId.none())
+        }
         v.row("navigation", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
             v.button("back", "‹", .Back)
             v.button("forward", "›", .Forward)
@@ -193,6 +203,13 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
                 { move value => .AddressChanged(move value) },
             )
             v.button("go", "Go", .Submit)
+        }
+        v.row("kaspa_speed_dial", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+            v.button("shortcut_kaspa_org", "Kaspa.org", .KaspaOrg)
+            v.button("shortcut_braid", "Braid", .Braid)
+            v.button("shortcut_kaspa_com", "Kaspa.com", .KaspaCom)
+            v.button("shortcut_kaspa_stream", "Kaspa.stream", .KaspaStream)
+            v.button("shortcut_igralabs", "igralabs.com", .IgraLabs)
         }
         v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
             v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
@@ -262,6 +279,11 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .CustomizeBackground => { model.menu_open = false; dispatch(16u32, mut model) }
         .OfflineGames => { model.menu_open = false; dispatch(17u32, mut model) }
         .NetworkRadar => { model.menu_open = false; dispatch(18u32, mut model) }
+        .KaspaOrg => { dispatch(19u32, mut model) }
+        .Braid => { dispatch(20u32, mut model) }
+        .KaspaCom => { dispatch(21u32, mut model) }
+        .KaspaStream => { dispatch(22u32, mut model) }
+        .IgraLabs => { dispatch(23u32, mut model) }
     }
     cmds
 }
