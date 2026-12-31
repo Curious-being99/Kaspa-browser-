@@ -50,16 +50,87 @@ class BloodBrowserHostView private constructor(
         onCommand = handler
     }
 
+    /**
+     * Uses the same SharedPreferences contract as the original Kotlin
+     * CustomShortcutManager. Blood owns the shortcut UI/model; Android owns
+     * durable storage and returns the canonical persisted snapshot.
+     */
+    private fun loadCustomShortcutsJson(): String =
+        context.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
+            .getString(SHORTCUTS_KEY, null) ?: "[]"
+
+    private fun saveCustomShortcutsJson(rawJson: String): Boolean {
+        if (rawJson.length > MAX_SHORTCUTS_JSON_CHARS) return false
+        return try {
+            val source = org.json.JSONArray(rawJson)
+            if (source.length() > MAX_CUSTOM_SHORTCUTS) return false
+            val ids = HashSet<String>()
+            val normalized = org.json.JSONArray()
+            for (index in 0 until source.length()) {
+                val item = source.optJSONObject(index) ?: return false
+                val id = item.optString("id", "").trim()
+                val name = item.optString("name", "").trim()
+                val url = item.optString("url", "").trim()
+                val scheme = android.net.Uri.parse(url).scheme?.lowercase()
+                if (id.isEmpty() || id.length > 128 || !ids.add(id)) return false
+                if (name.isEmpty() || name.length > 256) return false
+                if (url.length !in 9..MAX_URL_CHARS) return false
+                if (scheme != "http" && scheme != "https") return false
+                normalized.put(org.json.JSONObject().apply {
+                    put("id", id)
+                    put("name", name)
+                    put("url", url)
+                })
+            }
+            context.getSharedPreferences(SHORTCUT_PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SHORTCUTS_KEY, normalized.toString())
+                .commit()
+        } catch (_: org.json.JSONException) {
+            false
+        } catch (_: IllegalArgumentException) {
+            false
+        }
+    }
+
+    private fun publishCustomShortcuts() {
+        val bytes = loadCustomShortcutsJson().toByteArray(Charsets.UTF_8)
+        postBloodEvent(EVENT_CUSTOM_SHORTCUTS, bytes)
+    }
+
+    private fun postBloodEvent(event: Int, bytes: ByteArray): Boolean {
+        if (!isAttachedToWindow || bytes.size > MAX_SHORTCUTS_JSON_CHARS) return false
+        return try {
+            val method = bloodView.javaClass.getMethod(
+                "postEvent",
+                Int::class.javaPrimitiveType,
+                ByteArray::class.java
+            )
+            method.invoke(bloodView, event, bytes) as? Boolean ?: false
+        } catch (_: ReflectiveOperationException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     /** JNI callback from Blood's render thread; dispatch only on Android main. */
     @Keep
     fun onBloodCommand(command: Int, payload: ByteArray) {
         val rawInput = payload.toString(Charsets.UTF_8)
-        post { onCommand(command, rawInput) }
+        post {
+            if (command == COMMAND_SAVE_CUSTOM_SHORTCUTS) {
+                if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
+            } else {
+                onCommand(command, rawInput)
+            }
+        }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         nativeBindHost()
+        post { publishCustomShortcuts() }
     }
 
     override fun onDetachedFromWindow() {
@@ -100,11 +171,18 @@ class BloodBrowserHostView private constructor(
         const val COMMAND_DOTK = 27
         const val COMMAND_KASMAP = 28
         const val COMMAND_KASPA_ROCKET = 29
+        const val COMMAND_SAVE_CUSTOM_SHORTCUTS = 30
+
+        private const val SHORTCUT_PREFS = "browser_custom_shortcuts"
+        private const val SHORTCUTS_KEY = "shortcuts_list"
+        private const val MAX_CUSTOM_SHORTCUTS = 128
+        private const val MAX_SHORTCUTS_JSON_CHARS = 256 * 1024
+        private const val MAX_URL_CHARS = 16_384
 
         // Matches the application-defined code in main.blood. BloodView itself
         // delivers it as ui.android EV_EXTERNAL (wire kind 265).
         private const val EVENT_BROWSER_URL = 1
-        private const val MAX_URL_CHARS = 16_384
+        private const val EVENT_CUSTOM_SHORTCUTS = 2
 
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
