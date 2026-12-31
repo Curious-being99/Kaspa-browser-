@@ -23,7 +23,7 @@ class BloodBrowserHostView private constructor(
     init {
         // A process-stable generated ID lets Android associate BloodView's
         // own saved snapshot with the same child after Activity recreation.
-        if (bloodView.id == View.NO_ID) bloodView.id = BLOOD_VIEW_ID
+        if (bloodView.id == View.NO_ID) bloodView.id = R.id.kazium_blood_view
         isSaveEnabled = true
         setSaveFromParentEnabled(true)
         addView(bloodView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
@@ -387,7 +387,6 @@ class BloodBrowserHostView private constructor(
         private const val KEY_SHOW_NEWS = "show_home_news_feed"
         private const val MAX_NEWS_ITEMS = 250
 
-        private val BLOOD_VIEW_ID: Int = View.generateViewId()
         private const val BLOOD_VIEW_CLASS = "org.bloodlang.ui.BloodView"
         private const val BLOOD_LIBRARY = "libkazium_blood_browser.so"
 
