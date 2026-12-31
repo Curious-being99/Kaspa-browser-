@@ -10,10 +10,8 @@ pub enum Msg {
     AddressChanged(str)
 }
 
-/// Blood must not interpret browser input. The Android browser's existing
-/// onUserSubmitUrl(rawInput) owns URL-vs-search resolution, special commands,
-/// and the app's established navigation policy. This helper only rejects empty
-/// input; it deliberately preserves the user's raw query.
+/// The Android browser owns URL/search interpretation. Blood only trims
+/// surrounding whitespace and rejects empty submissions.
 pub fn navigation_input(raw: str) -> Option<str> {
     let input = raw.trim()
     if input.is_empty() { .None } else { .Some(input) }
@@ -67,7 +65,6 @@ priv fn read_u64(data: [u8], at: u64) -> u64 {
     value
 }
 
-/// Decode a versioned, length-checked browser snapshot. Invalid data is ignored.
 priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
     if data.len() < SNAPSHOT_HEADER { return .None }
     if data[0] != 75u8 || data[1] != 90u8 || data[2] != 66u8 || data[3] != 49u8 { return .None }
@@ -75,7 +72,7 @@ priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
     let tab_count = read_u64(data, 6u64)
     let active_tab = read_u64(data, 14u64)
     let url_len = read_u64(data, 22u64)
-    if tab_count == 0u64 || active_tab == 0u64 || active_tab > tab_count { return .None }
+    if tab_count == 0u64 || active_tab == 0u64 { return .None }
     if url_len > SNAPSHOT_MAX_URL || data.len() != SNAPSHOT_HEADER + url_len { return .None }
     let address: str = try {
         std.bytes.to_str(data[SNAPSHOT_HEADER..SNAPSHOT_HEADER + url_len])?
@@ -92,8 +89,6 @@ priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
     })
 }
 
-/// KZB1 + version + status + tab count + active tab + URL length + UTF-8 URL.
-/// Pending commands are transient and are never restored.
 priv fn write_snapshot(model: BrowserModel, mut out: [u8]) -> u64 {
     let url = std.bytes.of_str(model.address)
     let needed = SNAPSHOT_HEADER + url.len()
@@ -132,7 +127,7 @@ test "browser snapshot round trips state" {
     }
 }
 
-test "browser snapshot rejects invalid header and version" {
+test "snapshot rejects malformed identity and oversized URL" {
     let bad: [u8; 30] = [0u8; 30]
     match decode_snapshot(bad) { .None => assert true, .Some(_) => assert false }
 }
@@ -148,15 +143,41 @@ priv const CMD_RELOAD: u32 = 4u32
 priv const CMD_NEW_TAB: u32 = 5u32
 
 priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
-    let panel = ui.Color.srgb(24u8, 34u8, 52u8, 1.0)
-    let accent = ui.Color.srgb(0u8, 190u8, 210u8, 1.0)
-    let style = v.style(ui.Style { bg: .Some(panel), radius: 10.0, color: .Some(accent), pad: ui.Insets.all(4.0) })
-    v.button_box("blood-go", "Go", .Fixed(52.0), .Fixed(40.0), style, .Submit)
+    let theme = ui.Theme.dark()
+    let root = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        pad: ui.Insets.xy(6.0, 4.0),
+    })
+    v.col("browser_chrome", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: root }) { mut v =>
+        v.row("navigation", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+            v.button("back", "‹", .Back)
+            v.button("forward", "›", .Forward)
+            v.button("reload", "↻", .Reload)
+            let address_style = v.style(ui.Style {
+                bg: .Some(theme.surface),
+                radius: 7.0,
+                pad: ui.Insets.xy(8.0, 2.0),
+                color: .Some(theme.text),
+            })
+            v.field(
+                "address",
+                "Address or search",
+                model.address,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: address_style },
+                |value| .AddressChanged(move value),
+            )
+            v.button("go", "Go", .Submit)
+        }
+        v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
+            v.text("active_tab", "Active: ${model.active_tab}", ui.StyleId.none())
+            v.spacer("tabs_spacer", 1.0, 1.0)
+            v.button("new_tab", "+ New tab", .NewTab)
+        }
+    }
 }
 
 priv fn dispatch(command: u32, mut model: BrowserModel) {
-    // The ui.App callback is deliberately pure. Defer native side effects until
-    // blood_android_event regains the native bridge capability after routing.
     model.pending_command = command
 }
 
@@ -174,18 +195,16 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .Back => { dispatch(CMD_BACK, mut model) }
         .Forward => { dispatch(CMD_FORWARD, mut model) }
         .Reload => { dispatch(CMD_RELOAD, mut model) }
-        .NewTab => {
-            // The Android host creates the real tab and reports the resulting
-            // tab identity/count back; never fabricate tab state in Blood.
-            dispatch(CMD_NEW_TAB, mut model)
-        }
+        .NewTab => { dispatch(CMD_NEW_TAB, mut model) }
     }
     cmds
 }
 
 impl ui.App<Msg> for BrowserModel {
     fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
-    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) { cmds = on(mut model, move msg.clone(), move cmds) }
+    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        cmds = on(mut model, move msg.clone(), move cmds)
+    }
 }
 
 extern service Bridge {
@@ -205,7 +224,7 @@ pub fn open(snapshot: [u8]) -> u64 {
         .None => BrowserModel {},
     }
     let host = BrowserHost {
-        surface: ui.android.Surface.new<Msg>(512u64, .Dark),
+        surface: ui.android.Surface.new<Msg>(768u64, .Dark),
         model,
     }
     match std.hot.try_box_new<BrowserHost>(move host) {
@@ -231,11 +250,7 @@ pub fn event(
     text: [u8],
 ) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost } {
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
-        // BloodView.postEvent dispatches application-defined events with kind 265.
-        // Code 1 carries the active WebView URL as validated UTF-8 bytes.
         if kind == ui.android.EV_EXTERNAL && a == 1i32 {
-            // External URL updates are UTF-8 validated. Malformed host payloads
-            // are ignored so they cannot erase the last known browser address.
             let decoded: Option<str> = try {
                 .Some(std.bytes.to_str(text)?)
             } catch {
@@ -261,9 +276,6 @@ pub fn event(
             )
         }
         if host.model.pending_command != 0u32 {
-            // The native bridge uses a length-delimited byte slice:
-            // const uint8_t * plus size_t. Empty payload keeps the existing
-            // Kotlin address field authoritative.
             let payload = std.bytes.of_str(host.model.pending_url)
             if HostBridge.dispatch(host.model.pending_command, payload.view_of()) {
                 host.model.status = 1u8
@@ -293,6 +305,4 @@ pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
     }
 }
 
-/// Package entry required by Blood's check/build target. Native Android lifecycle
-/// is entered through the exported JNI functions below.
 pub fn main() {}
