@@ -26,21 +26,23 @@ class BloodBrowserHostView private constructor(
      * Publish the committed URL from Android's active WebView to Blood's app
      * thread. BloodView.postEvent copies the payload and serializes delivery.
      */
-    fun publishBrowserUrl(url: String) {
-        if (url.length > MAX_URL_CHARS) return
+    fun publishBrowserUrl(url: String): Boolean {
+        if (!isAttachedToWindow || url.length > MAX_URL_CHARS) return false
         val bytes = url.toByteArray(Charsets.UTF_8)
-        try {
+        return try {
             val method = bloodView.javaClass.getMethod(
                 "postEvent",
                 Int::class.javaPrimitiveType,
                 ByteArray::class.java
             )
-            method.invoke(bloodView, EVENT_BROWSER_URL, bytes)
+            // BloodView.postEvent returns false when detached or unable to queue.
+            method.invoke(bloodView, EVENT_BROWSER_URL, bytes) as? Boolean ?: false
         } catch (_: ReflectiveOperationException) {
-            // The native Blood view may be detaching; the next browser state
-            // update will publish the latest URL after it is attached again.
+            // Keep the native browser operational if the generated Blood API
+            // is unavailable; the next browser-state update can retry.
+            false
         } catch (_: SecurityException) {
-            // Keep the Kotlin browser operational if reflection is restricted.
+            false
         }
     }
 
