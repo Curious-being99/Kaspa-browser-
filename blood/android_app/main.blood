@@ -589,10 +589,10 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .KazviewCancelSpeculative(reason) => { dispatch_kazview(KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK, "", "", false, reason, mut model) }
         .KazviewClearSiteData(url) => { dispatch_kazview(KAZVIEW_CMD_CLEAR_SITE_DATA, "", url, false, "Blood clear site data", mut model) }
         .KazviewOpenCustomTab(url) => { dispatch_kazview(KAZVIEW_CMD_OPEN_CUSTOM_TAB, "", url, false, "Blood open custom tab", mut model) }
-        .KazviewPauseTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_PAUSE_TAB, move tab_id, "", false, "Blood pause tab", mut model) }
-        .KazviewResumeTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_RESUME_TAB, move tab_id, "", false, "Blood resume tab", mut model) }
-        .KazviewSaveTabState(tab_id) => { dispatch_kazview(KAZVIEW_CMD_SAVE_TAB_STATE, move tab_id, "", false, "Blood save tab state", mut model) }
-        .KazviewDestroyTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_DESTROY_TAB, move tab_id, "", false, "Blood destroy tab", mut model) }
+        .KazviewPauseTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_PAUSE_TAB, tab_id, "", false, "Blood pause tab", mut model) }
+        .KazviewResumeTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_RESUME_TAB, tab_id, "", false, "Blood resume tab", mut model) }
+        .KazviewSaveTabState(tab_id) => { dispatch_kazview(KAZVIEW_CMD_SAVE_TAB_STATE, tab_id, "", false, "Blood save tab state", mut model) }
+        .KazviewDestroyTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_DESTROY_TAB, tab_id, "", false, "Blood destroy tab", mut model) }
         .Submit => {
             if navigation_input(model.address) is .Some(raw_input) {
                 let target_kind = navigation_target_kind(raw_input)
