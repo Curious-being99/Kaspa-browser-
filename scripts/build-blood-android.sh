@@ -68,6 +68,10 @@ fi
 
 cd "$PACKAGE"
 "$BLOOD" pkg lock
+# Run the package's native Blood test declarations before checking or emitting the Android library.
+# Navigation normalization tests live in main.blood so the tested implementation and production
+# implementation cannot drift into separate Kotlin/Blood copies.
+"$BLOOD" test
 "$BLOOD" check kazium_blood_browser.main
 "$BLOOD" build kazium_blood_browser.main --emit cdylib --target android-arm64 -o "$OUTPUT"
 test -s "$OUTPUT"
