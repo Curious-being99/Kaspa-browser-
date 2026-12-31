@@ -996,19 +996,19 @@ pub fn service_request(
                     }
                     let permitted = if service_kind == 1u64 {
                         match browser_core.storage_operation(policy, identity.request_id, identity.sequence,
-                            operation as u64, 1u64, 1u64, 1u64, value.len()) {
+                            operation.to_u64(), 1u64, 1u64, 1u64, value.len()) {
                             .Some(request) => browser_core.valid_storage_request(request),
                             .None => false,
                         }
                     } else if service_kind == 2u64 {
                         match browser_core.history_operation(policy, identity.request_id, identity.sequence,
-                            operation as u64, 0u64) {
+                            operation.to_u64(), 0u64) {
                             .Some(request) => browser_core.valid_history_request(request),
                             .None => false,
                         }
                     } else if service_kind == 3u64 {
                         match browser_core.cookie_operation(policy, identity.request_id, identity.sequence,
-                            1u64, operation as u64, value.len()) {
+                            1u64, operation.to_u64(), value.len()) {
                             .Some(request) => browser_core.valid_cookie_request(request),
                             .None => false,
                         }
@@ -1020,7 +1020,7 @@ pub fn service_request(
                         }
                     } else {
                         match browser_core.resource_operation(policy, identity.request_id, identity.sequence,
-                            identity.tab_id, operation as u64, 0u64, 1u64) {
+                            identity.tab_id, operation.to_u64(), 0u64, 1u64) {
                             .Some(request) => browser_core.valid_browser_resource_request(request),
                             .None => false,
                         }
