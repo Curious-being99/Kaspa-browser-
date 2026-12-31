@@ -1023,7 +1023,7 @@ pub fn service_request(
                         }
                     } else if service_kind == 4u64 {
                         match browser_core.network_operation(policy, identity.request_id, identity.sequence,
-                            1u64, 1u64, 1u64, value.len(), allow_credentials) {
+                            1u64, 1u64, 1u64, value_text.len(), allow_credentials) {
                             .Some(request) => browser_core.valid_browser_network_request(request),
                             .None => false,
                         }
@@ -1053,7 +1053,7 @@ pub fn service_request(
                         origin: origin_text.clone(),
                         key: key_text.clone(),
                         value: value_text.clone(),
-                        url: url.clone(),
+                        url: url_text.clone(),
                         title: title_text.clone(),
                         resource_id: resource_id_text.clone(),
                         method: method_text.clone(),
