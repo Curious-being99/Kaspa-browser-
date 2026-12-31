@@ -231,3 +231,55 @@ test "storage success cannot carry an error or missing successful payload" {
     }
     assert !valid_storage_result(invalid)
 }
+
+test "navigation requests are session scoped and renderer completions reject stale IDs" {
+    let initial = initial_state(9001)
+    let request = make_navigation_request(initial, 1, true)
+    assert valid_navigation_request(request)
+    let pending = navigation_requested(initial, request)
+    assert pending.pending_request_id == request.identity.request_id
+    assert pending.next_request_id == initial.next_request_id + 1
+    let stale = NavigationEvent {
+        identity: RequestIdentity {
+            request_id: request.identity.request_id + 1,
+            session_id: request.identity.session_id,
+            tab_id: request.identity.tab_id,
+            sequence: request.identity.sequence,
+        },
+        phase: 3,
+        error_code: 0,
+        has_error: false,
+    }
+    assert navigation_event_received(pending, stale).pending_request_id == pending.pending_request_id
+    let committed = NavigationEvent {
+        identity: request.identity,
+        phase: 3,
+        error_code: 0,
+        has_error: false,
+    }
+    let finished = navigation_event_received(pending, committed)
+    assert finished.pending_request_id == 0
+    assert finished.navigation_phase == 3
+}
+
+test "navigation requests cannot cross browser sessions or tabs" {
+    let first = initial_state(100)
+    let request = make_navigation_request(first, 2, true)
+    let other_session = initial_state(101)
+    assert navigation_requested(other_session, request).pending_request_id == 0
+    let other_tab = tab_selected(first, 2, true)
+    assert navigation_requested(other_tab, request).pending_request_id == 0
+}
+
+test "tab state transitions preserve session and request sequence" {
+    let initial = initial_state(777)
+    let opened = tab_opened(initial, 2, 2)
+    assert opened.active_tab_id == 2
+    assert opened.tab_count == 2
+    assert opened.session_id == initial.session_id
+    let selected = tab_selected(opened, 1, true)
+    assert selected.active_tab_id == 1
+    let closed = tab_closed(selected, 1, 1, 1)
+    assert closed.active_tab_id == 1
+    assert closed.tab_count == 1
+}
