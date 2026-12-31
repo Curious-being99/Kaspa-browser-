@@ -50,6 +50,93 @@ pub struct BrowserHost {
     pub model: BrowserModel
 }
 
+priv const SNAPSHOT_HEADER: u64 = 30u64
+priv const SNAPSHOT_MAX_URL: u64 = 16384u64
+
+priv fn write_u64(mut out: [u8], at: u64, value: u64) {
+    for i in 0u64..8u64 {
+        out[at + i] = ((value >> (i * 8u64)) & 255u64).to_u8()
+    }
+}
+
+priv fn read_u64(data: [u8], at: u64) -> u64 {
+    let mut value = 0u64
+    for i in 0u64..8u64 {
+        value = value | (data[at + i].to_u64() << (i * 8u64))
+    }
+    value
+}
+
+/// Decode a versioned, length-checked browser snapshot. Invalid data is ignored.
+priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
+    if data.len() < SNAPSHOT_HEADER { return .None }
+    if data[0] != 75u8 || data[1] != 90u8 || data[2] != 66u8 || data[3] != 49u8 { return .None }
+    if data[4] != 1u8 { return .None }
+    let tab_count = read_u64(data, 6u64)
+    let active_tab = read_u64(data, 14u64)
+    let url_len = read_u64(data, 22u64)
+    if tab_count == 0u64 || active_tab == 0u64 || active_tab > tab_count { return .None }
+    if url_len > SNAPSHOT_MAX_URL || data.len() != SNAPSHOT_HEADER + url_len { return .None }
+    let address: str = try {
+        std.bytes.to_str(data[SNAPSHOT_HEADER..SNAPSHOT_HEADER + url_len])?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(BrowserModel {
+        tab_count,
+        active_tab,
+        status: data[5],
+        address,
+        pending_url: "",
+        pending_command: 0u32,
+    })
+}
+
+/// KZB1 + version + status + tab count + active tab + URL length + UTF-8 URL.
+/// Pending commands are transient and are never restored.
+priv fn write_snapshot(model: BrowserModel, mut out: [u8]) -> u64 {
+    let url = std.bytes.of_str(model.address)
+    let needed = SNAPSHOT_HEADER + url.len()
+    if url.len() > SNAPSHOT_MAX_URL || out.len() < needed { return needed }
+    out[0] = 75u8
+    out[1] = 90u8
+    out[2] = 66u8
+    out[3] = 49u8
+    out[4] = 1u8
+    out[5] = model.status
+    write_u64(mut out, 6u64, model.tab_count)
+    write_u64(mut out, 14u64, model.active_tab)
+    write_u64(mut out, 22u64, url.len())
+    let _ = std.slice.copy_bytes(mut out[SNAPSHOT_HEADER..needed], url.view_of())
+    needed
+}
+
+test "browser snapshot round trips state" {
+    let model = BrowserModel {
+        tab_count: 4u64,
+        active_tab: 3u64,
+        status: 1u8,
+        address: "https://kaspa.org/docs",
+    }
+    let bytes: [u8; 128] = [0u8; 128]
+    let needed = write_snapshot(model, mut bytes)
+    match decode_snapshot(bytes[0..needed]) {
+        .Some(restored) => {
+            assert restored.tab_count == 4u64
+            assert restored.active_tab == 3u64
+            assert restored.status == 1u8
+            assert restored.address == "https://kaspa.org/docs"
+            assert restored.pending_command == 0u32
+        }
+        .None => assert false
+    }
+}
+
+test "browser snapshot rejects invalid header and version" {
+    let bad: [u8; 30] = [0u8; 30]
+    match decode_snapshot(bad) { .None => assert true, .Some(_) => assert false }
+}
+
 extern service HostBridge {
     fn dispatch(command: u32, input: [u8]) -> bool = "blood_browser_dispatch";
 }
@@ -113,10 +200,13 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
 
 @export("blood_android_open")
 pub fn open(snapshot: [u8]) -> u64 {
-    let _ = snapshot
+    let model = match decode_snapshot(snapshot) {
+        .Some(restored) => restored,
+        .None => BrowserModel {},
+    }
     let host = BrowserHost {
         surface: ui.android.Surface.new<Msg>(512u64, .Dark),
-        model: BrowserModel {},
+        model,
     }
     match std.hot.try_box_new<BrowserHost>(move host) {
         .Ok(handle) => handle,
@@ -182,9 +272,12 @@ pub fn event(
 
 @export("blood_android_snapshot")
 pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
-    let _ = handle
-    let _ = out
-    0u64
+    match std.hot.try_with_box_mut<BrowserHost, u64>(handle, |mut host: BrowserHost| -> u64 {
+        write_snapshot(host.model, mut out)
+    }) {
+        .Some(written_or_needed) => written_or_needed,
+        .None => 0u64,
+    }
 }
 
 /// Package entry required by Blood's check/build target. Native Android lifecycle
