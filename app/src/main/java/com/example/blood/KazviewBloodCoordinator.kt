@@ -27,6 +27,7 @@ internal class KazviewBloodCoordinator(
     @Volatile private var tabManager: BrowserTabWebViewManager? = null
     @Volatile private var activeTabId: (() -> String?)? = null
     @Volatile private var requestHibernation: (((Boolean) -> Unit) -> Unit)? = null
+    @Volatile private var capabilityAdapter: AndroidBrowserCapabilityAdapter? = null
 
     fun attachTabs(
         manager: BrowserTabWebViewManager,
