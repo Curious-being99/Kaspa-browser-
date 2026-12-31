@@ -57,7 +57,6 @@ pub struct TabState {
 
 /// Storage operation contract. operation_kind: 1 = read, 2 = write,
 /// 3 = delete, 4 = clear-origin, 5 = enumerate.
-@derive(Copy)
 pub struct StorageRequest {
     pub identity: RequestIdentity,
     pub operation_kind: u64,
