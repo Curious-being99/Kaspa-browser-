@@ -140,6 +140,7 @@ priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
 @derive(std.Json)
 priv struct KazviewRequestPayload {
     protocol_version: u32
+    request_id: u64
     tab_id: str
     profile_id: str
     privacy_mode: bool
@@ -526,6 +527,7 @@ priv fn dispatch(command: u32, mut model: BrowserModel) {
 priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool, reason: str, mut model: BrowserModel) {
     let payload = KazviewRequestPayload {
         protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        request_id: model.browser_state.next_request_id,
         tab_id,
         profile_id: if privacy_mode { "stealth" } else { "default" },
         privacy_mode,
