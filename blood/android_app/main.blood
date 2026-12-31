@@ -294,15 +294,23 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
         if model.shortcuts_visible {
             v.scroll("speed_dial_scroll", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
                 v.row("kaspa_speed_dial_builtin", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                    for item in BUILTIN_SHORTCUTS {
-                        v.button("builtin_${item.id}", item.name, .OpenShortcut(item.url))
+                    for item_ref in BUILTIN_SHORTCUTS {
+                        let item = item_ref.clone()
+                        let item_id = item.id.clone()
+                        let item_name = item.name.clone()
+                        let item_url = item.url.clone()
+                        v.button("builtin_${item_id}", item_name, .OpenShortcut(item_url))
                     }
                 }
                 v.col("custom_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
-                    for shortcut in model.custom_shortcuts {
-                        v.row("custom_shortcut_${shortcut.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                            v.button("open_custom_${shortcut.id}", shortcut.name, .OpenShortcut(shortcut.url))
-                            v.button("remove_custom_${shortcut.id}", "×", .RemoveShortcut(shortcut.id))
+                    for shortcut_ref in model.custom_shortcuts {
+                        let shortcut = shortcut_ref.clone()
+                        let shortcut_id = shortcut.id.clone()
+                        let shortcut_name = shortcut.name.clone()
+                        let shortcut_url = shortcut.url.clone()
+                        v.row("custom_shortcut_${shortcut_id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.button("open_custom_${shortcut_id}", shortcut_name, .OpenShortcut(shortcut_url))
+                            v.button("remove_custom_${shortcut_id}", "×", .RemoveShortcut(shortcut_id))
                         }
                     }
                     v.button("add_custom_shortcut", "+ Add shortcut", .ToggleAddShortcut)
