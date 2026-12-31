@@ -426,8 +426,8 @@ test "service ledger allocates unique identities and tracks independent services
     let (allocated, first) = allocate_service_identity(ledger, 7, 9, 1)
     let (allocated, second) = allocate_service_identity(allocated, 7, 9, 2)
     assert first.request_id != second.request_id
-    let with_storage = begin_storage(allocated, first).unwrap()
-    let with_cookie = begin_cookie(with_storage, second).unwrap()
+    let with_storage = begin_storage(allocated, first) ?? initial_service_ledger()
+    let with_cookie = begin_cookie(with_storage, second) ?? initial_service_ledger()
     assert with_cookie.storage_pending.request_id == first.request_id
     assert with_cookie.cookie_pending.request_id == second.request_id
 }
@@ -435,10 +435,10 @@ test "service ledger allocates unique identities and tracks independent services
 test "service ledger rejects stale and cross-domain completions" {
     let ledger = initial_service_ledger()
     let (ledger, identity) = allocate_service_identity(ledger, 7, 9, 1)
-    let pending = begin_storage(ledger, identity).unwrap()
+    let pending = begin_storage(ledger, identity) ?? initial_service_ledger()
     let wrong = RequestIdentity { request_id: identity.request_id, session_id: 7, tab_id: 10, sequence: 1 }
     assert accept_service_completion(pending, 1, wrong).is_none()
     assert accept_service_completion(pending, 2, identity).is_none()
-    let completed = accept_service_completion(pending, 1, identity).unwrap()
+    let completed = accept_service_completion(pending, 1, identity) ?? pending
     assert completed.storage_pending.request_id == 0
 }
