@@ -262,10 +262,25 @@ internal class AndroidBrowserCapabilityAdapter(
         }
     }
 
+    private fun <T> onMainBlocking(block: () -> T): T {
+        if (Looper.myLooper() == Looper.getMainLooper()) return block()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val result = java.util.concurrent.atomic.AtomicReference<T>()
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        main.post {
+            try { result.set(block()) } catch (error: Throwable) { failure.set(error) }
+            finally { latch.countDown() }
+        }
+        check(latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) { "Android main-thread capability timed out" }
+        failure.get()?.let { throw it }
+        return result.get()
+    }
+
     private fun executeCookies(request: BloodCapabilityRequest): String {
         val manager = CookieManager.getInstance()
         return when (request.operation) {
-            COOKIE_READ -> if (request.privateProfile) privateCookies[request.origin].orEmpty() else manager.getCookie(request.origin).orEmpty()
+            COOKIE_READ -> if (request.privateProfile) privateCookies[request.origin].orEmpty()
+                else onMainBlocking { manager.getCookie(request.origin).orEmpty() }
             COOKIE_SET -> {
                 if (request.privateProfile) {
                     privateCookies[request.origin] = listOf(privateCookies[request.origin], request.value)
@@ -298,7 +313,7 @@ internal class AndroidBrowserCapabilityAdapter(
                     privateCookies.remove(request.origin)
                     "cleared-ephemeral"
                 } else {
-                    val names = manager.getCookie(request.origin).orEmpty().split(";")
+                    val names = onMainBlocking { manager.getCookie(request.origin).orEmpty() }.split(";")
                         .map { it.substringBefore("=").trim() }.filter { it.isNotEmpty() }.distinct()
                     names.forEach { name ->
                         val latch = java.util.concurrent.CountDownLatch(1)
@@ -324,11 +339,16 @@ internal class AndroidBrowserCapabilityAdapter(
             connection.requestMethod = request.method
             connection.connectTimeout = 10_000
             connection.readTimeout = 15_000
-            connection.instanceFollowRedirects = true
-            if (!request.allowCredentials) {
-                connection.setRequestProperty("Cookie", "")
-                connection.setRequestProperty("Authorization", "")
-                connection.setRequestProperty("Proxy-Authorization", "")
+            // Do not forward a manually attached credential across a redirect.
+            connection.instanceFollowRedirects = false
+            if (request.allowCredentials && !request.privateProfile) {
+                val cookies = onMainBlocking { CookieManager.getInstance().getCookie(request.url).orEmpty() }
+                if (cookies.isNotBlank()) connection.setRequestProperty("Cookie", cookies)
+            }
+            if (request.method == "POST" || request.method == "PUT") {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/octet-stream")
+                connection.outputStream.use { it.write(request.value.toByteArray(Charsets.UTF_8)) }
             }
             val code = connection.responseCode
             val stream = if (code in 200..399) connection.inputStream else connection.errorStream
