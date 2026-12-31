@@ -943,7 +943,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     }
                 }
             }?.also { host ->
-                host.attachKazviewCoordinator(viewModel.webViewTabManager) { latestBloodActiveTabId.value }
+                host.attachKazviewCoordinator(
+                    viewModel.webViewTabManager,
+                    { latestBloodActiveTabId.value },
+                    { viewModel.requestColdTabHibernation() }
+                )
             }
         } else null
     }
