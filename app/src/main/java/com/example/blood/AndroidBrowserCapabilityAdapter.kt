@@ -63,12 +63,10 @@ internal data class BloodCapabilityCompletion(
     fun toJson(): String = JSONObject().apply {
         put("protocol_version", 1)
         put("service_kind", domain.wireId)
-        put("identity", JSONObject().apply {
-            put("request_id", identity.requestId)
-            put("session_id", identity.sessionId)
-            put("tab_id", identity.tabId)
-            put("sequence", identity.sequence)
-        })
+        put("request_id", identity.requestId)
+        put("session_id", identity.sessionId)
+        put("tab_id", identity.tabId)
+        put("sequence", identity.sequence)
         put("succeeded", succeeded)
         put("error_code", errorCode)
         put("payload", payload.take(MAX_COMPLETION_PAYLOAD))
@@ -124,6 +122,34 @@ internal class AndroidBrowserCapabilityAdapter(
     private val executor: ExecutorService = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     private val registry = PendingCapabilityRegistry()
+
+    fun submitJson(rawJson: String): Boolean {
+        if (rawJson.length > MAX_REQUEST_CHARS) return false
+        val json = try { JSONObject(rawJson) } catch (_: Exception) { return false }
+        if (json.optInt("protocol_version", -1) != PROTOCOL_VERSION) return false
+        val domain = CapabilityDomain.fromWire(json.optInt("service_kind", 0)) ?: return false
+        val identity = CapabilityIdentity(
+            json.optLong("request_id", 0),
+            json.optLong("session_id", 0),
+            json.optLong("tab_id", 0),
+            json.optLong("sequence", 0)
+        )
+        val request = BloodCapabilityRequest(
+            domain = domain,
+            identity = identity,
+            operation = json.optInt("operation", 0),
+            origin = json.optString("origin", ""),
+            key = json.optString("key", ""),
+            value = json.optString("value", ""),
+            url = json.optString("url", ""),
+            title = json.optString("title", ""),
+            resourceId = json.optString("resource_id", ""),
+            method = json.optString("method", "GET"),
+            allowCredentials = json.optBoolean("allow_credentials", false),
+            privateProfile = json.optBoolean("private_profile", false)
+        )
+        return submit(request)
+    }
 
     fun submit(request: BloodCapabilityRequest): Boolean {
         if (!validatePolicy(request) || !registry.begin(request)) return false
@@ -270,7 +296,18 @@ internal class AndroidBrowserCapabilityAdapter(
             }
             val code = connection.responseCode
             val stream = if (code in 200..399) connection.inputStream else connection.errorStream
-            val body = stream?.use { it.readNBytes(256 * 1024).toString(Charsets.UTF_8) }.orEmpty()
+            val body = stream?.use { input ->
+                val output = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                var total = 0
+                while (total < BloodCapabilityCompletion.MAX_COMPLETION_PAYLOAD) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, BloodCapabilityCompletion.MAX_COMPLETION_PAYLOAD - total))
+                    if (count <= 0) break
+                    output.write(buffer, 0, count)
+                    total += count
+                }
+                output.toByteArray().toString(Charsets.UTF_8)
+            }.orEmpty()
             check(code in 200..399) { "HTTP $code" }
             return JSONObject().put("status", code).put("body", body).toString()
         } finally {
@@ -309,6 +346,8 @@ internal class AndroidBrowserCapabilityAdapter(
     fun close() { executor.shutdown() }
 
     companion object {
+        const val PROTOCOL_VERSION = 1
+        const val MAX_REQUEST_CHARS = 32 * 1024
         const val STORAGE_READ = 1
         const val STORAGE_WRITE = 2
         const val STORAGE_DELETE = 3
