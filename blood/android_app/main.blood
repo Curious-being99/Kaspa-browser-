@@ -217,12 +217,12 @@ pub fn navigation_target_kind(raw: str) -> u64 {
     if input.starts_with("http://") || input.starts_with("https://") { 1u64 } else { 2u64 }
 }
 
-priv fn queue_navigation(raw: str, target_kind: u64, user_gesture: bool, mut model: BrowserModel) {
+priv fn queue_navigation(raw: str, target_kind: u64, user_gesture: bool, command: u32, mut model: BrowserModel) {
     let request = browser_core.make_navigation_request(model.browser_state, target_kind, user_gesture)
     if browser_core.valid_navigation_request(request) {
         model.browser_state = browser_core.navigation_requested(model.browser_state, request)
         model.pending_url = raw
-        dispatch(CMD_NAVIGATE, mut model)
+        dispatch(command, mut model)
     } else {
         model.status = 2u8
     }
@@ -528,7 +528,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
             model.shortcut_name = ""
             model.shortcut_url = "https://"
         }
-        .OpenShortcut(url) => { queue_navigation(move url, 1u64, true, mut model) }
+        .OpenShortcut(url) => { queue_navigation(move url, 1u64, true, CMD_NAVIGATE, mut model) }
         .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
         .ToggleShortcuts => {
             model.shortcuts_visible = !model.shortcuts_visible
