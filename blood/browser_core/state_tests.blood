@@ -170,3 +170,64 @@ test "action success requires completion and no error" {
     }
     assert !valid_browser_action_result(false_success)
 }
+
+test "tab records require stable tab profile and creation identities" {
+    let good = TabState {
+        tab_id: 7,
+        profile_id: 2,
+        created_sequence: 1,
+        is_active: true,
+        is_loading: false,
+        is_suspended: false,
+        can_go_back: false,
+        can_go_forward: false,
+    }
+    assert valid_tab_state(good)
+    let invalid = TabState {
+        tab_id: 0,
+        profile_id: 2,
+        created_sequence: 1,
+        is_active: true,
+        is_loading: false,
+        is_suspended: false,
+        can_go_back: false,
+        can_go_forward: false,
+    }
+    assert !valid_tab_state(invalid)
+}
+
+test "navigation failure events require an error and other phases forbid one" {
+    let failed = NavigationEvent {
+        identity: identity(),
+        phase: 5,
+        error_code: 4,
+        has_error: true,
+    }
+    assert valid_navigation_event(failed)
+    let invalid = NavigationEvent {
+        identity: identity(),
+        phase: 5,
+        error_code: 0,
+        has_error: false,
+    }
+    assert !valid_navigation_event(invalid)
+}
+
+test "storage success cannot carry an error or missing successful payload" {
+    let good = StorageResult {
+        identity: identity(),
+        succeeded: true,
+        found: true,
+        payload_size: 4,
+        error_code: 0,
+    }
+    assert valid_storage_result(good)
+    let invalid = StorageResult {
+        identity: identity(),
+        succeeded: true,
+        found: true,
+        payload_size: 4,
+        error_code: 9,
+    }
+    assert !valid_storage_result(invalid)
+}
