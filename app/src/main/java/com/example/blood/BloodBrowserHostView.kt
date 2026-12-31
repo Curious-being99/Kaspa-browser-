@@ -22,6 +22,20 @@ class BloodBrowserHostView private constructor(
         addView(bloodView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    private val kazviewCoordinator = KazviewBloodCoordinator(context) { event, bytes ->
+        postBloodEvent(event, bytes)
+    }
+
+    /** Attach the existing tab registry; this does not create or reconfigure WebViews. */
+    fun attachKazviewCoordinator(
+        manager: com.example.util.BrowserTabWebViewManager,
+        activeTabProvider: () -> String?
+    ) {
+        kazviewCoordinator.attachTabs(manager, activeTabProvider)
+    }
+
+    fun publishKazviewState(): Boolean = kazviewCoordinator.publishSnapshot()
+
     /**
      * Publish the committed URL from Android's active WebView to Blood's app
      * thread. BloodView.postEvent copies the payload and serializes delivery.
@@ -250,6 +264,11 @@ class BloodBrowserHostView private constructor(
     fun onBloodCommand(command: Int, payload: ByteArray) {
         val rawInput = payload.toString(Charsets.UTF_8)
         post {
+            if (command in KazviewBloodCoordinator.CMD_REFRESH_STATUS..KazviewBloodCoordinator.CMD_DESTROY_TAB) {
+                val handled = kazviewCoordinator.handleCommand(command, rawInput)
+                if (!handled) android.util.Log.w("BloodBrowserHostView", "Kazview command rejected: $command")
+                return@post
+            }
             when (command) {
                 COMMAND_SAVE_CUSTOM_SHORTCUTS -> {
                     if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
@@ -273,6 +292,7 @@ class BloodBrowserHostView private constructor(
         post {
             publishCustomShortcuts()
             publishHomePreferences()
+            kazviewCoordinator.publishSnapshot()
         }
     }
 
