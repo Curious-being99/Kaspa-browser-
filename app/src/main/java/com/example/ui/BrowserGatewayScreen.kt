@@ -880,6 +880,33 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
                         viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
                     }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_SETTINGS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_HISTORY -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSWORDS -> {
+                        viewModel.setShowPasswordVaultSheet(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSKEY_DIAGNOSTICS -> {
+                        viewModel.setShowWebAuthnRpIdDialog(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_UPDATE -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_QR -> {
+                        showQrScanner = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_REFRESH_NEWS -> {
+                        viewModel.refreshNewsFeeds()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OPEN_NEWS -> {
+                        if (payload.isNotBlank()) {
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(payload)
+                        }
+                    }
                     com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ORG -> {
                         viewModel.onUserSubmitUrl("https://kaspa.org")
                     }
@@ -1323,6 +1350,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     }
 
     val pinnedContents by viewModel.pinnedContents.collectAsState()
+    val bloodNewsItems by viewModel.newsFeedItems.collectAsState()
+    val bloodNewsRefreshing by viewModel.isNewsRefreshing.collectAsState()
 
     val blockTrackers by viewModel.blockTrackers.collectAsState()
     val enableDownloads by viewModel.enableDownloads.collectAsState()
@@ -2764,7 +2793,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     hasUpdateAvailable = updateStatus is com.example.model.UpdateStatus.Available,
                     onOpenTabSwitcher = { showTabSwitcher = true },
                     tabCount = tabs.size.coerceAtLeast(1)
-                )
+                ).also {
+                    bloodGoHost?.publishNewsItems(bloodNewsItems)
+                }
             } else if (isOfflineArcade) {
                 androidx.compose.runtime.DisposableEffect(Unit) {
                     if (!backgroundPlaybackEnabled) {
