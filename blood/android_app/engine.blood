@@ -53,7 +53,7 @@ pub struct KazviewConfiguration {
 /// Values mirror KaspaWebViewConfigurator.applyWebSettings/applyKazviewSettings
 /// and BrowserEngineManager's current limits. Feature availability is reported
 /// separately; a requested setting is never treated as proof it was applied.
-pub fn kazview_default_configuration() -> KazviewConfiguration {
+priv fn kazview_default_configuration() -> KazviewConfiguration {
     KazviewConfiguration {
         javascript_enabled: true,
         dom_storage_enabled: true,
@@ -101,6 +101,7 @@ pub fn kazview_default_configuration() -> KazviewConfiguration {
 }
 
 /// Runtime feature probes from AndroidX WebKit / the installed WebView package.
+@derive(Copy)
 pub struct KazviewCapabilities {
     pub async_startup: bool,
     pub multi_process: bool,
@@ -146,6 +147,7 @@ pub struct KazviewMetrics {
 
 /// Host-reported status. The host remains the source of truth for WebView
 /// package/version, signing identity, browser role and applied feature values.
+@derive(Copy)
 pub struct KazviewRuntimeState {
     pub startup_state: u8,
     pub startup_complete: bool,
@@ -195,7 +197,7 @@ pub struct KazviewCoordinatorState {
     pub revision: u64,
 }
 
-pub fn kazview_configuration_is_safe(config: KazviewConfiguration) -> bool {
+priv fn kazview_configuration_is_safe(config: KazviewConfiguration) -> bool {
     !config.file_access_enabled &&
     !config.content_access_enabled &&
     !config.file_access_from_file_urls_enabled &&
@@ -258,7 +260,7 @@ pub struct KazviewRequest {
     pub limit: u64,
 }
 
-pub fn kazview_request(command: u32) -> KazviewRequest {
+priv fn kazview_request(command: u32) -> KazviewRequest {
     KazviewRequest {
         command,
         tab_id: 0u64,
@@ -279,6 +281,7 @@ pub fn kazview_request(command: u32) -> KazviewRequest {
 pub const RENDERER_BACKEND_ANDROID_CHROMIUM: u8 = 1u8
 pub const RENDERER_BACKEND_NATIVE_BLOOD: u8 = 2u8
 
+@derive(Copy)
 pub struct RenderingBackendDescriptor {
     pub backend_kind: u8,
     pub protocol_version: u32,
@@ -321,7 +324,7 @@ pub struct RenderingTabSnapshot {
 
 /// Reject unsupported backends and malformed commands before dispatching them
 /// to the Android rendering adapter.
-pub fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> bool {
+priv fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> bool {
     backend.protocol_version == KAZVIEW_PROTOCOL_VERSION
         && backend.backend_kind == RENDERER_BACKEND_ANDROID_CHROMIUM
         && backend.supports_live_tabs
@@ -330,7 +333,7 @@ pub fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> b
         && backend.supports_surface_recreation
 }
 
-pub fn rendering_command_is_valid(command: RenderingCommand) -> bool {
+priv fn rendering_command_is_valid(command: RenderingCommand) -> bool {
     command.request_id != 0
         && command.session_id != 0
         && command.tab_id != 0
@@ -339,7 +342,7 @@ pub fn rendering_command_is_valid(command: RenderingCommand) -> bool {
         && command.url.len() <= 16384u64
 }
 
-pub fn rendering_event_matches_command(command: RenderingCommand, event: RenderingEvent) -> bool {
+priv fn rendering_event_matches_command(command: RenderingCommand, event: RenderingEvent) -> bool {
     command.request_id == event.request_id
         && command.session_id == event.session_id
         && command.tab_id == event.tab_id
