@@ -61,32 +61,28 @@ jobs:
         run: blood --version
 
       # Populate the pinned standard-library store before resolving test assertions.
-      - name: Load Blood standard library and package
-        working-directory: blood/browser_core
+      # Load from the common workspace root so the local browser_core path
+      # resolves as a declared workspace member for the Android application.
+      - name: Load Kazium Blood workspace
+        working-directory: blood
         run: blood load .
 
-      # Blood resolves package.blood from the current directory. The package
-      # path is a working directory, not a project argument to these commands.
       - name: Check browser core
-        working-directory: blood/browser_core
-        run: blood check
+        working-directory: blood
+        run: blood check browser_core/
 
       - name: Test browser core
-        working-directory: blood/browser_core
-        run: blood test
+        working-directory: blood
+        run: blood test browser_core/
 
       - name: Lint browser core
-        working-directory: blood/browser_core
-        run: blood lint
-
-      - name: Load Blood Android application
-        working-directory: blood/android_app
-        run: blood load .
+        working-directory: blood
+        run: blood lint browser_core/
 
       - name: Check Blood Android application
-        working-directory: blood/android_app
-        run: blood check
+        working-directory: blood
+        run: blood check android_app/
 
       - name: Lint Blood Android application
-        working-directory: blood/android_app
-        run: blood lint
+        working-directory: blood
+        run: blood lint android_app/
