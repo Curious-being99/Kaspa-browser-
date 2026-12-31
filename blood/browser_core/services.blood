@@ -442,3 +442,137 @@ test "service ledger rejects stale and cross-domain completions" {
     let completed = accept_service_completion(pending, 1, identity) ?? pending
     assert completed.storage_pending.request_id == 0
 }
+
+
+/// Typed completion envelope returned by the Android capability adapter.
+/// service_kind: 1 storage, 2 history, 3 cookies, 4 networking, 5 resources.
+@derive(Copy)
+pub struct BrowserServiceCompletion {
+    pub service_kind: u64,
+    pub identity: RequestIdentity,
+    pub succeeded: bool,
+    pub error_code: u64,
+    pub payload_size: u64,
+}
+
+/// Browser service state changes only after a successful, exact completion.
+/// A failed but correctly correlated completion releases its pending slot but
+/// never advances the browser-data revision.
+@derive(Copy)
+pub struct BrowserServiceState {
+    pub ledger: BrowserServiceLedger,
+    pub data_revision: u64,
+    pub last_successful_request_id: u64,
+}
+
+pub fn initial_browser_service_state() -> BrowserServiceState {
+    BrowserServiceState {
+        ledger: initial_service_ledger(),
+        data_revision: 0,
+        last_successful_request_id: 0,
+    }
+}
+
+pub fn valid_service_completion(completion: BrowserServiceCompletion) -> bool {
+    completion.service_kind >= 1
+        && completion.service_kind <= 5
+        && valid_request_identity(completion.identity)
+        && (completion.succeeded == (completion.error_code == 0))
+}
+
+/// Stale, duplicate, malformed and cross-domain completions return the
+/// original state. A valid failure clears only its own pending request.
+pub fn service_completion_received(
+    state: BrowserServiceState,
+    completion: BrowserServiceCompletion,
+) -> BrowserServiceState {
+    if !valid_service_completion(completion) {
+        state
+    } else {
+        match accept_service_completion(state.ledger, completion.service_kind, completion.identity) {
+            .Some(ledger) => BrowserServiceState {
+                ledger,
+                data_revision: if completion.succeeded { state.data_revision + 1 } else { state.data_revision },
+                last_successful_request_id: if completion.succeeded {
+                    completion.identity.request_id
+                } else {
+                    state.last_successful_request_id
+                },
+            },
+            .None => state,
+        }
+    }
+}
+
+test "stale service completion cannot mutate browser service state" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_storage(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let stale = BrowserServiceCompletion {
+        service_kind: 1,
+        identity: RequestIdentity { request_id: identity.request_id + 1, session_id: 7, tab_id: 9, sequence: 1 },
+        succeeded: true,
+        error_code: 0,
+        payload_size: 8,
+    }
+    let after = service_completion_received(state, stale)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.storage_pending.request_id == identity.request_id
+}
+
+test "duplicate service completion cannot mutate browser service state twice" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_history(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let completion = BrowserServiceCompletion {
+        service_kind: 2, identity, succeeded: true, error_code: 0, payload_size: 0,
+    }
+    let once = service_completion_received(state, completion)
+    let twice = service_completion_received(once, completion)
+    assert once.data_revision == 5
+    assert twice.data_revision == once.data_revision
+    assert twice.last_successful_request_id == once.last_successful_request_id
+}
+
+test "mismatched service completion cannot clear another service pending request" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_cookie(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let wrong_domain = BrowserServiceCompletion {
+        service_kind: 4, identity, succeeded: true, error_code: 0, payload_size: 0,
+    }
+    let after = service_completion_received(state, wrong_domain)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.cookie_pending.request_id == identity.request_id
+    assert after.ledger.network_pending.request_id == 0
+}
+
+test "failed service completion clears only its pending slot without changing browser data" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_resource(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let failed = BrowserServiceCompletion {
+        service_kind: 5, identity, succeeded: false, error_code: 17, payload_size: 0,
+    }
+    let after = service_completion_received(state, failed)
+    assert after.data_revision == state.data_revision
+    assert after.last_successful_request_id == state.last_successful_request_id
+    assert after.ledger.resource_pending.request_id == 0
+}
+
+test "malformed failed completion cannot release a pending request" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_network(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let malformed = BrowserServiceCompletion {
+        service_kind: 4, identity, succeeded: false, error_code: 0, payload_size: 0,
+    }
+    let after = service_completion_received(state, malformed)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.network_pending.request_id == identity.request_id
+}
