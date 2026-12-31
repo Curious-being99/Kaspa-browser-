@@ -565,7 +565,7 @@ priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool
         tab_id: tab_id.clone(),
         profile_id: if privacy_mode { "stealth" } else { "default" },
         privacy_mode,
-        url: url_text.clone(),
+        url: url.clone(),
         reason: reason.clone(),
     }
     model.pending_url = std.json.encode(payload)
