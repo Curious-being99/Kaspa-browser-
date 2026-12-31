@@ -338,17 +338,29 @@ priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
             v.scroll("news_feed", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
                 for item in model.news_items {
                     if model.news_filter == "All" || model.news_filter == item.category {
-                        v.col("news_${item.url}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
-                            v.row("news_meta_${item.url}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
-                                v.text("news_category_${item.url}", item.category, ui.StyleId.none())
+                        let item_url = item.url.clone()
+                        let item_title = item.title.clone()
+                        let item_desc = item.desc.clone()
+                        let item_category = item.category.clone()
+                        let item_timestamp = item.timestamp.clone()
+                        let item_author = item.author.clone()
+                        let item_video_id = item.video_id.clone()
+                        v.col("news_${item_url}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                            let meta_url = item_url.clone()
+                            let meta_category = item_category.clone()
+                            let meta_timestamp = item_timestamp.clone()
+                            v.row("news_meta_${meta_url}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                                v.text("news_category_${meta_url}", meta_category, ui.StyleId.none())
                                 v.space()
-                                v.text("news_time_${item.url}", item.timestamp, ui.StyleId.none())
+                                v.text("news_time_${meta_url}", meta_timestamp, ui.StyleId.none())
                             }
-                            v.button("news_open_${item.url}", item.title, .OpenNews(item.url))
-                            if !item.desc.is_empty() { v.text("news_desc_${item.url}", item.desc, ui.StyleId.none()) }
-                            if !item.author.is_empty() { v.text("news_author_${item.url}", item.author, ui.StyleId.none()) }
-                            if !item.video_id.is_empty() {
-                                v.button("news_video_${item.url}", "▶ Watch video", .OpenNews(item.url))
+                            let open_url = item_url.clone()
+                            v.button("news_open_${open_url}", item_title, .OpenNews(open_url))
+                            if !item_desc.is_empty() { v.text("news_desc_${item_url}", item_desc, ui.StyleId.none()) }
+                            if !item_author.is_empty() { v.text("news_author_${item_url}", item_author, ui.StyleId.none()) }
+                            if !item_video_id.is_empty() {
+                                let video_url = item_url.clone()
+                                v.button("news_video_${video_url}", "▶ Watch video", .OpenNews(video_url))
                             }
                         }
                     }
@@ -425,7 +437,7 @@ priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> u
         .ShortcutNameChanged(value) => { model.shortcut_name = move value }
         .ShortcutUrlChanged(value) => { model.shortcut_url = move value }
         .AddShortcut => {
-            let input = ShortcutInput { name: model.shortcut_name, url: model.shortcut_url }
+            let input = ShortcutInput { name: model.shortcut_name.clone(), url: model.shortcut_url.clone() }
             model.pending_url = std.json.encode(input)
             dispatch(31u32, mut model)
             model.add_shortcut_open = false
