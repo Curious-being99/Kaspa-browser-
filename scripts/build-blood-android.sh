@@ -122,6 +122,7 @@ Package {
             "blood_android_close",
             "blood_android_event",
             "blood_android_snapshot",
+            "blood_android_service_request",
             "Java_com_example_blood_BloodBrowserHostView_nativeBindHost",
             "Java_com_example_blood_BloodBrowserHostView_nativeUnbindHost",
         ]
