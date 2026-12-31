@@ -159,6 +159,9 @@ class BrowserTabWebViewManager {
 
     fun getFrozenTabCount(): Int = frozenTabIds.size
 
+    /** Read-only lifecycle state for the Blood/Kazview coordinator snapshot. */
+    fun isTabFrozen(tabId: String): Boolean = frozenTabIds.contains(tabId)
+
     /**
      * Kazview Cold-Tab Memory Guard: when live WebViews exceed maxLiveWebViews, cleanly
      * captures state + scroll + history for the oldest inactive background tabs and destroys
