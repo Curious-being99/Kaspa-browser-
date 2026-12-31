@@ -1,5 +1,6 @@
 /// Kazium's Blood workspace. Browser core is a shared package consumed by
 /// the Android Blood application; both compile against the same pinned toolchain.
 Workspace {
+    toolchain: "0.0.27"
     members: ["browser_core", "android_app"]
 }
