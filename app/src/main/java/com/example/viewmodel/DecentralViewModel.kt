@@ -1300,39 +1300,17 @@ class DecentralViewModel(
         val appContext = getApplication<android.app.Application>()
         com.example.engine.BrowserEngineManager.trimMemory(level, appContext)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            val activeId = _activeTabId.value
+            val targetLiveViews = if (
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) 1 else 2
             viewModelScope.launch {
-                try {
-                    val hibernatedRecords = mutableListOf<Triple<String, ByteArray?, Pair<Int, Int>?>>()
-                    val hibernatedHistories = mutableMapOf<String, String>()
-                    webViewTabManager.hibernateColdTabsIfNeeded(
-                        activeTabId = activeId,
-                        maxLiveWebViews = if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) 1 else 2
-                    ) { coldId, bundle, scroll, historyJson ->
-                        val bytes = BrowserTabWebViewManager.bundleToByteArray(bundle)
-                        hibernatedRecords.add(Triple(coldId, bytes, scroll))
-                        if (historyJson != "[]") {
-                            hibernatedHistories[coldId] = historyJson
-                        }
+                runCatching { hibernateColdTabsFromCoordinator(targetLiveViews) }
+                    .onFailure {
+                        android.util.Log.w(
+                            "DecentralViewModel",
+                            "Transactional memory-pressure hibernation failed: ${it.message}"
+                        )
                     }
-                    if (hibernatedRecords.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            hibernatedRecords.forEach { (coldId, bytes, scroll) ->
-                                val coldTab = database.browserTabDao().getTabById(coldId) ?: return@forEach
-                                database.browserTabDao().insert(
-                                    coldTab.copy(
-                                        webViewState = bytes ?: coldTab.webViewState,
-                                        scrollX = scroll?.first ?: coldTab.scrollX,
-                                        scrollY = scroll?.second ?: coldTab.scrollY,
-                                        historyJson = hibernatedHistories[coldId] ?: coldTab.historyJson
-                                    )
-                                )
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    android.util.Log.w("DecentralViewModel", "trimMemoryUnderPressure notice: ${t.message}")
-                }
             }
         }
     }
@@ -1395,30 +1373,9 @@ class DecentralViewModel(
                 savedStateHandle["active_tab_url"] = tab.url
                 savedStateHandle["active_tab_title"] = tab.title
                 database.browserTabDao().insert(tab.copy(lastAccessed = System.currentTimeMillis()))
-                val hibernatedRecords = mutableListOf<Triple<String, ByteArray?, Pair<Int, Int>?>>()
-                val hibernatedHistories = mutableMapOf<String, String>()
-                webViewTabManager.hibernateColdTabsIfNeeded(activeTabId = id, maxLiveWebViews = 6) { coldId, bundle, scroll, historyJson ->
-                    val bytes = BrowserTabWebViewManager.bundleToByteArray(bundle)
-                    hibernatedRecords.add(Triple(coldId, bytes, scroll))
-                    if (historyJson != "[]") {
-                        hibernatedHistories[coldId] = historyJson
-                    }
-                }
-                if (hibernatedRecords.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        hibernatedRecords.forEach { (coldId, bytes, scroll) ->
-                            val coldTab = database.browserTabDao().getTabById(coldId) ?: return@forEach
-                            database.browserTabDao().insert(
-                                coldTab.copy(
-                                    webViewState = bytes ?: coldTab.webViewState,
-                                    scrollX = scroll?.first ?: coldTab.scrollX,
-                                    scrollY = scroll?.second ?: coldTab.scrollY,
-                                    historyJson = hibernatedHistories[coldId] ?: coldTab.historyJson
-                                )
-                            )
-                        }
-                    }
-                }
+                // Persist first, then release cold WebViews. The helper commits
+                // all captured states atomically before any renderer is destroyed.
+                hibernateColdTabsFromCoordinator(maxLiveWebViews = 6)
                 if (cachedTab == null) {
                     if (tab.url.isBlank()) {
                         resetToHome()
