@@ -162,6 +162,8 @@ internal class KazviewBloodCoordinator(
         val reason = request.optString("reason", "Blood coordinator request").take(256)
         if (url.length > MAX_URL_CHARS || tabId.length > MAX_TAB_ID_CHARS) return false
         val privacyMode = request.optBoolean("privacy_mode", false)
+        val requestId = request.optLong("request_id", 0L)
+        if (requestId <= 0L) return false
         val webView = tabManager?.getWebView(tabId)
         val handled = try {
             when (command) {
@@ -180,7 +182,7 @@ internal class KazviewBloodCoordinator(
                 CMD_PREPARE_STANDBY -> {
                     BrowserEngineManager.prepareStandbyWebView(appContext, privacyMode) { ready ->
                         publishSnapshot()
-                        postCommandResult(command, ready)
+                        postCommandResult(command, requestId, ready)
                     }
                     true
                 }
@@ -221,7 +223,7 @@ internal class KazviewBloodCoordinator(
                 CMD_HIBERNATE_COLD_TABS -> {
                     val callback = requestHibernation ?: return false
                     callback { succeeded ->
-                        postCommandResult(command, succeeded)
+                        postCommandResult(command, requestId, succeeded)
                         publishSnapshot()
                     }
                     true
@@ -231,14 +233,15 @@ internal class KazviewBloodCoordinator(
         } catch (_: Throwable) {
             false
         }
-        if (command != CMD_PREPARE_STANDBY && command != CMD_HIBERNATE_COLD_TABS) postCommandResult(command, handled)
+        if (command != CMD_PREPARE_STANDBY && command != CMD_HIBERNATE_COLD_TABS) postCommandResult(command, requestId, handled)
         publishSnapshot()
         return handled
     }
 
-    private fun postCommandResult(command: Int, accepted: Boolean) {
+    private fun postCommandResult(command: Int, requestId: Long, accepted: Boolean) {
         val result = JSONObject().apply {
             put("protocol_version", PROTOCOL_VERSION)
+            put("request_id", requestId)
             put("command", command)
             put("accepted", accepted)
         }.toString()
