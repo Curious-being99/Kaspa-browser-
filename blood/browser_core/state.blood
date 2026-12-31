@@ -214,5 +214,3 @@ pub fn reconcile_tab_snapshot(
     }
 }
 
-/// Renderer callbacks are observations, not authority to create/select tabs.
-/// The full snapshot reconciliation path validates and applies tab membership.
