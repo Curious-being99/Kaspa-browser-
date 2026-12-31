@@ -116,7 +116,8 @@ pub fn event(
     let _ = text
     match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
         let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
-        host.surface.route_with(
+        ui.android.surface_route_with(
+            mut host.surface,
             mut host.model,
             ev,
             draw,
