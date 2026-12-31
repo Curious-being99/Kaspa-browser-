@@ -175,9 +175,16 @@ pub struct BrowserModel {
 }
 
 @derive(std.Json)
+priv struct RendererTabSnapshot {
+    tab_id: str
+    is_active: bool
+}
+
+@derive(std.Json)
 priv struct RendererTabsSnapshot {
     active_tab_id: str
     tab_count: u64
+    tabs: Vec<RendererTabSnapshot>
 }
 
 @derive(std.Storable)
@@ -203,13 +210,35 @@ priv fn read_u64(data: [u8], at: u64) -> u64 {
     value
 }
 
+/// Stable FNV-1a mapping for the lifetime of the protocol. Snapshot
+/// validation rejects collisions across the complete renderer tab list.
 priv fn logical_tab_id(raw: str) -> u64 {
     let bytes = std.bytes.of_str(raw)
-    let value = 0u64
+    let value = 14695981039346656037u64
     for i in 0u64..bytes.len() {
-        value = ((value << 7u64) | (value >> 57u64)) ^ bytes[i].to_u64()
+        value = (value ^ bytes[i].to_u64()) * 1099511628211u64
     }
     if value == 0u64 { 1u64 } else { value }
+}
+
+priv fn valid_renderer_tabs(snapshot: RendererTabsSnapshot) -> bool {
+    if snapshot.tab_count == 0u64 || snapshot.tabs.len() != snapshot.tab_count {
+        return false
+    }
+    let active_id = logical_tab_id(snapshot.active_tab_id)
+    let active_matches = 0u64
+    for i in 0u64..snapshot.tabs.len() {
+        let tab = snapshot.tabs[i]
+        if tab.tab_id.is_empty() { return false }
+        let tab_id = logical_tab_id(tab.tab_id)
+        if tab_id == active_id && tab.is_active { active_matches = active_matches + 1u64 }
+        for j in (i + 1u64)..snapshot.tabs.len() {
+            if tab_id == logical_tab_id(snapshot.tabs[j].tab_id) {
+                return false
+            }
+        }
+    }
+    active_matches == 1u64
 }
 
 pub fn navigation_target_kind(raw: str) -> u64 {
@@ -747,25 +776,11 @@ pub fn event(
                         } catch { std.json.Bad { .. } => .None }
                         match parsed {
                             .Some(snapshot) => {
-                                if snapshot.tab_count > 0u64 && !snapshot.active_tab_id.is_empty() {
-                                    let tab_id = logical_tab_id(snapshot.active_tab_id)
-                                    let request_id = host.model.browser_state.next_request_id
-                                    let event = browser_core.RendererEvent {
-                                        identity: browser_core.RequestIdentity {
-                                            request_id,
-                                            session_id: host.model.browser_state.session_id,
-                                            tab_id,
-                                            sequence: request_id,
-                                        },
-                                        phase: 1u64,
-                                        value: snapshot.tab_count,
-                                        succeeded: true,
-                                        has_error: false,
-                                        error_code: 0u64,
-                                    }
-                                    host.model.browser_state = browser_core.renderer_event_received(
+                                if valid_renderer_tabs(snapshot) {
+                                    let active_id = logical_tab_id(snapshot.active_tab_id)
+                                    host.model.browser_state = browser_core.reconcile_tab_snapshot(
                                         host.model.browser_state,
-                                        event,
+                                        active_id,
                                         snapshot.tab_count,
                                     )
                                     host.model.tab_count = host.model.browser_state.tab_count
