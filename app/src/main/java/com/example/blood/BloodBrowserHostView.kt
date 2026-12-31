@@ -266,6 +266,12 @@ class BloodBrowserHostView private constructor(
         post {
             if (command in KazviewBloodCoordinator.CMD_REFRESH_STATUS..KazviewBloodCoordinator.CMD_DESTROY_TAB) {
                 val handled = kazviewCoordinator.handleCommand(command, rawInput)
+                val result = org.json.JSONObject().apply {
+                    put("protocol_version", KazviewBloodCoordinator.PROTOCOL_VERSION)
+                    put("command", command)
+                    put("accepted", handled)
+                }.toString()
+                postBloodEvent(EVENT_KAZVIEW_COMMAND_RESULT, result.toByteArray(Charsets.UTF_8))
                 if (!handled) android.util.Log.w("BloodBrowserHostView", "Kazview command rejected: $command")
                 return@post
             }
@@ -360,6 +366,7 @@ class BloodBrowserHostView private constructor(
         private const val EVENT_CUSTOM_SHORTCUTS = 2
         private const val EVENT_NEWS_ITEMS = 3
         private const val EVENT_HOME_PREFERENCES = 4
+        private const val EVENT_KAZVIEW_COMMAND_RESULT = 6
         private const val HOME_UI_PREFS = "kazium_home_ui_prefs"
         private const val KEY_SHOW_SHORTCUTS = "show_home_shortcuts"
         private const val KEY_SHOW_NEWS = "show_home_news_feed"
