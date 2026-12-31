@@ -88,13 +88,16 @@ cd "$PACKAGE"
 # those Android-only sources with the host cc (which has no Android NDK headers).
 # Run the unchanged Blood tests from an isolated copy with the same dependencies
 # and FFI symbol declarations, but without the Android-only native link inputs.
-TEST_PACKAGE="$(mktemp -d "${TMPDIR:-/tmp}/kazium-blood-tests.XXXXXX")"
+TEST_WORKSPACE="$(mktemp -d "${TMPDIR:-/tmp}/kazium-blood-tests.XXXXXX")"
+TEST_PACKAGE="$TEST_WORKSPACE/android_app"
 cleanup() {
-  rm -rf "$TEST_PACKAGE"
+  rm -rf "$TEST_WORKSPACE"
   if [[ -n "${TEMP_DIR:-}" ]]; then rm -rf "$TEMP_DIR"; fi
 }
 trap cleanup EXIT
+mkdir -p "$TEST_PACKAGE" "$TEST_WORKSPACE/browser_core"
 cp -a "$PACKAGE/." "$TEST_PACKAGE/"
+cp -a "${ROOT}/blood/browser_core/." "$TEST_WORKSPACE/browser_core/"
 cat > "$TEST_PACKAGE/package.blood" <<'BLOOD_TEST_MANIFEST'
 Package {
     name: "kazium_blood_browser"
@@ -103,6 +106,7 @@ Package {
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
         Dep { name: "ui.android", source: .Blood, allow_ffi: true },
+        Dep { name: "browser_core", source: .Path { path: "../browser_core" } },
     ]
     ffi: Ffi {
         symbols: [
