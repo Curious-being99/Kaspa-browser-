@@ -21,40 +21,22 @@ rm -rf "${PACKAGE}/pkg"
 mkdir -p "${PACKAGE}/pkg"
 cp -a "${SRC}/pkg/ui" "${PACKAGE}/pkg/ui"
 
-# The pinned Android Surface wraps ui.ios.Surface, whose Scene field is
-# private. Add the routing adapter inside ui.ios (where that field is visible),
-# then expose it through the Android wrapper. This avoids reaching through a
-# private field from the application package.
-readonly IOS_BLOOD="${PACKAGE}/pkg/ui/ios/surface.blood"
+# ui.android already owns the Surface wrapper and its inner Scene access.
+# Expose a package-level adapter rather than inventing a Surface method: the
+# upstream route_with is a namespace function taking ui.Scene<Msg>.
 readonly ANDROID_BLOOD="${PACKAGE}/pkg/ui/android/android.blood"
-if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${IOS_BLOOD}"; then
-  cat >> "${IOS_BLOOD}" <<'BLOOD_IOS_SURFACE_ROUTE_ADAPTER'
-
-/// Route one host event through the retained iOS scene. Kept here so the
-/// private Scene field remains encapsulated within ui.ios.
-pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
-    mut s: Surface<Msg>,
-    mut app: A,
-    ev: ui.engine.HostEvent,
-    draw: |A, mut ui.View<Msg>| -> () from { draw },
-    on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
-) {
-    route_with(mut s.window, mut app, ev, draw, on)
-}
-BLOOD_IOS_SURFACE_ROUTE_ADAPTER
-fi
-if ! grep -Fq 'pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>' "${ANDROID_BLOOD}"; then
+if ! grep -Fq 'pub fn surface_route_with<A, Msg:' "${ANDROID_BLOOD}"; then
   cat >> "${ANDROID_BLOOD}" <<'BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER'
 
-/// Route one host event through the retained Android Surface.
-pub fn Surface.route_with<A, Msg: std.Clone + std.Storable>(
+/// Route one host event through the Scene retained by the Android Surface.
+pub fn surface_route_with<A, Msg: std.Clone + std.Storable>(
     mut s: Surface<Msg>,
     mut app: A,
     ev: ui.engine.HostEvent,
     draw: |A, mut ui.View<Msg>| -> () from { draw },
     on: |mut A, move Msg, move ui.Cmds<Msg>| -> ui.Cmds<Msg> from { w, on },
 ) {
-    s.inner.route_with(mut app, ev, draw, on)
+    route_with(mut s.inner.window, mut app, ev, draw, on)
 }
 BLOOD_ANDROID_SURFACE_ROUTE_ADAPTER
 fi
