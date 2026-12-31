@@ -63,6 +63,10 @@ jobs:
       # Populate the pinned standard-library store before resolving test assertions.
       # Load from the common workspace root so the local browser_core path
       # resolves as a declared workspace member for the Android application.
+      - name: Resolve and lock Blood workspace dependencies
+        working-directory: blood
+        run: blood pkg lock
+
       - name: Load Kazium Blood workspace
         working-directory: blood
         run: blood load .
