@@ -3,7 +3,6 @@ package com.example.blood
 import android.content.Context
 import android.webkit.WebView
 import androidx.webkit.WebViewFeature
-import androidx.webkit.WebSettingsCompat
 import com.example.engine.BrowserEngineManager
 import com.example.util.BrowserTabWebViewManager
 import org.json.JSONArray
@@ -24,12 +23,12 @@ internal class KazviewBloodCoordinator(
 
     @Volatile private var tabManager: BrowserTabWebViewManager? = null
     @Volatile private var activeTabId: (() -> String?)? = null
-    @Volatile private var requestHibernation: (() -> Unit)? = null
+    @Volatile private var requestHibernation: (((Boolean) -> Unit) -> Unit)? = null
 
     fun attachTabs(
         manager: BrowserTabWebViewManager,
         activeTabProvider: () -> String?,
-        onHibernationRequested: () -> Unit
+        onHibernationRequested: ((Boolean) -> Unit) -> Unit
     ) {
         tabManager = manager
         activeTabId = activeTabProvider
@@ -42,7 +41,6 @@ internal class KazviewBloodCoordinator(
         val manager = tabManager
         val activeId = runCatching { activeTabId?.invoke() }.getOrNull()
         val capabilities = JSONObject().apply {
-            put("async_startup", runCatching { WebViewFeature.isFeatureSupported(WebViewFeature.STARTUP_FEATURE_SET_DATA_DIRECTORY_SUFFIX) }.getOrDefault(false))
             put("multi_process", status.isMultiProcess)
             put("webauthn", status.supportsWebAuthn)
             put("document_start_script", status.supportsDocumentStartScript)
@@ -216,7 +214,10 @@ internal class KazviewBloodCoordinator(
                 // in one Room transaction, then destroys only unchanged WebViews.
                 CMD_HIBERNATE_COLD_TABS -> {
                     val callback = requestHibernation ?: return false
-                    callback()
+                    callback { succeeded ->
+                        postCommandResult(command, succeeded)
+                        publishSnapshot()
+                    }
                     true
                 }
                 else -> return false
@@ -224,7 +225,7 @@ internal class KazviewBloodCoordinator(
         } catch (_: Throwable) {
             false
         }
-        if (command != CMD_PREPARE_STANDBY) postCommandResult(command, handled)
+        if (command != CMD_PREPARE_STANDBY && command != CMD_HIBERNATE_COLD_TABS) postCommandResult(command, handled)
         publishSnapshot()
         return handled
     }
