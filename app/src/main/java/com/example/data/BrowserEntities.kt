@@ -98,6 +98,9 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(history: HistoryEntity)
 
+    @Query("SELECT * FROM history ORDER BY timestamp DESC LIMIT 500")
+    suspend fun getAllHistoryOnce(): List<HistoryEntity>
+
     @Query("DELETE FROM history WHERE id = :id")
     suspend fun delete(id: Int)
 
