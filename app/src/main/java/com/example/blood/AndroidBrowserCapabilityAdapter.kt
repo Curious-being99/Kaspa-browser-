@@ -126,6 +126,25 @@ internal class AndroidBrowserCapabilityAdapter(
     private val privateStorage = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val privateCookies = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    private fun putPrivateBound(
+        map: java.util.concurrent.ConcurrentHashMap<String, String>,
+        key: String,
+        value: String
+    ) {
+        require(value.length <= MAX_PRIVATE_VALUE_CHARS) {
+            "Private capability value exceeded size limit"
+        }
+        synchronized(map) {
+            check(map.containsKey(key) || map.size < MAX_PRIVATE_ENTRIES) {
+                "Private capability storage exceeded entry limit"
+            }
+            map[key] = value
+        }
+    }
+
+    private fun privateCookieKey(request: BloodCapabilityRequest): String =
+        "${request.identity.sessionId}:${request.origin}"
+
     fun submitJson(rawJson: String): Boolean {
         if (rawJson.length > MAX_REQUEST_CHARS) return false
         val json = try { JSONObject(rawJson) } catch (_: Exception) { return false }
@@ -210,7 +229,7 @@ internal class AndroidBrowserCapabilityAdapter(
         if (request.privateProfile) {
             return when (request.operation) {
                 STORAGE_READ -> privateStorage[scopedKey].orEmpty()
-                STORAGE_WRITE -> { privateStorage[scopedKey] = request.value; "stored-ephemeral" }
+                STORAGE_WRITE -> { putPrivateBound(privateStorage, scopedKey, request.value); "stored-ephemeral" }
                 STORAGE_DELETE -> { privateStorage.remove(scopedKey); "deleted-ephemeral" }
                 STORAGE_CLEAR_ORIGIN -> { privateStorage.keys.filter { it.startsWith(prefix) }.forEach(privateStorage::remove); "cleared-ephemeral" }
                 STORAGE_ENUMERATE -> JSONObject(privateStorage.filterKeys { it.startsWith(prefix) }).toString()
@@ -282,12 +301,14 @@ internal class AndroidBrowserCapabilityAdapter(
     private fun executeCookies(request: BloodCapabilityRequest): String {
         val manager = CookieManager.getInstance()
         return when (request.operation) {
-            COOKIE_READ -> if (request.privateProfile) privateCookies["${request.identity.sessionId}:${request.origin}"].orEmpty()
+            COOKIE_READ -> if (request.privateProfile) privateCookies[privateCookieKey(request)].orEmpty()
                 else onMainBlocking { manager.getCookie(request.origin).orEmpty() }
             COOKIE_SET -> {
                 if (request.privateProfile) {
-                    privateCookies[request.origin] = listOf(privateCookies[request.origin], request.value)
+                    val cookieKey = privateCookieKey(request)
+                    val combined = listOf(privateCookies[cookieKey], request.value)
                         .filterNotNull().filter { it.isNotBlank() }.joinToString("; ")
+                    putPrivateBound(privateCookies, cookieKey, combined)
                     "set-ephemeral"
                 } else {
                     val latch = java.util.concurrent.CountDownLatch(1)
@@ -299,7 +320,7 @@ internal class AndroidBrowserCapabilityAdapter(
             }
             COOKIE_DELETE -> {
                 if (request.privateProfile) {
-                    privateCookies.remove(request.origin)
+                    privateCookies.remove(privateCookieKey(request))
                     "deleted-ephemeral"
                 } else {
                     val cookieName = request.key.substringBefore("=").trim()
@@ -461,6 +482,8 @@ internal class AndroidBrowserCapabilityAdapter(
         const val RESOURCE_RESUME = 4
         const val OAUTH_CALLBACK_VIEW = 1
         const val OAUTH_CALLBACK_INTENT = 2
+        private const val MAX_PRIVATE_ENTRIES = 1024
+        private const val MAX_PRIVATE_VALUE_CHARS = 64 * 1024
         const val ERROR_PLATFORM = 9001
         private const val MAX_ORIGIN_CHARS = 4096
         private const val MAX_KEY_CHARS = 1024
