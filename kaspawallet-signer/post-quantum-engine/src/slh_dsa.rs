@@ -25,6 +25,7 @@ pub enum SlhDsaError {
     InvalidPublicKey,
     InvalidSignatureLength,
     SignatureRejected,
+    ContextTooLong,
 }
 
 impl core::fmt::Display for SlhDsaError {
@@ -34,6 +35,7 @@ impl core::fmt::Display for SlhDsaError {
             Self::InvalidPublicKey => f.write_str("invalid SLH-DSA public key encoding"),
             Self::InvalidSignatureLength => f.write_str("invalid SLH-DSA-SHAKE-256f signature length"),
             Self::SignatureRejected => f.write_str("SLH-DSA signature verification failed"),
+            Self::ContextTooLong => f.write_str("SLH-DSA context exceeds 255 bytes"),
         }
     }
 }
@@ -60,8 +62,22 @@ impl SigningKey {
 
     /// Sign the exact message bytes using hedged FIPS 205 signing.
     pub fn sign(&self, message: &[u8]) -> Result<Vec<u8>, SlhDsaError> {
-        let signature = self.inner
-            .try_sign(message, SIGNING_CONTEXT, true)
+        self.sign_with_context(message, SIGNING_CONTEXT)
+    }
+
+    /// Sign bytes with an explicit protocol context. Contexts are limited to
+    /// 255 bytes by FIPS 205. Prefer a dedicated constant for each protocol.
+    pub fn sign_with_context(
+        &self,
+        message: &[u8],
+        context: &[u8],
+    ) -> Result<Vec<u8>, SlhDsaError> {
+        if context.len() > 255 {
+            return Err(SlhDsaError::ContextTooLong);
+        }
+        let signature = self
+            .inner
+            .try_sign(message, context, true)
             .map_err(|_| SlhDsaError::RandomnessUnavailable)?;
         Ok(signature.to_vec())
     }
