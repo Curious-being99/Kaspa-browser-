@@ -26,6 +26,7 @@ pub enum SlhDsaError {
     InvalidSignatureLength,
     SignatureRejected,
     ContextTooLong,
+    InvalidPrivateKey,
 }
 
 impl core::fmt::Display for SlhDsaError {
@@ -36,6 +37,7 @@ impl core::fmt::Display for SlhDsaError {
             Self::InvalidSignatureLength => f.write_str("invalid SLH-DSA-SHAKE-256f signature length"),
             Self::SignatureRejected => f.write_str("SLH-DSA signature verification failed"),
             Self::ContextTooLong => f.write_str("SLH-DSA context exceeds 255 bytes"),
+            Self::InvalidPrivateKey => f.write_str("invalid SLH-DSA private key encoding"),
         }
     }
 }
@@ -67,6 +69,27 @@ impl SigningKey {
 
     /// Sign bytes with an explicit protocol context. Contexts are limited to
     /// 255 bytes by FIPS 205. Prefer a dedicated constant for each protocol.
+    /// Return the corresponding public verification key.
+    pub fn verifying_key(&self) -> VerifyingKey {
+        VerifyingKey { bytes: self.inner.get_public_key().into_bytes() }
+    }
+
+    /// Export the canonical 128-byte FIPS 205 private-key encoding.
+    /// Callers must encrypt it immediately and zeroize all temporary copies.
+    pub fn export_private_key(&self) -> [u8; slh_dsa_shake_256f::SK_LEN] {
+        self.inner.clone().into_bytes()
+    }
+
+    /// Restore and integrity-check the canonical private-key encoding.
+    pub fn import_private_key(
+        bytes: [u8; slh_dsa_shake_256f::SK_LEN],
+    ) -> Result<(Self, VerifyingKey), SlhDsaError> {
+        let inner = slh_dsa_shake_256f::PrivateKey::try_from_bytes(bytes)
+            .map_err(|_| SlhDsaError::InvalidPrivateKey)?;
+        let verifying = VerifyingKey { bytes: inner.get_public_key().into_bytes() };
+        Ok((Self { inner }, verifying))
+    }
+
     pub fn sign_with_context(
         &self,
         message: &[u8],
@@ -104,16 +127,21 @@ impl VerifyingKey {
 
     /// Verify a signature. Rejects all non-canonical lengths before parsing.
     pub fn verify(&self, message: &[u8], signature: &[u8]) -> Result<(), SlhDsaError> {
+        self.verify_with_context(message, signature, SIGNING_CONTEXT)
+    }
+
+    /// Verify using the explicit FIPS 205 context associated with the protocol.
+    pub fn verify_with_context(
+        &self, message: &[u8], signature: &[u8], context: &[u8],
+    ) -> Result<(), SlhDsaError> {
+        if context.len() > 255 { return Err(SlhDsaError::ContextTooLong); }
         let signature: &[u8; SIGNATURE_LEN] = signature
             .try_into()
             .map_err(|_| SlhDsaError::InvalidSignatureLength)?;
         let public = slh_dsa_shake_256f::PublicKey::try_from_bytes(self.bytes)
             .map_err(|_| SlhDsaError::InvalidPublicKey)?;
-        if public.verify(message, signature, SIGNING_CONTEXT) {
-            Ok(())
-        } else {
-            Err(SlhDsaError::SignatureRejected)
-        }
+        if public.verify(message, signature, context) { Ok(()) }
+        else { Err(SlhDsaError::SignatureRejected) }
     }
 }
 
