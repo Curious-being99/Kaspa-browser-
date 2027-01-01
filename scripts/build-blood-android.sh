@@ -134,6 +134,10 @@ BLOOD_TEST_MANIFEST
   # dependency. A standalone android_app directory cannot resolve ../browser_core.
   cd "$TEST_WORKSPACE"
   "$BLOOD" pkg lock
+  # Run the browser_core package tests explicitly; testing android_app alone
+  # does not guarantee dependency-package tests are executed.
+  cd "$TEST_WORKSPACE/browser_core"
+  "$BLOOD" test
   cd "$TEST_PACKAGE"
   "$BLOOD" test
 )
