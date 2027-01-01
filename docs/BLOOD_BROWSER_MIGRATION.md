@@ -1,5 +1,7 @@
 # Blood Browser Core Migration
 
+**Status (2027-01-01)**: Blood and Android build status is not yet confirmed green. Device/runtime parity gates remain open. The Blood UI feature flag defaults to false until those gates pass.
+
 ## Goal
 
 Introduce Blood incrementally into Kazium Browser while retaining Android System WebView as the page-rendering engine and preserving the existing Kotlin implementation as a fallback.
