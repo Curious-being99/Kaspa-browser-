@@ -1,10 +1,6 @@
 name: Rust Post-Quantum Engine
 
 on:
-  push:
-    paths:
-      - "kaspawallet-signer/post-quantum-engine/**"
-      - ".github/workflows/rust-post-quantum.yml"
   pull_request:
     paths:
       - "kaspawallet-signer/post-quantum-engine/**"
