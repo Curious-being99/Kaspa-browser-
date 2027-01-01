@@ -22,6 +22,7 @@ use kaspa_post_quantum_engine::threat_policy::ThreatPolicy;
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static THREAT_POLICY: OnceLock<std::sync::RwLock<ThreatPolicy>> = OnceLock::new();
+static THREAT_POLICY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn threat_policy() -> &'static std::sync::RwLock<ThreatPolicy> {
     THREAT_POLICY.get_or_init(|| std::sync::RwLock::new(ThreatPolicy::default()))
@@ -33,6 +34,7 @@ pub fn replace_authenticated_threat_policy(policy: ThreatPolicy) -> Result<(), S
     let mut active = threat_policy().write()
         .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
     *active = policy;
+    THREAT_POLICY_READY.store(true, std::sync::atomic::Ordering::Release);
     Ok(())
 }
 
@@ -42,6 +44,10 @@ pub fn load_threat_policy_state(state: &[u8]) -> Result<(), String> {
     let policy = ThreatPolicy::from_authenticated_state_json(state)
         .map_err(|error| format!("Invalid authenticated threat state: {error}"))?;
     replace_authenticated_threat_policy(policy)
+}
+
+pub fn initialize_empty_threat_policy() -> Result<(), String> {
+    replace_authenticated_threat_policy(ThreatPolicy::default())
 }
 
 pub fn export_threat_policy_state() -> Result<Vec<u8>, String> {
@@ -83,6 +89,9 @@ pub fn add_local_threat_report(address: &str, note: &str) -> Result<(), String> 
 
 
 fn enforce_recipient_before_signing(recipient: &Address) -> Result<(), String> {
+    if !THREAT_POLICY_READY.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Threat policy has not been initialized; refusing to sign".to_string());
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|_| "System clock is before Unix epoch; refusing threat-policy evaluation".to_string())?
