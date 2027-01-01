@@ -36,6 +36,52 @@ pub fn replace_authenticated_threat_policy(policy: ThreatPolicy) -> Result<(), S
     Ok(())
 }
 
+/// Load policy JSON only after the Android layer has authenticated it with
+/// the Keystore AES-GCM key. The decoded policy replaces the live policy atomically.
+pub fn load_threat_policy_state(state: &[u8]) -> Result<(), String> {
+    let policy = ThreatPolicy::from_authenticated_state_json(state)
+        .map_err(|error| format!("Invalid authenticated threat state: {error}"))?;
+    replace_authenticated_threat_policy(policy)
+}
+
+pub fn export_threat_policy_state() -> Result<Vec<u8>, String> {
+    threat_policy().read()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?
+        .to_state_json()
+        .map_err(|error| format!("Unable to serialize threat state: {error}"))
+}
+
+pub fn enroll_threat_feed_key(
+    root: &[u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
+    key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
+    generation: u64, start: u64, end: u64, signature: &[u8], now: u64,
+) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    active.enroll(root, key, generation, start, end, signature, now)
+        .map_err(|error| format!("Threat root enrollment rejected: {error}"))
+}
+
+pub fn install_authenticated_threat_feed(payload: &[u8], signature: &[u8], now: u64) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    active.install_feed(payload, signature, now)
+        .map_err(|error| format!("Threat feed rejected: {error}"))
+}
+
+pub fn add_local_threat_block(address: &str, reason: &str) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    active.block(address, reason).map_err(|error| format!("Local block rejected: {error}"))
+}
+
+pub fn add_local_threat_report(address: &str, note: &str) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    active.report(address, note).map_err(|error| format!("Local report rejected: {error}"))
+}
+
+
 fn enforce_recipient_before_signing(recipient: &Address) -> Result<(), String> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
