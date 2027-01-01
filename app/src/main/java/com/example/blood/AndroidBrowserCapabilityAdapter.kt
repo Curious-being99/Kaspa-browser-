@@ -8,8 +8,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+
+private const val BLOOD_CAPABILITY_PROTOCOL_VERSION = 1
+private const val BLOOD_MAX_COMPLETION_PAYLOAD = 256 * 1024
 
 /** Stable identity echoed unchanged by the platform capability adapter. */
 internal data class CapabilityIdentity(
@@ -52,7 +56,7 @@ internal data class BloodCapabilityCompletion(
 ) {
     fun toJson(): String = JSONObject().apply {
         // These literals intentionally match the adapter's protocol constants.
-        put("protocol_version", 1)
+        put("protocol_version", BLOOD_CAPABILITY_PROTOCOL_VERSION)
         put("service_kind", domain.wireId)
         put("request_id", identity.requestId)
         put("session_id", identity.sessionId)
@@ -60,7 +64,7 @@ internal data class BloodCapabilityCompletion(
         put("sequence", identity.sequence)
         put("succeeded", succeeded)
         put("error_code", errorCode)
-        put("payload", payload.take(256 * 1024))
+        put("payload", payload.take(BLOOD_MAX_COMPLETION_PAYLOAD))
     }.toString()
 }
 
@@ -74,6 +78,11 @@ internal class PendingCapabilityRegistry {
     fun begin(request: BloodCapabilityRequest): Boolean {
         if (!request.identity.isValid()) return false
         return pending.putIfAbsent(request.identity.requestId, request.identity) == null
+    }
+
+    @Synchronized
+    fun clear() {
+        pending.clear()
     }
 
     @Synchronized
@@ -96,6 +105,12 @@ internal class AndroidBrowserCapabilityAdapter(
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val registry = PendingCapabilityRegistry()
+
+    /** Releases pending capability work when this adapter is detached. */
+    fun close() {
+        scope.cancel()
+        registry.clear()
+    }
 
     fun submitJson(rawJson: String): Boolean {
         if (rawJson.length > MAX_REQUEST_CHARS) return false
@@ -183,10 +198,9 @@ internal class AndroidBrowserCapabilityAdapter(
         }
 
     companion object {
-        private const val PROTOCOL_VERSION = 1
+        private const val PROTOCOL_VERSION = BLOOD_CAPABILITY_PROTOCOL_VERSION
         private const val MAX_REQUEST_CHARS = 64 * 1024
         private const val MAX_RESOURCE_ID_CHARS = 256
-        private const val MAX_COMPLETION_PAYLOAD = 256 * 1024
         private const val ERROR_PLATFORM = 1
 
         private const val RESOURCE_ACQUIRE = 1
