@@ -17,9 +17,35 @@ use kaspa_wallet_core::{
 use kaspa_consensus_client::{UtxoEntry as RestUtxoEntry, UtxoEntryReference as RestUtxoEntryReference};
 
 use crate::native_signer::NativeKaspaSigner;
+use kaspa_post_quantum_engine::threat_policy::ThreatPolicy;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static THREAT_POLICY: OnceLock<std::sync::RwLock<ThreatPolicy>> = OnceLock::new();
+
+fn threat_policy() -> &'static std::sync::RwLock<ThreatPolicy> {
+    THREAT_POLICY.get_or_init(|| std::sync::RwLock::new(ThreatPolicy::default()))
+}
+
+/// Replace the active policy only after the caller has loaded and authenticated
+/// its encrypted state. Never call this with an unverified feed snapshot.
+pub fn replace_authenticated_threat_policy(policy: ThreatPolicy) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    *active = policy;
+    Ok(())
+}
+
+fn enforce_recipient_before_signing(recipient: &Address) -> Result<(), String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "System clock is before Unix epoch; refusing threat-policy evaluation".to_string())?
+        .as_secs();
+    let policy = threat_policy().read()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    policy.enforce_before_signing(&recipient.to_string(), now)
+        .map_err(|error| format!("Recipient security policy blocked signing: {error}"))
+}
 
 fn rest_client() -> Result<&'static reqwest::Client, String> {
     if let Some(client) = REST_CLIENT.get() { return Ok(client); }
@@ -579,6 +605,8 @@ pub fn generate_and_submit(
                 .ok_or_else(|| "Generator mass total overflow".to_string())?;
             let is_final = pending.is_final();
             let txid = pending.id().to_string();
+            // Threat policy is evaluated inside Rust immediately before signing.
+            enforce_recipient_before_signing(&recipient)?;
             pending.try_sign()
                 .map_err(|error| format!("Official Generator SignerT signing failed: {error}"))?;
             // REST is the only submission transport. No wRPC client is opened or used.
@@ -751,6 +779,7 @@ pub fn prepare_full_balance(
         if !pending.is_final() {
             return Err("Rusty-Kaspa produced a non-final transaction for a full-balance sweep".into());
         }
+        enforce_recipient_before_signing(&recipient)?;
         let txid = pending.id().to_string();
         let amount = pending.aggregate_output_value();
         let fees = pending.fees();
