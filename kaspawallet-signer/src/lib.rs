@@ -978,11 +978,9 @@ pub fn close_session(handle: i64) -> bool {
         }
         // Enforce recipient syntax and selected network at the native wallet boundary.
         // This is deliberately before signer creation, transaction construction and broadcast.
-        let expected_prefix = match network_id.as_str() {
+        let expected_prefix = match network_id.to_ascii_lowercase().as_str() {
             "mainnet" => "kaspa:",
             "testnet-10" | "testnet-11" => "kaspatest:",
-            "devnet" => "kaspadev:",
-            "simnet" => "kaspasim:",
             _ => return jni_result_string(&mut env, Err("Unsupported Kaspa network for recipient validation")),
         };
         let normalized_recipient = recipient.trim().to_ascii_lowercase();
