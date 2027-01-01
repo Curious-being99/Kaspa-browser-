@@ -68,6 +68,18 @@ pub fn enroll_threat_feed_key(
         .map_err(|error| format!("Threat root enrollment rejected: {error}"))
 }
 
+pub fn rotate_threat_feed_key(
+    root: &[u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
+    key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
+    generation: u64, start: u64, end: u64,
+    old_signature: &[u8], root_signature: &[u8], now: u64,
+) -> Result<(), String> {
+    let mut active = threat_policy().write()
+        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
+    active.rotate(root, key, generation, start, end, old_signature, root_signature, now)
+        .map_err(|error| format!("Threat-key rotation rejected: {error}"))
+}
+
 pub fn install_authenticated_threat_feed(payload: &[u8], signature: &[u8], now: u64) -> Result<(), String> {
     let mut active = threat_policy().write()
         .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
