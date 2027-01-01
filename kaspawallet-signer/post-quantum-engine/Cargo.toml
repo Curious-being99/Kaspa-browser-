@@ -12,6 +12,7 @@ description = "Isolated post-quantum hash-based cryptography engine for the Kasp
 fips205 = { version = "=0.5.0", default-features = false, features = ["default-rng", "slh-dsa-shake-256f"] }
 sha2 = "=0.10.9"
 sha3 = "=0.10.9"
+serde_json = "=1.0.157"
 
 [dev-dependencies]
 criterion = "=0.5.1"
