@@ -99,6 +99,19 @@ fn from_hex<const N: usize>(s: &str) -> Result<[u8; N], ThreatError> {
 }
 
 impl ThreatPolicy {
+    /// Decode the policy state after the Android adapter has authenticated it
+    /// with Keystore AES-GCM. This method does not accept unauthenticated disk data.
+    pub fn from_authenticated_state_json(input: &[u8]) -> Result<Self, ThreatError> {
+        if input.len() > MAX_FEED_BYTES * 2 { return Err(ThreatError::TooLarge); }
+        let value: Value = serde_json::from_slice(input).map_err(|_| ThreatError::InvalidState)?;
+        Self::decode(&value)
+    }
+
+    /// Serialize state for the Android adapter to encrypt before persistence.
+    pub fn to_state_json(&self) -> Result<Vec<u8>, ThreatError> {
+        serde_json::to_vec(&self.encode()).map_err(|_| ThreatError::InvalidState)
+    }
+
     pub fn load(store: &impl ThreatStateStore, protector: &impl KeyProtector) -> Result<Self, ThreatError> {
         let Some(sealed)=store.read_sealed()? else { return Ok(Self::default()) };
         let plain=Zeroizing::new(protector.open(AAD,&sealed)?);
