@@ -31,7 +31,7 @@ internal data class CapabilityIdentity(
 }
 
 internal enum class CapabilityDomain(val wireId: Int) {
-    STORAGE(1), HISTORY(2), COOKIES(3), NETWORK(4), RESOURCES(5), OAUTH_CALLBACK(6);
+    STORAGE(1), HISTORY(2), COOKIES(3), NETWORK(4), RESOURCES(5);
 
     companion object {
         fun fromWire(value: Int): CapabilityDomain? = entries.firstOrNull { it.wireId == value }
@@ -187,26 +187,43 @@ internal class AndroidBrowserCapabilityAdapter(
         return true
     }
 
+    private fun isValidHttpsUrl(raw: String): Boolean {
+        if (raw.isBlank() || raw.length > MAX_URL_CHARS) return false
+        val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            !uri.host.isNullOrBlank() && uri.userInfo == null
+    }
+
+    private fun isValidHttpsOrigin(raw: String): Boolean {
+        if (raw.isBlank() || raw.length > MAX_ORIGIN_CHARS) return false
+        val uri = runCatching { android.net.Uri.parse(raw) }.getOrNull() ?: return false
+        return uri.scheme.equals("https", ignoreCase = true) &&
+            !uri.host.isNullOrBlank() && uri.userInfo == null &&
+            (uri.encodedPath.isNullOrEmpty() || uri.encodedPath == "/") &&
+            uri.encodedQuery == null && uri.encodedFragment == null
+    }
+
     private fun validatePolicy(request: BloodCapabilityRequest): Boolean {
         // Validate only transport shape and platform-safe bounds here. Privacy,
         // persistence, credential and operation authorization belong to Blood.
         if (!request.identity.isValid()) return false
         return when (request.domain) {
-            CapabilityDomain.STORAGE -> request.origin.length <= MAX_ORIGIN_CHARS &&
+            CapabilityDomain.STORAGE -> isValidHttpsOrigin(request.origin) &&
                 request.key.length <= MAX_KEY_CHARS && request.value.length <= MAX_VALUE_CHARS &&
                 request.operation in 1..5
             CapabilityDomain.HISTORY -> request.operation in 1..4 &&
-                request.url.length <= MAX_URL_CHARS && request.title.length <= MAX_TITLE_CHARS
-            CapabilityDomain.COOKIES -> request.origin.length <= MAX_ORIGIN_CHARS &&
+                request.url.length <= MAX_URL_CHARS && request.title.length <= MAX_TITLE_CHARS &&
+                (request.operation != HISTORY_APPEND || isValidHttpsUrl(request.url))
+            CapabilityDomain.COOKIES -> isValidHttpsOrigin(request.origin) &&
                 request.key.length <= MAX_KEY_CHARS && request.value.length <= MAX_VALUE_CHARS &&
                 request.operation in 1..4
-            CapabilityDomain.NETWORK -> request.url.length <= MAX_URL_CHARS &&
-                (request.url.startsWith("https://") || request.url.startsWith("http://")) &&
-                request.method in setOf("GET", "POST", "PUT", "DELETE")
+            CapabilityDomain.NETWORK -> isValidHttpsUrl(request.url) &&
+                request.method in setOf("GET", "POST", "PUT", "DELETE") &&
+                (!request.allowCredentials || (!request.privateProfile &&
+                    appContext.getSharedPreferences(CAPABILITY_PREFS, Context.MODE_PRIVATE)
+                        .getBoolean(KEY_ALLOW_NETWORK_CREDENTIALS, false)))
             CapabilityDomain.RESOURCES -> request.resourceId.length <= MAX_RESOURCE_ID_CHARS &&
                 request.resourceId.isNotBlank() && request.operation in 1..4
-            CapabilityDomain.OAUTH_CALLBACK -> request.url.length <= MAX_URL_CHARS &&
-                request.url.isNotBlank() && request.operation in 1..2
         }
     }
 
@@ -217,7 +234,6 @@ internal class AndroidBrowserCapabilityAdapter(
             CapabilityDomain.COOKIES -> executeCookies(request)
             CapabilityDomain.NETWORK -> executeNetwork(request)
             CapabilityDomain.RESOURCES -> executeResource(request)
-            CapabilityDomain.OAUTH_CALLBACK -> executeOAuthCallback(request)
         }
         return BloodCapabilityCompletion(request.domain, request.identity, true, 0, payload)
     }
@@ -424,40 +440,6 @@ internal class AndroidBrowserCapabilityAdapter(
     }
 
 
-    /**
-     * Executes an OAuth callback launch already authorized by Blood.
-     * This is deliberately a platform executor, not an OAuth policy engine.
-     * operation 1 = ACTION_VIEW callback URI; 2 = parsed intent:// URI.
-     */
-    private fun executeOAuthCallback(request: BloodCapabilityRequest): String {
-        check(request.operation == OAUTH_CALLBACK_VIEW || request.operation == OAUTH_CALLBACK_INTENT)
-        val intent = if (request.operation == OAUTH_CALLBACK_INTENT) {
-            android.content.Intent.parseUri(request.url, android.content.Intent.URI_INTENT_SCHEME).apply {
-                action = android.content.Intent.ACTION_VIEW
-                addCategory(android.content.Intent.CATEGORY_BROWSABLE)
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                val grantFlagsMask = android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                    android.content.Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
-                    android.content.Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                flags = flags and grantFlagsMask.inv()
-                component = null
-            }
-        } else {
-            android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(request.url)).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        // Defense in depth: Blood owns authorization; Android still refuses
-        // an explicit self-package target before invoking the OS resolver.
-        check(intent.getPackage() != appContext.packageName)
-        check(intent.selector?.getPackage() != appContext.packageName)
-        return onMainBlocking<String> {
-            appContext.startActivity(intent)
-            "launched"
-        }
-    }
-
     fun close() { executor.shutdown() }
 
     companion object {
@@ -480,8 +462,8 @@ internal class AndroidBrowserCapabilityAdapter(
         const val RESOURCE_RELEASE = 2
         const val RESOURCE_SUSPEND = 3
         const val RESOURCE_RESUME = 4
-        const val OAUTH_CALLBACK_VIEW = 1
-        const val OAUTH_CALLBACK_INTENT = 2
+        private const val CAPABILITY_PREFS = "blood_browser_capability_prefs"
+        private const val KEY_ALLOW_NETWORK_CREDENTIALS = "allow_network_credentials"
         private const val MAX_PRIVATE_ENTRIES = 1024
         private const val MAX_PRIVATE_VALUE_CHARS = 64 * 1024
         const val ERROR_PLATFORM = 9001
