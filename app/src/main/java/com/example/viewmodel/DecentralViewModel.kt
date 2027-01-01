@@ -4052,7 +4052,6 @@ class DecentralViewModel(
                     .asSequence()
                     .filter { it.counterpartyAddress.isNotBlank() }
                     .map { it.counterpartyAddress }
-                    .distinct()
                     .take(5000)
                     .toList()
                 _recipientHistoryAssessment.value = CryptoUtils.assessKaspaRecipientHistoryNative(target, rows)
