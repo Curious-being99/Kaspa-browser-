@@ -511,6 +511,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     var showProviderDiagnostics by remember { mutableStateOf(false) }
     var providerDiagnosticsText by remember { mutableStateOf("Not run yet. Tap Refresh to inspect this page.") }
     var consoleLogs by remember { mutableStateOf(listOf<String>()) }
+    var consoleFilter by remember { mutableStateOf("All") }
     var evalInput by remember { mutableStateOf("") }
     var evalResult by remember { mutableStateOf("") }
     var pageInfoText by remember { mutableStateOf("") }
@@ -2784,11 +2785,29 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
                                     ) {
                                         when (selectedDevTab) {
-                                            0 -> if (consoleLogs.isEmpty()) Text("(console is empty)", color = TextSecondary, fontSize = 12.sp)
-                                                 else consoleLogs.forEach { line ->
-                                                     Text(line, color = TextPrimary, fontSize = 12.sp)
-                                                     Spacer(Modifier.height(4.dp))
-                                                 }
+                                            0 -> {
+                                                val visibleLogs = consoleLogs.filter { line ->
+                                                    when (consoleFilter) {
+                                                        "Errors" -> line.startsWith("[ERROR]")
+                                                        "Warnings" -> line.startsWith("[WARN]")
+                                                        "Info" -> line.startsWith("[INFO]") || line.startsWith("[LOG]") || line.startsWith("[DEBUG]")
+                                                        else -> true
+                                                    }
+                                                }
+                                                if (visibleLogs.isEmpty()) {
+                                                    Text("(no matching console messages)", color = TextSecondary, fontSize = 12.sp)
+                                                } else {
+                                                    visibleLogs.forEach { line ->
+                                                        val lineColor = when {
+                                                            line.startsWith("[ERROR]") -> Color(0xFFFF6B6B)
+                                                            line.startsWith("[WARN]") -> Color(0xFFFFC857)
+                                                            else -> TextPrimary
+                                                        }
+                                                        Text(line, color = lineColor, fontSize = 12.sp)
+                                                        Spacer(Modifier.height(4.dp))
+                                                    }
+                                                }
+                                            }
                                             1 -> Text(if (evalResult.isBlank()) "Enter an expression and tap Run." else evalResult, color = TextPrimary, fontSize = 12.sp)
                                             2 -> Text(if (pageInfoText.isBlank()) "Loading page info…" else pageInfoText, color = TextPrimary, fontSize = 12.sp)
                                             else -> Text(providerDiagnosticsText, color = TextPrimary, fontSize = 12.sp)
@@ -2811,7 +2830,17 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 }
                                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                     when (selectedDevTab) {
-                                        0 -> TextButton(onClick = { pullConsoleLogs() }) { Text("Refresh", color = ElectricCyan) }
+                                        0 -> {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                listOf("All", "Errors", "Warnings", "Info").forEach { filter ->
+                                                    TextButton(onClick = { consoleFilter = filter }) {
+                                                        Text(filter, color = if (consoleFilter == filter) ElectricCyan else TextMuted, fontSize = 11.sp)
+                                                    }
+                                                }
+                                                TextButton(onClick = { consoleLogs = emptyList() }) { Text("Clear", color = ElectricCyan) }
+                                                TextButton(onClick = { pullConsoleLogs() }) { Text("Refresh", color = ElectricCyan) }
+                                            }
+                                        }
                                         1 -> TextButton(onClick = { evaluateInPage(evalInput) }) { Text("Run", color = ElectricCyan) }
                                         2 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
                                         else -> TextButton(onClick = { refreshProviderDiagnostics() }) { Text("Refresh", color = ElectricCyan) }
@@ -3312,6 +3341,20 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                             }
 
                             webChromeClient = object : WebChromeClient() {
+                                override fun onConsoleMessage(message: android.webkit.ConsoleMessage): Boolean {
+                                    val level = when (message.messageLevel()) {
+                                        android.webkit.ConsoleMessage.MessageLevel.ERROR -> "ERROR"
+                                        android.webkit.ConsoleMessage.MessageLevel.WARNING -> "WARN"
+                                        android.webkit.ConsoleMessage.MessageLevel.TIP -> "INFO"
+                                        android.webkit.ConsoleMessage.MessageLevel.LOG -> "LOG"
+                                        android.webkit.ConsoleMessage.MessageLevel.DEBUG -> "DEBUG"
+                                    }
+                                    val source = message.sourceId().substringAfterLast('/').ifBlank { message.sourceId() }
+                                    val entry = "[$level] $source:${message.lineNumber()} — ${message.message()}"
+                                    consoleLogs = (consoleLogs + entry).takeLast(500)
+                                    return true
+                                }
+
                                 override fun onJsAlert(
                                     view: WebView?,
                                     url: String?,
