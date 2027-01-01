@@ -4062,8 +4062,8 @@ class DecentralViewModel(
                 if (requestId == recipientAssessmentRequestId) {
                     _recipientHistoryAssessment.value = assessment
                 }
-            } catch (_: kotlinx.coroutines.CancellationException) {
-                throw
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (_: Exception) {
                 if (requestId == recipientAssessmentRequestId) _recipientHistoryAssessment.value = null
             }
