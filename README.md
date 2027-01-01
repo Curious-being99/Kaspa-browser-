@@ -18,7 +18,7 @@
   <img src="https://img.shields.io/badge/License-Apache%202.0-475569.svg?style=for-the-badge" alt="Apache 2.0 License" />
 </p>
 
-**Kazium** is an Android web browser and Web3 gateway built with **Kotlin** and **Jetpack Compose (Material 3)**. It pairs **Kazview** (its hybrid Chromium/Android System WebView + Jetpack WebKit + Custom Tabs orchestration core) with an on-device Password & Passkey Vault, tracker/ad shielding, decentralized name resolution, an encrypted Kaspa wallet & dApp bridge, signal-only ecosystem notifications, and optional native Rust crates (`kaspasearch-engine`, `kaspasearch-core`).
+**Kazium** is an Android web browser and Kaspa/Web3 gateway built with **Kotlin** and **Jetpack Compose (Material 3)**. Its **Kazview** integration layer coordinates **Android System WebView (Chromium/Blink)** with **Jetpack WebKit** and **Android Custom Tabs**. The app adds browser navigation and tab management, desktop-site mode, privacy and site-data controls, credential features, Kaspa wallet/dApp integration, and other ecosystem tools. Optional Rust crates support selected native search functionality; they are not the website rendering engine.
 
 ---
 
@@ -44,7 +44,7 @@
 
 ## Why Kazium Is Different
 
-Mainstream mobile browsers prioritize ad-tech telemetry, cloud account lock-in, or thin single-process WebView wrappers. *Kazium** is engineered differently from the ground up:
+Kazium focuses on combining a native Android browser interface with the platform's maintained web renderer and Kaspa ecosystem integration. The implementation and its current limits are documented below:
 
 1. **Security-First Defaults Without Telemetry**:
    - Credentials live in an on-device **Android Keystore AES-256-GCM** Room vault gated by biometrics/device lock and automatically locked whenever the app leaves the foreground (`MainActivity.onStop`).
@@ -62,6 +62,14 @@ Mainstream mobile browsers prioritize ad-tech telemetry, cloud account lock-in, 
 
 ---
 
+## Current implementation and development status
+
+- **Production website renderer:** Android System WebView (Chromium/Blink). Kazview coordinates it with Jetpack WebKit and Android Custom Tabs; Kazium does not ship an independently maintained Chromium engine.
+- **Android compatibility on `main`:** `minSdk = 24`, `targetSdk = 36`, and `compileSdk = 36` (including the configured minor API level). This is the current app build configuration, not a guarantee that every optional feature is available on every device.
+- **Blood integration:** experimental/in development. It is a browser-chrome/UI integration effort, not a replacement for WebView's website renderer. Do not describe it as the default or completed browser UI. Native build, packaging, runtime, lifecycle and supported-device verification are still required before rollout.
+- **Renderer replacement:** no alternative engine is approved for production. WebView remains the renderer and fallback until a candidate passes the documented device, security, compatibility and regression matrix.
+- **Network privacy:** ordinary page navigation uses Android's normal DNS path. Encrypted DNS in the local relay components is scoped to those relay lookups and does not provide browser-wide DNS encryption or public-IP masking. A local loopback listener alone does not hide the public IP.
+
 ## Kazview: Browser Core Architecture
 
 **Kazview** (`com.example.engine.BrowserEngineManager`, `com.example.util.KaspaWebViewConfigurator`, `com.example.util.BrowserTabWebViewManager`) is Kazium's browser core coordinator.
@@ -70,7 +78,7 @@ Mainstream mobile browsers prioritize ad-tech telemetry, cloud account lock-in, 
 
 | Layer | Implementation in Kazview | Purpose |
 |---|---|---|
-| **Rendering Foundation** | Android System WebView (Chromium/Blink) + `androidx.webkit:webkit` + `androidx.browser:browser` | Full HTML5, CSS, WebAssembly, ServiceWorker, and modern web app compatibility with OS security patches. |
+| **Rendering Foundation** | Android System WebView (Chromium/Blink) + `androidx.webkit:webkit` + `androidx.browser:browser` | Website rendering is provided by the installed Android System WebView provider; supported web APIs and compatibility depend on that provider and Android version. |
 | **Async Off-UI Startup** | `WebViewCompat.startUpWebView` (`WebViewStartUpConfig`) + `warmUpRendererProcess()` | Initializes Chromium off the main thread at launch and reports startup duration & UI blocking telemetry. |
 | **QUIC & Speculative Preconnect** | `ADD_QUIC_HINTS_V1` + privacy-gated `ENQUEUE_PRECONNECT` / `PRECONNECT` | Pre-warms HTTP/3 QUIC hints (`kaspa.org`, `explorer.kaspa.org`, `api.kaspa.org`, `api.kasplex.org`, `github.com`, `wikipedia.org`) and preconnects HTTPS origins with a 60s cooldown—automatically bypassed when privacy relay mode is active or URLs are trackers/auth challenges. |
 | **Blink Privacy & Speed Tuning** | `BACK_FORWARD_CACHE` + `ATTRIBUTION_REGISTRATION_BEHAVIOR (DISABLED)` | Enables instant Back/Forward page restoration while disabling Privacy Sandbox ad attribution tracking. |
@@ -230,6 +238,8 @@ Incoming intents enforce strict protocol checks (`http://` and `https://` only),
 ---
 
 ## Building & Testing
+
+The commands below describe the repository's configured Gradle tasks. A successful documentation update does not imply that an APK build, Blood native build, or physical-device test has been run. Check CI results and the current release notes before treating a feature as verified.
 
 > Use system `gradle` directly if Gradle Wrapper scripts are not present in this environment.
 
