@@ -223,6 +223,21 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativeRotateThreatFeedKey(
+        root: ByteArray, key: ByteArray, generation: Long, start: Long, end: Long,
+        oldSignature: ByteArray, rootSignature: ByteArray
+    ): String
+
+    internal fun rotateThreatFeedKeyNative(
+        root: ByteArray, key: ByteArray, generation: Long, start: Long, end: Long,
+        oldSignature: ByteArray, rootSignature: ByteArray
+    ) {
+        NativeWalletSignerLibrary.requireLoaded("threat-feed trust-key rotation")
+        val result = nativeRotateThreatFeedKey(root, key, generation, start, end, oldSignature, rootSignature)
+        check(result == "OK:ROTATED") { result.removePrefix("ERR:") }
+    }
+
+    @JvmStatic
     private external fun nativeBlockThreatAddress(address: String, reason: String): String
 
     @JvmStatic
