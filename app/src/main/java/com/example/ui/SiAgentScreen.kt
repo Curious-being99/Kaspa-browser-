@@ -1524,6 +1524,57 @@ fun SiAgentScreen(
                     )
                 )
 
+                // Local pre-send address guard. Format validation is not phishing or AML screening.
+                val addressForGuard = recipientInput.trim()
+                val addressFormatValid = addressForGuard.isNotEmpty() && viewModel.isValidKaspaAddress(addressForGuard)
+                val addressNetworkMatches = when (currentPrefix) {
+                    "Mainnet" -> addressForGuard.startsWith("kaspa:", ignoreCase = true)
+                    "Testnet-10" -> addressForGuard.startsWith("kaspatest:", ignoreCase = true)
+                    else -> false
+                }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = when {
+                        addressForGuard.isBlank() -> SurfaceCard
+                        addressFormatValid && addressNetworkMatches -> EmeraldMesh.copy(alpha = 0.10f)
+                        else -> Color(0xFFB7791F).copy(alpha = 0.12f)
+                    },
+                    border = BorderStroke(1.dp, when {
+                        addressForGuard.isBlank() -> SurfaceCardBorder
+                        addressFormatValid && addressNetworkMatches -> EmeraldMesh.copy(alpha = 0.55f)
+                        else -> Color(0xFFD69E2E)
+                    })
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = when {
+                                addressForGuard.isBlank() -> "Kazium Phishing Guard"
+                                !addressFormatValid -> "Address format check failed"
+                                !addressNetworkMatches -> "Network mismatch"
+                                else -> "Address format and network prefix verified"
+                            },
+                            color = when {
+                                addressForGuard.isBlank() -> TextPrimary
+                                addressFormatValid && addressNetworkMatches -> EmeraldMesh
+                                else -> Color(0xFFFFC266)
+                            },
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Text(
+                            text = when {
+                                addressForGuard.isBlank() -> "Enter a recipient to run the local pre-send check."
+                                !addressFormatValid -> "Check the address carefully. Do not send until the recipient is corrected."
+                                !addressNetworkMatches -> "The recipient prefix does not match the selected Kaspa network."
+                                else -> "The address is structurally valid for $currentPrefix. This is not a phishing, sanctions, or ownership clearance; verify the recipient independently."
+                            },
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
                 OutlinedTextField(
                     value = amountInput,
                     onValueChange = { amountInput = it },
