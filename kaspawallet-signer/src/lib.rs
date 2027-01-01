@@ -952,6 +952,63 @@ pub fn close_session(handle: i64) -> bool {
         jni_result_string(&mut env, result)
     }
 
+
+    /// Assess only whether this recipient appears in the wallet's locally stored history.
+    /// A previous interaction is not proof of safety; first-seen is not proof of malice.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeAssessKaspaRecipientHistory(
+        mut env: JNIEnv,
+        _class: JClass,
+        recipient: JString,
+        history_json: JString,
+    ) -> jstring {
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        let history_json: String = match env.get_string(&history_json) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid transaction-history JNI string")),
+        };
+        if history_json.len() > 512 * 1024 {
+            return jni_result_string(&mut env, Err("Transaction history exceeds the 512 KiB limit"));
+        }
+        let recipient = recipient.trim().to_ascii_lowercase();
+        let parsed_recipient = match kaspa_addresses::Address::try_from(recipient.as_str()) {
+            Ok(address) => address,
+            Err(_) => return jni_result_string(&mut env, Err("Recipient is not a valid Kaspa address")),
+        };
+        let parsed: serde_json::Value = match serde_json::from_str(&history_json) {
+            Ok(value) => value,
+            Err(_) => return jni_result_string(&mut env, Err("Malformed local transaction history")),
+        };
+        let rows = match parsed.as_array() {
+            Some(rows) if rows.len() <= 5000 => rows,
+            _ => return jni_result_string(&mut env, Err("Transaction history must be an array of at most 5,000 addresses")),
+        };
+        let mut matches = 0usize;
+        for row in rows {
+            let address = match row.as_str() {
+                Some(value) => value.trim().to_ascii_lowercase(),
+                None => return jni_result_string(&mut env, Err("Transaction history contains a non-string address")),
+            };
+            if address.len() > 128 {
+                return jni_result_string(&mut env, Err("Transaction history contains an oversized address"));
+            }
+            if address == recipient {
+                matches = matches.saturating_add(1);
+            } else if !address.is_empty() {
+                // Reject malformed stored rows rather than silently counting corrupt history.
+                if kaspa_addresses::Address::try_from(address.as_str()).is_err() {
+                    return jni_result_string(&mut env, Err("Transaction history contains an invalid Kaspa address"));
+                }
+            }
+        }
+        let status = if matches == 0 { "FIRST_SEEN" } else { "PREVIOUSLY_USED" };
+        let _ = parsed_recipient; // Parsing above validates canonical Kaspa address syntax.
+        jni_result_string(&mut env, Ok(format!("{status}|{matches}")))
+    }
+
     #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
         mut env: JNIEnv,
