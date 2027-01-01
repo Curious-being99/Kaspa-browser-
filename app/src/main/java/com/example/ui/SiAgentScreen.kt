@@ -1430,6 +1430,13 @@ fun SiAgentScreen(
             var selectedAsset by remember { mutableStateOf("KAS") }
             var selectedSendNetwork by remember { mutableStateOf(if (pendingSendRecipient.trim().startsWith("kaspatest:", true)) "Testnet-10" else "Mainnet") }
             var isSendingTx by remember { mutableStateOf(false) }
+            val recipientAssessment by viewModel.recipientHistoryAssessment.collectAsState()
+            LaunchedEffect(recipientInput, currentPrefix) {
+                viewModel.assessKaspaRecipient(
+                    recipientInput,
+                    if (currentPrefix == "Mainnet") "Kaspa Mainnet" else "Kaspa Testnet 10"
+                )
+            }
 
             // Auto-detect network prefix from recipient address input
             val currentPrefix = when {
@@ -1523,6 +1530,33 @@ fun SiAgentScreen(
                         unfocusedTextColor = TextPrimary
                     )
                 )
+
+                recipientAssessment?.let { assessment ->
+                    Surface(
+                        shape = RoundedCornerShape(9.dp),
+                        color = SurfaceCard,
+                        border = BorderStroke(1.dp, if (assessment.level == "FIRST_SEEN") Color(0xFFE5A000) else SurfaceCardBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = when (assessment.level) {
+                                    "FIRST_SEEN" -> "New recipient — not found in your saved transaction history"
+                                    "SEEN_ONCE" -> "Previously used recipient — 1 saved interaction"
+                                    else -> "Previously used recipient — " + assessment.previousInteractions + " saved interactions"
+                                },
+                                color = TextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Local history indicator: " + assessment.score + "/100. This is not a malicious-address or sanctions check; a familiar address can still be unsafe.",
+                                color = TextMuted,
+                                fontSize = 10.5.sp
+                            )
+                        }
+                    }
+                }
 
                 OutlinedTextField(
                     value = amountInput,
