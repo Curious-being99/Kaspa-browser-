@@ -510,6 +510,11 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     var showBrowserMenu by remember { mutableStateOf(false) }
     var showProviderDiagnostics by remember { mutableStateOf(false) }
     var providerDiagnosticsText by remember { mutableStateOf("Not run yet. Tap Refresh to inspect this page.") }
+    var consoleLogs by remember { mutableStateOf(listOf<String>()) }
+    var evalInput by remember { mutableStateOf("") }
+    var evalResult by remember { mutableStateOf("") }
+    var pageInfoText by remember { mutableStateOf("") }
+    var selectedDevTab by remember { mutableIntStateOf(0) }
 
     val themePrefs = remember { context.getSharedPreferences("kaspa_browser_theme", android.content.Context.MODE_PRIVATE) }
     val proxyPrefs = remember { context.getSharedPreferences("kaspa_proxy_prefs", android.content.Context.MODE_PRIVATE) }
@@ -638,6 +643,130 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             providerDiagnosticsText = "$featureSummary\n\nJavaScript inspection failed: ${error.message ?: error.javaClass.simpleName}"
         }
     }
+    fun injectConsoleCapture() {
+        val wv = webViewInstance ?: return
+        val script = """
+            (function() {
+                if (window.__kaspaConsoleCaptured) return;
+                window.__kaspaConsoleCaptured = true;
+                window.__kaspaConsoleLogs = window.__kaspaConsoleLogs || [];
+                ['log', 'info', 'warn', 'error', 'debug'].forEach(function(level) {
+                    var original = console[level];
+                    if (typeof original !== 'function') return;
+                    console[level] = function() {
+                        try {
+                            var args = Array.prototype.slice.call(arguments).map(function(value) {
+                                try { return value !== null && typeof value === 'object' ? JSON.stringify(value) : String(value); }
+                                catch (_) { return String(value); }
+                            });
+                            window.__kaspaConsoleLogs.push({level: level, text: args.join(' '), timestamp: Date.now()});
+                            if (window.__kaspaConsoleLogs.length > 400) window.__kaspaConsoleLogs.shift();
+                        } catch (_) {}
+                        return original.apply(this, arguments);
+                    };
+                });
+            })();
+        """.trimIndent()
+        try { wv.evaluateJavascript(script, null) } catch (_: Throwable) {}
+    }
+
+    fun pullConsoleLogs() {
+        val wv = webViewInstance ?: run {
+            consoleLogs = listOf("(no active WebView)")
+            return
+        }
+        val script = """(function() { return JSON.stringify((window.__kaspaConsoleLogs || []).slice(-200)); })()"""
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                val parsed = runCatching {
+                    val json = org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                    val array = org.json.JSONArray(json)
+                    (0 until array.length()).map { index ->
+                        val item = array.getJSONObject(index)
+                        "[${item.optString("level", "log").uppercase()}] ${item.optString("text", "")}"
+                    }
+                }.getOrElse { listOf("Failed to read console: $raw") }
+                consoleLogs = if (parsed.isEmpty()) listOf("(console is empty)") else parsed
+            }
+        } catch (error: Throwable) {
+            consoleLogs = listOf("Console pull failed: ${error.message ?: error.javaClass.simpleName}")
+        }
+    }
+
+    fun evaluateInPage(expression: String) {
+        val wv = webViewInstance ?: run { evalResult = "No active WebView"; return }
+        val trimmed = expression.trim()
+        if (trimmed.isEmpty()) return
+        val quotedExpression = org.json.JSONObject.quote(trimmed)
+        val script = """
+            (function() {
+                try {
+                    var result = (0, eval)($quotedExpression);
+                    if (result === undefined) return "undefined";
+                    if (result === null) return "null";
+                    if (typeof result === "object") {
+                        try { return JSON.stringify(result, null, 2); } catch (_) { return String(result); }
+                    }
+                    return String(result);
+                } catch (error) {
+                    return "Error: " + (error && error.message ? error.message : String(error));
+                }
+            })()
+        """.trimIndent()
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                evalResult = runCatching { org.json.JSONTokener(raw).nextValue() as? String ?: raw }
+                    .getOrNull() ?: raw ?: "(null)"
+            }
+        } catch (error: Throwable) {
+            evalResult = "Evaluation failed: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
+    fun refreshPageInfo() {
+        val wv = webViewInstance ?: run { pageInfoText = "No active WebView"; return }
+        val script = """
+            JSON.stringify({
+                url: location.href, title: document.title, readyState: document.readyState,
+                userAgent: navigator.userAgent, viewport: window.innerWidth + 'x' + window.innerHeight,
+                scroll: window.scrollX + ',' + window.scrollY,
+                elements: document.getElementsByTagName('*').length,
+                scripts: document.scripts.length, links: document.links.length
+            })
+        """.trimIndent()
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                pageInfoText = runCatching {
+                    val json = org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                    val info = org.json.JSONObject(json)
+                    buildString {
+                        appendLine("URL: ${info.optString("url")}")
+                        appendLine("Title: ${info.optString("title")}")
+                        appendLine("Ready: ${info.optString("readyState")}")
+                        appendLine("Viewport: ${info.optString("viewport")}")
+                        appendLine("Scroll: ${info.optString("scroll")}")
+                        appendLine("Elements: ${info.optInt("elements")}")
+                        appendLine("Scripts: ${info.optInt("scripts")}")
+                        appendLine("Links: ${info.optInt("links")}")
+                        appendLine()
+                        appendLine("User-Agent:")
+                        append(info.optString("userAgent"))
+                    }
+                }.getOrElse { "Page info failed: $raw" }
+            }
+        } catch (error: Throwable) {
+            pageInfoText = "Page info failed: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
+    fun openDevConsole() {
+        showProviderDiagnostics = true
+        injectConsoleCapture()
+        pullConsoleLogs()
+        refreshPageInfo()
+        refreshProviderDiagnostics()
+    }
+
     var lastDownloadedUrl by remember { mutableStateOf<String?>(null) }
     var lastDownloadTimestamp by remember { androidx.compose.runtime.mutableLongStateOf(0L) }
     var lastSuccessfulWebUrl by remember(activeTabId) { mutableStateOf("") }
@@ -1356,8 +1485,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                         showFindInPage = true
                     }
                     com.example.blood.BloodBrowserHostView.COMMAND_DEV_CONSOLE -> {
-                        showProviderDiagnostics = true
-                        refreshProviderDiagnostics()
+                        openDevConsole()
                     }
                     com.example.blood.BloodBrowserHostView.COMMAND_DESKTOP_SITE -> {
                         applyDesktopModeAndReload(!desktopModeEnabled)
@@ -2424,8 +2552,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     leadingIcon = { Icon(Icons.Default.Code, contentDescription = null, tint = ElectricCyan) },
                                     onClick = {
                                         showBrowserMenu = false
-                                        showProviderDiagnostics = true
-                                        refreshProviderDiagnostics()
+                                        openDevConsole()
                                     }
                                 )
                                 DropdownMenuItem(
@@ -2612,42 +2739,87 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                 }
 
                 if (showProviderDiagnostics) {
-                    AlertDialog(
-                        onDismissRequest = { showProviderDiagnostics = false },
-                        title = { Text("Kaspa Dev Console", color = TextPrimary) },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    androidx.compose.ui.window.Dialog(onDismissRequest = { showProviderDiagnostics = false }) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = SurfaceCard,
+                            modifier = Modifier.fillMaxWidth().padding(8.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Kaspa Dev Console", color = TextPrimary, fontWeight = FontWeight.Bold)
+                                    TextButton(onClick = { showProviderDiagnostics = false }) { Text("Close", color = TextMuted) }
+                                }
                                 Text(
-                                    "Read-only check of the current page. It does not connect a wallet, request permissions, or sign transactions.",
-                                    color = TextSecondary,
-                                    fontSize = 12.sp
+                                    "Inspect console output, evaluate JavaScript, and view page diagnostics. JavaScript runs in this page context; only run code you trust.",
+                                    color = TextSecondary, fontSize = 12.sp
                                 )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    listOf("Console", "Evaluate", "Page", "Diagnostics").forEachIndexed { index, label ->
+                                        val selected = selectedDevTab == index
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.Black else TextPrimary,
+                                            fontSize = 12.sp,
+                                            modifier = Modifier
+                                                .background(if (selected) ElectricCyan else SurfaceDark, RoundedCornerShape(8.dp))
+                                                .clickable { selectedDevTab = index }
+                                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
                                 Surface(
                                     color = SurfaceDark,
                                     shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier.fillMaxWidth().height(280.dp)
                                 ) {
-                                    Text(
-                                        text = providerDiagnosticsText,
-                                        color = TextPrimary,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(12.dp)
+                                    Column(
+                                        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)
+                                    ) {
+                                        when (selectedDevTab) {
+                                            0 -> if (consoleLogs.isEmpty()) Text("(console is empty)", color = TextSecondary, fontSize = 12.sp)
+                                                 else consoleLogs.forEach { line ->
+                                                     Text(line, color = TextPrimary, fontSize = 12.sp)
+                                                     Spacer(Modifier.height(4.dp))
+                                                 }
+                                            1 -> Text(if (evalResult.isBlank()) "Enter an expression and tap Run." else evalResult, color = TextPrimary, fontSize = 12.sp)
+                                            2 -> Text(if (pageInfoText.isBlank()) "Loading page info…" else pageInfoText, color = TextPrimary, fontSize = 12.sp)
+                                            else -> Text(providerDiagnosticsText, color = TextPrimary, fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                                if (selectedDevTab == 1) {
+                                    BasicTextField(
+                                        value = evalInput,
+                                        onValueChange = { evalInput = it },
+                                        textStyle = TextStyle(color = TextPrimary, fontSize = 14.sp),
+                                        cursorBrush = SolidColor(ElectricCyan),
+                                        modifier = Modifier.fillMaxWidth()
+                                            .background(SurfaceDark, RoundedCornerShape(8.dp)).padding(10.dp),
+                                        decorationBox = { inner ->
+                                            if (evalInput.isEmpty()) Text("document.title", color = TextMuted, fontSize = 14.sp)
+                                            inner()
+                                        }
                                     )
                                 }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    when (selectedDevTab) {
+                                        0 -> TextButton(onClick = { pullConsoleLogs() }) { Text("Refresh", color = ElectricCyan) }
+                                        1 -> TextButton(onClick = { evaluateInPage(evalInput) }) { Text("Run", color = ElectricCyan) }
+                                        2 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
+                                        else -> TextButton(onClick = { refreshProviderDiagnostics() }) { Text("Refresh", color = ElectricCyan) }
+                                    }
+                                }
                             }
-                        },
-                        confirmButton = {
-                            TextButton(onClick = { refreshProviderDiagnostics() }) {
-                                Text("Refresh", color = ElectricCyan)
-                            }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = { showProviderDiagnostics = false }) {
-                                Text("Close", color = TextMuted)
-                            }
-                        },
-                        containerColor = SurfaceCard
-                    )
+                        }
+                    }
                 }
 
                 // Find in Page Bar
@@ -2790,8 +2962,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     onOpenBrowser = { isInputFocused = true },
                     onOpenNewTab = { viewModel.createNewTab() },
                     onOpenDevConsole = {
-                        showProviderDiagnostics = true
-                        refreshProviderDiagnostics()
+                        openDevConsole()
                     },
                     onToggleDesktopMode = {
                         applyDesktopModeAndReload(!desktopModeEnabled)
