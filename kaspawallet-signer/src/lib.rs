@@ -136,6 +136,17 @@ fn assess_threat_address(address: &str) -> Result<Option<ThreatEntry>, String> {
     Ok(snapshot.entries.get(&address.trim().to_ascii_lowercase()).cloned())
 }
 
+fn threat_feed_status() -> Result<&'static str, String> {
+    let now = unix_now()?;
+    let guard = threat_snapshot_store().lock().map_err(|_| "Threat feed lock poisoned".to_string())?;
+    match guard.as_ref() {
+        None => Ok("FEED_UNAVAILABLE"),
+        Some(snapshot) if now >= snapshot.expires_at => Ok("FEED_EXPIRED"),
+        Some(snapshot) if snapshot.updated_at > now.saturating_add(300) => Ok("FEED_INVALID_TIME"),
+        Some(_) => Ok("FEED_READY"),
+    }
+}
+
 type HmacSha512 = Hmac<Sha512>;
 
 const KASPA_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -1095,7 +1106,7 @@ pub fn close_session(handle: i64) -> bool {
                     entry.source,
                     entry.evidence.unwrap_or_default()
                 )),
-                None => Ok("NO_MATCH_OR_FEED_UNAVAILABLE".to_string()),
+                None => Ok(format!("NO_MATCH|{}", threat_feed_status()?)),
             }
         })).unwrap_or_else(|_| Err("Threat assessment panicked".to_string()));
         jni_result_string(&mut env, result)
