@@ -137,11 +137,6 @@ android {
     // Master switch: set false to disable all Blood chrome/runtime without a code change.
     // Runtime still also requires API 28+ + arm64-v8a + library present.
     buildConfigField("boolean", "BLOOD_ENABLED", "true")
-    // Provision through CI/release configuration. Empty means threat-feed trust is disabled.
-    val threatRootKey = providers.environmentVariable("KASPA_THREAT_ROOT_PUBLIC_KEY_HEX").orElse("").get()
-    buildConfigField("String", "THREAT_FEED_ROOT_PUBLIC_KEY_HEX", "\"$threatRootKey\"")
-    val threatFeedUrl = providers.environmentVariable("KASPA_THREAT_FEED_URL").orElse("").get()
-    buildConfigField("String", "THREAT_FEED_URL", "\"$threatFeedUrl\"")
 
     // Optional Go control (subset of Blood). Falls back to Kotlin toolbar if Blood fails.
     buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "true")
