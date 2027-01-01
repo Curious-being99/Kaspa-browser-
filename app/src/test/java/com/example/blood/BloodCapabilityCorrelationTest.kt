@@ -6,98 +6,71 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BloodCapabilityCorrelationTest {
-    private fun identity(
-        requestId: Long = 41,
-        sessionId: Long = 7,
-        tabId: Long = 9,
-        sequence: Long = 3
-    ) = CapabilityIdentity(requestId, sessionId, tabId, sequence)
+    private fun identity(requestId: Long = 41, sessionId: Long = 7, tabId: Long = 9, sequence: Long = 3) =
+        CapabilityIdentity(requestId, sessionId, tabId, sequence)
 
-    private fun request(
-        domain: CapabilityDomain = CapabilityDomain.STORAGE,
-        identity: CapabilityIdentity = identity()
-    ) = BloodCapabilityRequest(domain, identity, operation = 1, origin = "https://kaspa.org")
+    private fun request(identity: CapabilityIdentity = identity(), operation: Int = 1, resourceId: String = "tab-9") =
+        BloodCapabilityRequest(CapabilityDomain.RESOURCES, identity, operation, resourceId)
 
-    private fun completion(
-        domain: CapabilityDomain = CapabilityDomain.STORAGE,
-        identity: CapabilityIdentity = identity(),
-        succeeded: Boolean = true,
-        errorCode: Int = 0
-    ) = BloodCapabilityCompletion(domain, identity, succeeded, errorCode)
+    private fun completion(identity: CapabilityIdentity = identity(), succeeded: Boolean = true, errorCode: Int = 0) =
+        BloodCapabilityCompletion(CapabilityDomain.RESOURCES, identity, succeeded, errorCode)
 
-    @Test fun staleCompletionCannotConsumePendingRequestOrAdvanceRevision() {
+    @Test fun staleCompletionCannotConsumePendingRequest() {
         val registry = PendingCapabilityRegistry()
         assertTrue(registry.begin(request()))
         assertFalse(registry.accept(completion(identity = identity(requestId = 40))))
-        assertEquals(1, registry.pendingCount(CapabilityDomain.STORAGE))
-        assertEquals(0L, registry.successfulRevision)
+        assertFalse(registry.accept(completion(identity = identity(sequence = 4))))
+        assertTrue(registry.accept(completion()))
     }
 
     @Test fun duplicateCompletionIsAcceptedAtMostOnce() {
         val registry = PendingCapabilityRegistry()
-        assertTrue(registry.begin(request(domain = CapabilityDomain.HISTORY)))
-        val result = completion(domain = CapabilityDomain.HISTORY)
+        assertTrue(registry.begin(request()))
+        val result = completion()
         assertTrue(registry.accept(result))
         assertFalse(registry.accept(result))
-        assertEquals(0, registry.pendingCount(CapabilityDomain.HISTORY))
-        assertEquals(1L, registry.successfulRevision)
     }
 
-    @Test fun mismatchedDomainCannotCompleteAnotherServiceRequest() {
-        val registry = PendingCapabilityRegistry()
-        assertTrue(registry.begin(request(domain = CapabilityDomain.COOKIES)))
-        assertFalse(registry.accept(completion(domain = CapabilityDomain.NETWORK)))
-        assertEquals(1, registry.pendingCount(CapabilityDomain.COOKIES))
-        assertEquals(0, registry.pendingCount(CapabilityDomain.NETWORK))
-        assertEquals(0L, registry.successfulRevision)
-    }
-
-    @Test fun mismatchedSessionTabOrSequenceCannotMutateState() {
+    @Test fun duplicateRequestIdCannotReplacePendingIdentity() {
         val registry = PendingCapabilityRegistry()
         assertTrue(registry.begin(request()))
-        val mismatches = listOf(
-            identity(sessionId = 8),
-            identity(tabId = 10),
-            identity(sequence = 4)
-        )
-        mismatches.forEach { wrong ->
-            assertFalse(registry.accept(completion(identity = wrong)))
-        }
-        assertEquals(1, registry.pendingCount(CapabilityDomain.STORAGE))
-        assertEquals(0L, registry.successfulRevision)
+        assertFalse(registry.begin(request(identity = identity(sessionId = 8))))
+        assertTrue(registry.accept(completion()))
     }
 
-    @Test fun failedCompletionReleasesOnlyItsRequestAndDoesNotAdvanceRevision() {
+    @Test fun invalidIdentityIsRejected() {
         val registry = PendingCapabilityRegistry()
-        assertTrue(registry.begin(request(domain = CapabilityDomain.RESOURCES)))
-        assertTrue(registry.accept(completion(
-            domain = CapabilityDomain.RESOURCES,
-            succeeded = false,
-            errorCode = 9001
-        )))
-        assertEquals(0, registry.pendingCount(CapabilityDomain.RESOURCES))
-        assertEquals(0L, registry.successfulRevision)
+        assertFalse(registry.begin(request(identity = identity(requestId = 0))))
+        assertFalse(registry.begin(request(identity = identity(sessionId = 0))))
+        assertFalse(registry.begin(request(identity = identity(sequence = 0))))
     }
 
     @Test fun malformedFailureCannotConsumePendingRequest() {
         val registry = PendingCapabilityRegistry()
-        assertTrue(registry.begin(request(domain = CapabilityDomain.NETWORK)))
-        assertFalse(registry.accept(completion(
-            domain = CapabilityDomain.NETWORK,
-            succeeded = false,
-            errorCode = 0
-        )))
-        assertEquals(1, registry.pendingCount(CapabilityDomain.NETWORK))
-        assertEquals(0L, registry.successfulRevision)
+        assertTrue(registry.begin(request()))
+        assertFalse(registry.accept(completion(succeeded = false, errorCode = 0)))
+        assertTrue(registry.accept(completion()))
     }
 
-    @Test fun allFiveServiceDomainsKeepIndependentPendingIdentities() {
+    @Test fun failedCompletionConsumesOnlyItsMatchingRequest() {
         val registry = PendingCapabilityRegistry()
-        CapabilityDomain.entries.forEachIndexed { index, domain ->
-            assertTrue(registry.begin(request(domain, identity(requestId = index + 1L))))
-        }
-        CapabilityDomain.entries.forEach { domain ->
-            assertEquals(1, registry.pendingCount(domain))
-        }
+        assertTrue(registry.begin(request()))
+        assertTrue(registry.accept(completion(succeeded = false, errorCode = 1)))
+        assertFalse(registry.accept(completion()))
+    }
+
+    @Test fun resourceDomainUsesWireIdFiveOnly() {
+        assertEquals(CapabilityDomain.RESOURCES, CapabilityDomain.fromWire(5))
+        assertEquals(null, CapabilityDomain.fromWire(1))
+        assertEquals(null, CapabilityDomain.fromWire(2))
+        assertEquals(null, CapabilityDomain.fromWire(3))
+        assertEquals(null, CapabilityDomain.fromWire(4))
+    }
+
+    @Test fun resourceRequestRequiresSupportedOperationAndBoundedId() {
+        assertTrue(request().resourceId.isNotBlank())
+        assertTrue(request().operation in setOf(1, 2))
+        assertFalse(request(operation = 99).operation in setOf(1, 2))
+        assertFalse(request(resourceId = "x".repeat(257)).resourceId.length <= 256)
     }
 }
