@@ -35,6 +35,7 @@ class BloodBrowserHostView private constructor(
         postBloodEvent(event, bytes)
     }
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     /** Attach the existing tab registry; this does not create or reconfigure WebViews. */
     fun attachKazviewCoordinator(
         manager: com.example.util.BrowserTabWebViewManager,
@@ -44,12 +45,19 @@ class BloodBrowserHostView private constructor(
         kazviewCoordinator.attachTabs(manager, activeTabProvider, onHibernationRequested)
     }
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishKazviewState(): Boolean = kazviewCoordinator.publishSnapshot()
+
+    /** Release coordinator resources when the owning browser screen is permanently disposed. */
+    fun closeBloodCoordinator() {
+        kazviewCoordinator.close()
+    }
 
     /**
      * Publish the committed URL from Android's active WebView to Blood's app
      * thread. BloodView.postEvent copies the payload and serializes delivery.
      */
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishBrowserUrl(url: String): Boolean {
         if (!isAttachedToWindow || url.length > MAX_URL_CHARS) return false
         val bytes = url.toByteArray(Charsets.UTF_8)
@@ -70,10 +78,12 @@ class BloodBrowserHostView private constructor(
         }
     }
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun setCommandHandler(handler: (Int, String) -> Unit) {
         onCommand = handler
     }
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishNewsItems(items: List<com.example.data.KaspaNewsItem>): Boolean {
         if (items.size > MAX_NEWS_ITEMS) return false
         val array = org.json.JSONArray()
@@ -271,6 +281,7 @@ class BloodBrowserHostView private constructor(
 
     /** JNI callback from Blood's render thread; dispatch only on Android main. */
     @Keep
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun onBloodCommand(command: Int, payload: ByteArray) {
         val rawInput = payload.toString(Charsets.UTF_8)
         post {
@@ -291,7 +302,13 @@ class BloodBrowserHostView private constructor(
                             onCommand(COMMAND_NAVIGATE, fallbackUrl)
                         }
                     )
-                    if (!consumed) onCommand(command, rawInput)
+                    if (!consumed) {
+                        android.util.Log.d(
+                            "BloodBrowserHostView",
+                            "NativeIntentRouting did not consume; forwarding to host"
+                        )
+                        onCommand(command, rawInput)
+                    }
                 }
                 COMMAND_SAVE_CUSTOM_SHORTCUTS -> {
                     if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
