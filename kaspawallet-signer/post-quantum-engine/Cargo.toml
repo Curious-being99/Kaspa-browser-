@@ -13,6 +13,7 @@ fips205 = { version = "=0.5.0", default-features = false, features = ["default-r
 sha2 = "=0.10.9"
 sha3 = "=0.10.9"
 serde_json = "=1.0.157"
+zeroize = { version = "=1.9.2", features = ["zeroize_derive"] }
 kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
 
 [dev-dependencies]
