@@ -162,6 +162,26 @@ class ThreatPolicyAndroid private constructor(context: Context) {
         persistFromRust()
     }
 
+    /** Rotate the active feed key only when both the old key and provisioned root authorize it. */
+    fun rotateFeedKey(
+        enrollmentJson: ByteArray,
+        oldKeySignature: ByteArray,
+        rootSignature: ByteArray
+    ): Result<Unit> = runCatching {
+        val rootHex = BuildConfig.THREAT_FEED_ROOT_PUBLIC_KEY_HEX.trim()
+        require(rootHex.matches(Regex("(?i)[0-9a-f]{128}"))) {
+            "Threat-feed root public key is not provisioned in this release"
+        }
+        val value = JSONObject(String(enrollmentJson, Charsets.UTF_8))
+        val key = hex(value.getString("public_key"))
+        CryptoUtils.rotateThreatFeedKeyNative(
+            hex(rootHex), key, value.getLong("generation"),
+            value.getLong("not_before"), value.getLong("expires_at"),
+            oldKeySignature, rootSignature
+        )
+        persistFromRust()
+    }
+
     fun blockAddress(address: String, reason: String): Result<Unit> = runCatching {
         CryptoUtils.blockThreatAddressNative(address, reason)
         persistFromRust()
