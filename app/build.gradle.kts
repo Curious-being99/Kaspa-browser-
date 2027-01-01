@@ -168,12 +168,6 @@ android {
         keyPassword = releaseKeyPassword!!
       }
     }
-    create("debugConfig") {
-      storeFile = file("${rootDir}/debug.keystore")
-      storePassword = "android"
-      keyAlias = "androiddebugkey"
-      keyPassword = "android"
-    }
   }
 
   buildTypes {
@@ -187,7 +181,8 @@ android {
         logger.warn("Release APK will be unsigned: provide KEYSTORE_PATH, STORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD to sign it.")
       }
     }
-    debug { signingConfig = signingConfigs.getByName("debugConfig") }
+    // Use AGP's standard debug signing config; CI creates its own debug keystore.
+    debug {}
   }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
