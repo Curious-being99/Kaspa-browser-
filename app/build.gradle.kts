@@ -134,11 +134,12 @@ android {
     minSdk = 24
     targetSdk = 36
 
-    // Blood owns only the optional Go control. If the Blood runtime cannot load,
-    // the existing Kotlin toolbar action remains active.
-    // Blood owns the optional Go control. Runtime gates still require API 28+ and arm64-v8a.
-        // Device testing on supported hardware has passed; enable by default for those devices.
-        buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "true")
+    // Master switch: set false to disable all Blood chrome/runtime without a code change.
+    // Runtime still also requires API 28+ + arm64-v8a + library present.
+    buildConfigField("boolean", "BLOOD_ENABLED", "true")
+
+    // Optional Go control (subset of Blood). Falls back to Kotlin toolbar if Blood fails.
+    buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "true")
 
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
