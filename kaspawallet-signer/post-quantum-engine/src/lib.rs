@@ -10,6 +10,7 @@ pub mod hash;
 pub mod hybrid;
 pub mod key_storage;
 pub mod slh_dsa;
+pub mod threat_feed;
 
 pub use slh_dsa::{SigningKey, VerifyingKey};
 
