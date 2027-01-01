@@ -4031,6 +4031,45 @@ class DecentralViewModel(
         }
     }
 
+    private val _recipientHistoryAssessment = MutableStateFlow<CryptoUtils.RecipientHistoryAssessment?>(null)
+    val recipientHistoryAssessment: StateFlow<CryptoUtils.RecipientHistoryAssessment?> = _recipientHistoryAssessment.asStateFlow()
+    private var recipientAssessmentJob: Job? = null
+    private var recipientAssessmentRequestId: Long = 0L
+
+    fun assessKaspaRecipient(recipientAddress: String, networkName: String = _selectedNetwork.value) {
+        val requestId = ++recipientAssessmentRequestId
+        recipientAssessmentJob?.cancel()
+        val raw = recipientAddress.trim().lowercase()
+        if (raw.isBlank() || isEvmNetwork(networkName)) {
+            _recipientHistoryAssessment.value = null
+            return
+        }
+        recipientAssessmentJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val prefix = if (networkName.contains("mainnet", true) || raw.startsWith("kaspa:")) "kaspa" else "kaspatest"
+                val target = if (raw.contains(":")) raw else "$prefix:$raw"
+                if (!CryptoUtils.isValidKaspaAddress(target, prefix)) {
+                    if (requestId == recipientAssessmentRequestId) _recipientHistoryAssessment.value = null
+                    return@launch
+                }
+                val rows = database.transactionDao().getTransactionsForNetwork(networkName)
+                    .asSequence()
+                    .filter { it.counterpartyAddress.isNotBlank() }
+                    .map { it.counterpartyAddress }
+                    .take(5000)
+                    .toList()
+                val assessment = CryptoUtils.assessKaspaRecipientHistoryNative(target, rows)
+                if (requestId == recipientAssessmentRequestId) {
+                    _recipientHistoryAssessment.value = assessment
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (requestId == recipientAssessmentRequestId) _recipientHistoryAssessment.value = null
+            }
+        }
+    }
+
     fun sendKaspaTransaction(
         recipientAddress: String,
         amountKas: Double,

@@ -1430,12 +1430,20 @@ fun SiAgentScreen(
             var selectedAsset by remember { mutableStateOf("KAS") }
             var selectedSendNetwork by remember { mutableStateOf(if (pendingSendRecipient.trim().startsWith("kaspatest:", true)) "Testnet-10" else "Mainnet") }
             var isSendingTx by remember { mutableStateOf(false) }
+            val recipientAssessment by viewModel.recipientHistoryAssessment.collectAsState()
 
-            // Auto-detect network prefix from recipient address input
+            // Auto-detect network prefix before using it in effects.
             val currentPrefix = when {
                 recipientInput.trim().lowercase().startsWith("kaspa:") -> "Mainnet"
                 recipientInput.trim().lowercase().startsWith("kaspatest:") -> "Testnet-10"
                 else -> selectedSendNetwork
+            }
+
+            LaunchedEffect(recipientInput, currentPrefix) {
+                viewModel.assessKaspaRecipient(
+                    recipientInput,
+                    if (currentPrefix == "Mainnet") "Kaspa Mainnet" else "Kaspa Testnet 10"
+                )
             }
 
             Column(
@@ -1523,6 +1531,32 @@ fun SiAgentScreen(
                         unfocusedTextColor = TextPrimary
                     )
                 )
+
+                recipientAssessment?.let { assessment ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, SurfaceCardBorder, RoundedCornerShape(9.dp))
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = if (assessment.level == "FIRST_SEEN") {
+                                "First seen — no matching address in your saved transaction history"
+                            } else {
+                                "Previously used — ${assessment.previousInteractions} saved interaction(s)"
+                            },
+                            color = TextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "History only. This does not identify phishing, sanctions, or prove that an address is safe.",
+                            color = TextMuted,
+                            fontSize = 10.5.sp
+                        )
+                    }
+                }
 
                 OutlinedTextField(
                     value = amountInput,

@@ -1,0 +1,31 @@
+[package]
+name = "kaspa-post-quantum-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "MIT"
+description = "Isolated post-quantum hash-based cryptography engine for the Kaspa wallet"
+
+[dependencies]
+fips205 = { version = "=0.5.0", default-features = false, features = ["default-rng", "slh-dsa-shake-256f"] }
+sha2 = "=0.10.9"
+sha3 = "=0.10.9"
+serde_json = "=1.0.157"
+zeroize = { version = "=1.9.2", features = ["zeroize_derive"] }
+kaspa-addresses = { git = "https://github.com/kaspanet/rusty-kaspa", tag = "v2.3.0", default-features = false }
+
+[dev-dependencies]
+criterion = "=0.5.1"
+aes-gcm = "=0.10.3"
+
+[[bench]]
+name = "crypto"
+harness = false
+
+[lib]
+name = "kaspa_post_quantum_engine"
+path = "src/lib.rs"
+
+# This crate is intentionally standalone and must not inherit the root
+# workspace or modify the repository's original Cargo.lock.
+[workspace]

@@ -20,7 +20,6 @@ use crate::native_signer::NativeKaspaSigner;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-
 fn rest_client() -> Result<&'static reqwest::Client, String> {
     if let Some(client) = REST_CLIENT.get() { return Ok(client); }
     let client = reqwest::Client::builder()
