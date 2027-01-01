@@ -1,17 +1,19 @@
 package com.example.blood
 
-import android.content.Context
+import android.util.Log
 import android.webkit.WebView
 import com.example.util.BrowserTabWebViewManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.cancel
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
+private const val TAG = "BloodCapabilityAdapter"
 private const val BLOOD_CAPABILITY_PROTOCOL_VERSION = 1
 private const val BLOOD_MAX_COMPLETION_PAYLOAD = 256 * 1024
 
@@ -99,26 +101,44 @@ internal class PendingCapabilityRegistry {
 }
 
 internal class AndroidBrowserCapabilityAdapter(
-    context: Context,
     private val tabs: BrowserTabWebViewManager,
     private val onCompletion: (BloodCapabilityCompletion) -> Unit
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val registry = PendingCapabilityRegistry()
+    private val closed = AtomicBoolean(false)
 
     /** Releases pending capability work when this adapter is detached. */
     fun close() {
-        scope.cancel()
+        if (!closed.compareAndSet(false, true)) return
         registry.clear()
+        scope.cancel()
+        Log.d(TAG, "Adapter closed")
     }
 
     fun submitJson(rawJson: String): Boolean {
-        if (rawJson.length > MAX_REQUEST_CHARS) return false
+        if (closed.get()) {
+            Log.w(TAG, "Rejected request: adapter is closed")
+            return false
+        }
+        if (rawJson.length > MAX_REQUEST_CHARS) {
+            Log.w(TAG, "Rejected oversized request (${rawJson.length} chars)")
+            return false
+        }
 
-        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: return false
-        if (json.optInt("protocol_version", -1) != PROTOCOL_VERSION) return false
+        val json = runCatching { JSONObject(rawJson) }.getOrNull() ?: run {
+            Log.w(TAG, "Rejected malformed JSON")
+            return false
+        }
+        if (json.optInt("protocol_version", -1) != PROTOCOL_VERSION) {
+            Log.w(TAG, "Rejected protocol version mismatch")
+            return false
+        }
 
-        val domain = CapabilityDomain.fromWire(json.optInt("service_kind", 0)) ?: return false
+        val domain = CapabilityDomain.fromWire(json.optInt("service_kind", 0)) ?: run {
+            Log.w(TAG, "Rejected unsupported service_kind")
+            return false
+        }
         val identity = CapabilityIdentity(
             requestId = json.optLong("request_id", 0),
             sessionId = json.optLong("session_id", 0),
@@ -136,12 +156,27 @@ internal class AndroidBrowserCapabilityAdapter(
     }
 
     fun submit(request: BloodCapabilityRequest): Boolean {
-        if (!validatePolicy(request) || !registry.begin(request)) return false
+        if (closed.get()) {
+            Log.w(TAG, "Rejected request: adapter is closed")
+            return false
+        }
+        if (!validatePolicy(request)) {
+            Log.w(
+                TAG,
+                "Policy rejected ${request.domain} op=${request.operation}"
+            )
+            return false
+        }
+        if (!registry.begin(request)) {
+            Log.w(TAG, "Duplicate or invalid request id=${request.identity.requestId}")
+            return false
+        }
 
         scope.launch {
             val completion = try {
                 executeOnPlatform(request)
-            } catch (_: Throwable) {
+            } catch (t: Throwable) {
+                Log.w(TAG, "Platform execution failed", t)
                 BloodCapabilityCompletion(
                     domain = request.domain,
                     identity = request.identity,
@@ -154,6 +189,8 @@ internal class AndroidBrowserCapabilityAdapter(
                 withContext(Dispatchers.Main) {
                     onCompletion(completion)
                 }
+            } else {
+                Log.w(TAG, "Completion rejected by registry for request ${request.identity.requestId}")
             }
         }
         return true
