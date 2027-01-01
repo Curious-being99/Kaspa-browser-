@@ -4031,6 +4031,37 @@ class DecentralViewModel(
         }
     }
 
+    private val _recipientHistoryAssessment = MutableStateFlow<CryptoUtils.RecipientHistoryAssessment?>(null)
+    val recipientHistoryAssessment: StateFlow<CryptoUtils.RecipientHistoryAssessment?> = _recipientHistoryAssessment.asStateFlow()
+
+    fun assessKaspaRecipient(recipientAddress: String, networkName: String = _selectedNetwork.value) {
+        val raw = recipientAddress.trim().lowercase()
+        if (raw.isBlank() || isEvmNetwork(networkName)) {
+            _recipientHistoryAssessment.value = null
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val prefix = if (networkName.contains("mainnet", true) || raw.startsWith("kaspa:")) "kaspa" else "kaspatest"
+                val target = if (raw.contains(":")) raw else "$prefix:$raw"
+                if (!CryptoUtils.isValidKaspaAddress(target, prefix)) {
+                    _recipientHistoryAssessment.value = null
+                    return@launch
+                }
+                val rows = database.transactionDao().getTransactionsForNetwork(networkName)
+                    .asSequence()
+                    .filter { it.counterpartyAddress.isNotBlank() }
+                    .map { it.counterpartyAddress }
+                    .distinct()
+                    .take(5000)
+                    .toList()
+                _recipientHistoryAssessment.value = CryptoUtils.assessKaspaRecipientHistoryNative(target, rows)
+            } catch (_: Exception) {
+                _recipientHistoryAssessment.value = null
+            }
+        }
+    }
+
     fun sendKaspaTransaction(
         recipientAddress: String,
         amountKas: Double,
