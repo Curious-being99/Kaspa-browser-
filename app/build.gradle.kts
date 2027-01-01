@@ -531,9 +531,141 @@ val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
             rustup target add x86_64-unknown-linux-gnu
             cargo build --release --target x86_64-unknown-linux-gnu --locked --lib --manifest-path '${signerManifest.absolutePath}'
             target_dir=`cargo metadata --manifest-path '${signerManifest.absolutePath}' --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])'`
-            source="$target_dir/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
-            test -s "$source"
-            install -m 755 "$source" '${hostSignerLibrary.absolutePath}'
+            source="${'
+            test -s '${hostSignerLibrary.absolutePath}'
+        """.trimIndent())
+    }
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildHostRustSigner)
+    // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
+    // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
+    // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2"
+    )
+
+    // Robolectric loads its native runtime from the unnamed module on the test JVM.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+
+    // Isolate each test class in its own worker JVM so Robolectric sandboxes and plain
+    // JUnit tests never try to load the native signer library into two ClassLoaders in
+    // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
+    forkEvery = 1
+
+    // Tests must use the explicitly staged host signer produced by the CI native
+    // build. Never fall back to target/ or a stale/prebuilt JNI binary.
+    val hostSignerLibrary =
+        layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    doFirst {
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException(
+                "Required freshly-built host signer is missing: ${hostSignerLibrary.absolutePath}. " +
+                    "Build kaspawallet-signer for x86_64-unknown-linux-gnu and stage it under " +
+                    "app/build/testRustJniLibs/linux-x86_64/. No prebuilt fallback is permitted."
+            )
+        }
+    }
+    systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
+    systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
+
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
+}target_dir/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+            test -s "${'
+            test -s '${hostSignerLibrary.absolutePath}'
+        """.trimIndent())
+    }
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildHostRustSigner)
+    // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
+    // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
+    // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2"
+    )
+
+    // Robolectric loads its native runtime from the unnamed module on the test JVM.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+
+    // Isolate each test class in its own worker JVM so Robolectric sandboxes and plain
+    // JUnit tests never try to load the native signer library into two ClassLoaders in
+    // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
+    forkEvery = 1
+
+    // Tests must use the explicitly staged host signer produced by the CI native
+    // build. Never fall back to target/ or a stale/prebuilt JNI binary.
+    val hostSignerLibrary =
+        layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    doFirst {
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException(
+                "Required freshly-built host signer is missing: ${hostSignerLibrary.absolutePath}. " +
+                    "Build kaspawallet-signer for x86_64-unknown-linux-gnu and stage it under " +
+                    "app/build/testRustJniLibs/linux-x86_64/. No prebuilt fallback is permitted."
+            )
+        }
+    }
+    systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
+    systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
+
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
+}source"
+            install -m 755 "${'
+            test -s '${hostSignerLibrary.absolutePath}'
+        """.trimIndent())
+    }
+}
+tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildHostRustSigner)
+    // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
+    // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
+    // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
+    systemProperty(
+        "robolectric.dependency.repo.url",
+        "https://maven-central.storage-download.googleapis.com/maven2"
+    )
+
+    // Robolectric loads its native runtime from the unnamed module on the test JVM.
+    jvmArgs("--enable-native-access=ALL-UNNAMED")
+
+    // Isolate each test class in its own worker JVM so Robolectric sandboxes and plain
+    // JUnit tests never try to load the native signer library into two ClassLoaders in
+    // the same JVM process (which OpenJDK rejects with UnsatisfiedLinkError).
+    forkEvery = 1
+
+    // Tests must use the explicitly staged host signer produced by the CI native
+    // build. Never fall back to target/ or a stale/prebuilt JNI binary.
+    val hostSignerLibrary =
+        layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    doFirst {
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException(
+                "Required freshly-built host signer is missing: ${hostSignerLibrary.absolutePath}. " +
+                    "Build kaspawallet-signer for x86_64-unknown-linux-gnu and stage it under " +
+                    "app/build/testRustJniLibs/linux-x86_64/. No prebuilt fallback is permitted."
+            )
+        }
+    }
+    systemProperty("java.library.path", hostSignerLibrary.parentFile.absolutePath)
+    systemProperty("kaspawallet.signer.library", hostSignerLibrary.absolutePath)
+
+    testLogging {
+        events("failed")
+        exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+    }
+}
+}source" '${hostSignerLibrary.absolutePath}'
             test -s '${hostSignerLibrary.absolutePath}'
         """.trimIndent())
     }
