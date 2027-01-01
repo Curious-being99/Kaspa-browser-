@@ -515,8 +515,7 @@ tasks.matching {
     dependsOn(verifyBloodAndroidArtifacts)
 }
 
-// Build the Linux host signer before unit tests so direct Gradle invocations work.
-// Rebuild on every test run; never accept a stale or prebuilt host JNI library.
+// Build the Linux host signer before unit tests; always produce a fresh artifact.
 val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
     group = "build"
     description = "Builds and stages the Linux x86_64 wallet signer for unit tests."
@@ -527,13 +526,17 @@ val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
     outputs.upToDateWhen { false }
     doFirst {
         hostSignerLibrary.parentFile.mkdirs()
-        commandLine("bash", "-euc", """
-            rustup target add x86_64-unknown-linux-gnu
-            cargo build --release --target x86_64-unknown-linux-gnu --locked --lib --manifest-path '${signerManifest.absolutePath}'
-            target_dir=`cargo metadata --manifest-path '${signerManifest.absolutePath}' --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])'`
-            source="${'
-            test -s '${hostSignerLibrary.absolutePath}'
-        """.trimIndent())
+        val script = listOf(
+            "set -euo pipefail",
+            "rustup target add x86_64-unknown-linux-gnu",
+            "cargo build --release --target x86_64-unknown-linux-gnu --locked --lib --manifest-path '${signerManifest.absolutePath}'",
+            "target_dir=\\\$(cargo metadata --manifest-path '${signerManifest.absolutePath}' --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[\\\"target_directory\\\"])')",
+            "source=\\\"\\\$target_dir/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so\\\"",
+            "test -s \\\"\\\$source\\\"",
+            "install -m 755 \\\"\\\$source\\\" '${hostSignerLibrary.absolutePath}'",
+            "test -s '${hostSignerLibrary.absolutePath}'"
+        ).joinToString("\\n")
+        commandLine("bash", "-euc", script)
     }
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
