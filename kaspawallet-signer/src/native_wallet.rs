@@ -17,103 +17,9 @@ use kaspa_wallet_core::{
 use kaspa_consensus_client::{UtxoEntry as RestUtxoEntry, UtxoEntryReference as RestUtxoEntryReference};
 
 use crate::native_signer::NativeKaspaSigner;
-use kaspa_post_quantum_engine::threat_policy::ThreatPolicy;
 
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 static REST_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-static THREAT_POLICY: OnceLock<std::sync::RwLock<ThreatPolicy>> = OnceLock::new();
-static THREAT_POLICY_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-fn threat_policy() -> &'static std::sync::RwLock<ThreatPolicy> {
-    THREAT_POLICY.get_or_init(|| std::sync::RwLock::new(ThreatPolicy::default()))
-}
-
-/// Replace the active policy only after the caller has loaded and authenticated
-/// its encrypted state. Never call this with an unverified feed snapshot.
-pub fn replace_authenticated_threat_policy(policy: ThreatPolicy) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    *active = policy;
-    THREAT_POLICY_READY.store(true, std::sync::atomic::Ordering::Release);
-    Ok(())
-}
-
-/// Load policy JSON only after the Android layer has authenticated it with
-/// the Keystore AES-GCM key. The decoded policy replaces the live policy atomically.
-pub fn load_threat_policy_state(state: &[u8]) -> Result<(), String> {
-    let policy = ThreatPolicy::from_authenticated_state_json(state)
-        .map_err(|error| format!("Invalid authenticated threat state: {error}"))?;
-    replace_authenticated_threat_policy(policy)
-}
-
-pub fn initialize_empty_threat_policy() -> Result<(), String> {
-    replace_authenticated_threat_policy(ThreatPolicy::default())
-}
-
-pub fn export_threat_policy_state() -> Result<Vec<u8>, String> {
-    threat_policy().read()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?
-        .to_state_json()
-        .map_err(|error| format!("Unable to serialize threat state: {error}"))
-}
-
-pub fn enroll_threat_feed_key(
-    root: &[u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
-    key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
-    generation: u64, start: u64, end: u64, signature: &[u8], now: u64,
-) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    active.enroll(root, key, generation, start, end, signature, now)
-        .map_err(|error| format!("Threat root enrollment rejected: {error}"))
-}
-
-pub fn rotate_threat_feed_key(
-    root: &[u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
-    key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN],
-    generation: u64, start: u64, end: u64,
-    old_signature: &[u8], root_signature: &[u8], now: u64,
-) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    active.rotate(root, key, generation, start, end, old_signature, root_signature, now)
-        .map_err(|error| format!("Threat-key rotation rejected: {error}"))
-}
-
-pub fn install_authenticated_threat_feed(payload: &[u8], signature: &[u8], now: u64) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    active.install_feed(payload, signature, now)
-        .map_err(|error| format!("Threat feed rejected: {error}"))
-}
-
-pub fn add_local_threat_block(address: &str, reason: &str) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    active.block(address, reason).map_err(|error| format!("Local block rejected: {error}"))
-}
-
-pub fn add_local_threat_report(address: &str, note: &str) -> Result<(), String> {
-    let mut active = threat_policy().write()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    active.report(address, note).map_err(|error| format!("Local report rejected: {error}"))
-}
-
-
-fn enforce_recipient_before_signing(recipient: &Address) -> Result<(), String> {
-    if !THREAT_POLICY_READY.load(std::sync::atomic::Ordering::Acquire) {
-        return Err("Threat policy has not been initialized; refusing to sign".to_string());
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|_| "System clock is before Unix epoch; refusing threat-policy evaluation".to_string())?
-        .as_secs();
-    let policy = threat_policy().read()
-        .map_err(|_| "Rust threat-policy lock is unavailable".to_string())?;
-    policy.enforce_before_signing(&recipient.to_string(), now)
-        .map_err(|error| format!("Recipient security policy blocked signing: {error}"))
-}
-
 fn rest_client() -> Result<&'static reqwest::Client, String> {
     if let Some(client) = REST_CLIENT.get() { return Ok(client); }
     let client = reqwest::Client::builder()
@@ -638,7 +544,7 @@ pub fn generate_and_submit(
             ));
         }
 
-        let destination = PaymentOutput::new(recipient.clone(), amount_sompi).into();
+        let destination = PaymentOutput::new(recipient, amount_sompi).into();
         let settings = GeneratorSettings::try_new_with_iterator(
             network_id,
             Box::new(mature_entries.into_iter()),
@@ -672,8 +578,6 @@ pub fn generate_and_submit(
                 .ok_or_else(|| "Generator mass total overflow".to_string())?;
             let is_final = pending.is_final();
             let txid = pending.id().to_string();
-            // Threat policy is evaluated inside Rust immediately before signing.
-            enforce_recipient_before_signing(&recipient)?;
             pending.try_sign()
                 .map_err(|error| format!("Official Generator SignerT signing failed: {error}"))?;
             // REST is the only submission transport. No wRPC client is opened or used.
@@ -771,7 +675,6 @@ pub fn compound_and_submit(
 struct PreparedFullBalanceNative {
     pending: PendingTransaction,
     network_id: NetworkId,
-    recipient: Address,
 }
 
 static PREPARED_FULL_BALANCE: OnceLock<Mutex<HashMap<u64, PreparedFullBalanceNative>>> = OnceLock::new();
@@ -847,7 +750,6 @@ pub fn prepare_full_balance(
         if !pending.is_final() {
             return Err("Rusty-Kaspa produced a non-final transaction for a full-balance sweep".into());
         }
-        enforce_recipient_before_signing(&recipient)?;
         let txid = pending.id().to_string();
         let amount = pending.aggregate_output_value();
         let fees = pending.fees();
@@ -859,7 +761,7 @@ pub fn prepare_full_balance(
         pending.try_sign().map_err(|error| format!("Native full-balance signing failed: {error}"))?;
         let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 { return Err("Native full-balance session id exhausted".into()); }
-        let session = PreparedFullBalanceNative { pending, network_id, recipient };
+        let session = PreparedFullBalanceNative { pending, network_id };
         prepared_full_balance_sessions().lock()
             .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
             .insert(id, session);
@@ -873,9 +775,6 @@ pub fn submit_prepared_full_balance(id: u64) -> Result<String, String> {
         .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
         .remove(&id)
         .ok_or_else(|| "Prepared full-balance session is missing, expired, or already consumed".to_string())?;
-    // Re-check immediately before broadcast as a block may have been added
-    // while the user was reviewing the already-signed transaction.
-    enforce_recipient_before_signing(&session.recipient)?;
     runtime()?.block_on(async move {
         let txid = session.pending.id().to_string();
         let result = submit_signed_transaction_rest(
