@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.annotation.Keep
 import com.example.R
+import com.example.BuildConfig
 import java.io.File
 
 /**
@@ -279,6 +280,19 @@ class BloodBrowserHostView private constructor(
                 return@post
             }
             when (command) {
+                COMMAND_NAVIGATE -> {
+                    // Blood supplies only the candidate URL. Kotlin retains the
+                    // established gesture/OAuth/intent allow-list and launch policy.
+                    val consumed = com.example.network.NativeIntentRoutingEngine.routeUrl(
+                        context = context,
+                        rawUrl = rawInput,
+                        hasUserGesture = true,
+                        onFallbackWebUrl = { fallbackUrl ->
+                            onCommand(COMMAND_NAVIGATE, fallbackUrl)
+                        }
+                    )
+                    if (!consumed) onCommand(command, rawInput)
+                }
                 COMMAND_SAVE_CUSTOM_SHORTCUTS -> {
                     if (saveCustomShortcutsJson(rawInput)) publishCustomShortcuts()
                 }
@@ -393,6 +407,7 @@ class BloodBrowserHostView private constructor(
 
         @JvmStatic
         fun isAvailable(context: Context): Boolean {
+            if (!BuildConfig.BLOOD_ENABLED) return false
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
             if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) return false
             val library = File(context.applicationInfo.nativeLibraryDir, BLOOD_LIBRARY)
@@ -414,6 +429,7 @@ class BloodBrowserHostView private constructor(
             context: Context,
             onCommand: (Int, String) -> Unit
         ): BloodBrowserHostView? {
+            if (!BuildConfig.BLOOD_ENABLED) return null
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return null
             if (Build.SUPPORTED_ABIS.none { it == "arm64-v8a" }) return null
             val library = File(context.applicationInfo.nativeLibraryDir, BLOOD_LIBRARY)
