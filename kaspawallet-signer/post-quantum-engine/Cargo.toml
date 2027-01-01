@@ -2,7 +2,7 @@
 name = "kaspa-post-quantum-engine"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.95.0"
 license = "MIT"
 description = "Isolated post-quantum hash-based cryptography engine for the Kaspa wallet"
 
