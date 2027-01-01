@@ -140,6 +140,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.AppTab
 import com.example.viewmodel.DecentralViewModel
+import com.example.security.KaziumPhishingGuard
+import com.example.security.KaziumReportedAddressStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1524,53 +1526,70 @@ fun SiAgentScreen(
                     )
                 )
 
-                // Local pre-send address guard. Format validation is not phishing or AML screening.
+                // Local history and user-report assessment; no address is sent to an external service.
                 val addressForGuard = recipientInput.trim()
                 val addressFormatValid = addressForGuard.isNotEmpty() && viewModel.isValidKaspaAddress(addressForGuard)
-                val addressNetworkMatches = when (currentPrefix) {
-                    "Mainnet" -> addressForGuard.startsWith("kaspa:", ignoreCase = true)
-                    "Testnet-10" -> addressForGuard.startsWith("kaspatest:", ignoreCase = true)
-                    else -> false
+                val expectedPrefix = if (currentPrefix == "Mainnet") "kaspa" else "kaspatest"
+                val reportStore = remember(context) { KaziumReportedAddressStore(context) }
+                var reportedAddresses by remember { mutableStateOf(reportStore.getReportedAddresses()) }
+                var acknowledgeNewRecipient by remember(addressForGuard, currentPrefix) { mutableStateOf(false) }
+                val riskAssessment = remember(addressForGuard, currentPrefix, addressFormatValid, walletState.recentTransactions, reportedAddresses) {
+                    KaziumPhishingGuard.assess(
+                        address = addressForGuard,
+                        expectedPrefix = expectedPrefix,
+                        isAddressValid = addressFormatValid,
+                        history = walletState.recentTransactions,
+                        reportedAddresses = reportedAddresses
+                    )
+                }
+                val riskColor = when (riskAssessment.level) {
+                    com.example.security.RecipientRiskLevel.INVALID,
+                    com.example.security.RecipientRiskLevel.REPORTED -> Color(0xFFE35D6A)
+                    com.example.security.RecipientRiskLevel.FIRST_SEEN -> Color(0xFFFFC266)
+                    com.example.security.RecipientRiskLevel.PREVIOUSLY_USED -> EmeraldMesh
                 }
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(10.dp),
-                    color = when {
-                        addressForGuard.isBlank() -> SurfaceCard
-                        addressFormatValid && addressNetworkMatches -> EmeraldMesh.copy(alpha = 0.10f)
-                        else -> Color(0xFFB7791F).copy(alpha = 0.12f)
-                    },
-                    border = BorderStroke(1.dp, when {
-                        addressForGuard.isBlank() -> SurfaceCardBorder
-                        addressFormatValid && addressNetworkMatches -> EmeraldMesh.copy(alpha = 0.55f)
-                        else -> Color(0xFFD69E2E)
-                    })
+                    color = riskColor.copy(alpha = 0.09f),
+                    border = BorderStroke(1.dp, riskColor.copy(alpha = 0.55f))
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(Icons.Default.Security, contentDescription = null, tint = riskColor, modifier = Modifier.size(17.dp))
+                            Text("KAZIUM PHISHING GUARD", color = riskColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                        Text(riskAssessment.level.name.replace("_", " "), color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(riskAssessment.explanation, color = TextSecondary, fontSize = 11.sp)
+                        if (riskAssessment.level == com.example.security.RecipientRiskLevel.FIRST_SEEN) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                androidx.compose.material3.Checkbox(
+                                    checked = acknowledgeNewRecipient,
+                                    onCheckedChange = { acknowledgeNewRecipient = it }
+                                )
+                                Text("I independently verified this new recipient address.", color = TextPrimary, fontSize = 11.sp)
+                            }
+                        }
+                        if (addressForGuard.isNotBlank() && riskAssessment.level != com.example.security.RecipientRiskLevel.REPORTED) {
+                            Text(
+                                text = "Report this address as suspicious",
+                                color = Color(0xFFE35D6A),
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp,
+                                modifier = Modifier.clickable {
+                                    if (reportStore.report(addressForGuard)) {
+                                        reportedAddresses = reportStore.getReportedAddresses()
+                                        acknowledgeNewRecipient = false
+                                    }
+                                }.padding(vertical = 4.dp)
+                            )
+                        } else if (riskAssessment.level == com.example.security.RecipientRiskLevel.REPORTED) {
+                            Text("Reported locally on this device. Sending is disabled.", color = Color(0xFFE35D6A), fontSize = 11.sp)
+                        }
                         Text(
-                            text = when {
-                                addressForGuard.isBlank() -> "Kazium Phishing Guard"
-                                !addressFormatValid -> "Address format check failed"
-                                !addressNetworkMatches -> "Network mismatch"
-                                else -> "Address format and network prefix verified"
-                            },
-                            color = when {
-                                addressForGuard.isBlank() -> TextPrimary
-                                addressFormatValid && addressNetworkMatches -> EmeraldMesh
-                                else -> Color(0xFFFFC266)
-                            },
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 13.sp
-                        )
-                        Text(
-                            text = when {
-                                addressForGuard.isBlank() -> "Enter a recipient to run the local pre-send check."
-                                !addressFormatValid -> "Check the address carefully. Do not send until the recipient is corrected."
-                                !addressNetworkMatches -> "The recipient prefix does not match the selected Kaspa network."
-                                else -> "The address is structurally valid for $currentPrefix. This is not a phishing, sanctions, or ownership clearance; verify the recipient independently."
-                            },
-                            color = TextSecondary,
-                            fontSize = 11.sp
+                            "Local checks only • No Chainalysis or global threat feed • A previously used address is not guaranteed safe.",
+                            color = TextMuted,
+                            fontSize = 10.sp
                         )
                     }
                 }
@@ -1655,7 +1674,7 @@ fun SiAgentScreen(
                             }
                         }
                     },
-                    enabled = recipientInput.isNotBlank() && (amountInput.toDoubleOrNull() ?: 0.0) > 0 && !isSendingTx,
+                    enabled = recipientInput.isNotBlank() && (amountInput.toDoubleOrNull() ?: 0.0) > 0 && !isSendingTx && !riskAssessment.blocksSend && (riskAssessment.level != com.example.security.RecipientRiskLevel.FIRST_SEEN || acknowledgeNewRecipient),
                     modifier = Modifier.fillMaxWidth().height(46.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (currentPrefix == "Mainnet") EmeraldMesh else KaspaTea,
@@ -1666,7 +1685,7 @@ fun SiAgentScreen(
                     if (isSendingTx) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.Black, strokeWidth = 2.dp)
                     } else {
-                        Text("Confirm & Broadcast Transaction", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(if (riskAssessment.level == com.example.security.RecipientRiskLevel.FIRST_SEEN) "Review & Confirm Recipient" else "Confirm & Broadcast Transaction", fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     }
                 }
             }
