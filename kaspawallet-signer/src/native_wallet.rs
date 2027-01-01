@@ -571,7 +571,7 @@ pub fn generate_and_submit(
             ));
         }
 
-        let destination = PaymentOutput::new(recipient, amount_sompi).into();
+        let destination = PaymentOutput::new(recipient.clone(), amount_sompi).into();
         let settings = GeneratorSettings::try_new_with_iterator(
             network_id,
             Box::new(mature_entries.into_iter()),
@@ -704,6 +704,7 @@ pub fn compound_and_submit(
 struct PreparedFullBalanceNative {
     pending: PendingTransaction,
     network_id: NetworkId,
+    recipient: Address,
 }
 
 static PREPARED_FULL_BALANCE: OnceLock<Mutex<HashMap<u64, PreparedFullBalanceNative>>> = OnceLock::new();
@@ -791,7 +792,7 @@ pub fn prepare_full_balance(
         pending.try_sign().map_err(|error| format!("Native full-balance signing failed: {error}"))?;
         let id = NEXT_PREPARED_ID.fetch_add(1, Ordering::Relaxed);
         if id == 0 { return Err("Native full-balance session id exhausted".into()); }
-        let session = PreparedFullBalanceNative { pending, network_id };
+        let session = PreparedFullBalanceNative { pending, network_id, recipient };
         prepared_full_balance_sessions().lock()
             .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
             .insert(id, session);
@@ -805,6 +806,9 @@ pub fn submit_prepared_full_balance(id: u64) -> Result<String, String> {
         .map_err(|_| "Native prepared transaction registry is unavailable".to_string())?
         .remove(&id)
         .ok_or_else(|| "Prepared full-balance session is missing, expired, or already consumed".to_string())?;
+    // Re-check immediately before broadcast as a block may have been added
+    // while the user was reviewing the already-signed transaction.
+    enforce_recipient_before_signing(&session.recipient)?;
     runtime()?.block_on(async move {
         let txid = session.pending.id().to_string();
         let result = submit_signed_transaction_rest(
