@@ -831,6 +831,35 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeRotateThreatFeedKey(
+        mut env: JNIEnv, _class: JClass, root: JByteArray, key: JByteArray,
+        generation: jlong, start: jlong, end: jlong,
+        old_signature: JByteArray, root_signature: JByteArray,
+    ) -> jstring {
+        let result = (|| -> Result<String, String> {
+            if generation <= 0 || start < 0 || end < 0 {
+                return Err("Invalid trust-key rotation metadata".into());
+            }
+            let root = read_jni_bytes(&env, &root, kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN, "root public key")?;
+            let key = read_jni_bytes(&env, &key, kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN, "new feed public key")?;
+            let old_signature = read_jni_bytes(&env, &old_signature, 256 * 1024, "old-key rotation signature")?;
+            let root_signature = read_jni_bytes(&env, &root_signature, 256 * 1024, "root rotation signature")?;
+            let root: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN] = root.try_into()
+                .map_err(|_| "Invalid root public-key length".to_string())?;
+            let key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN] = key.try_into()
+                .map_err(|_| "Invalid new feed public-key length".to_string())?;
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "System clock is invalid".to_string())?.as_secs();
+            crate::native_wallet::rotate_threat_feed_key(
+                &root, key, generation as u64, start as u64, end as u64,
+                &old_signature, &root_signature, now
+            )?;
+            Ok("ROTATED".into())
+        })();
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeBlockThreatAddress(
         mut env: JNIEnv, _class: JClass, address: JString, reason: JString,
     ) -> jstring {
