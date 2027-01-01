@@ -104,8 +104,9 @@ class ThreatPolicyAndroid private constructor(context: Context) {
     private fun restoreBeforeWalletUse() = synchronized(lock) {
         NativeWalletSignerLibrary.requireLoaded("threat-policy initialization")
         if (!file.baseFile.exists()) {
-            // Create a durable encrypted empty policy so future startup knows
-            // that state initialization completed.
+            // New installation: initialize the native policy before any wallet
+            // signing entrypoint can be used, then persist the encrypted state.
+            CryptoUtils.initializeEmptyThreatPolicyNative()
             persistFromRust()
             return
         }
