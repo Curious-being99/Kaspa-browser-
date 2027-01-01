@@ -35,8 +35,7 @@ class BloodBrowserHostView private constructor(
         postBloodEvent(event, bytes)
     }
 
-    /** Android remains authoritative for WebView lifecycle and security decisions. */
-    /** Attach the existing tab registry; this does not create or reconfigure WebViews. */
+    /** Attach the existing tab registry; Android remains authoritative for WebView lifecycle and security decisions. */
     fun attachKazviewCoordinator(
         manager: com.example.util.BrowserTabWebViewManager,
         activeTabProvider: () -> String?,
@@ -48,7 +47,7 @@ class BloodBrowserHostView private constructor(
     /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishKazviewState(): Boolean = kazviewCoordinator.publishSnapshot()
 
-    /** Release coordinator resources when the owning browser screen is permanently disposed. */
+    /** Release coordinator resources on permanent disposal; Android remains authoritative for WebView lifecycle and security decisions. */
     fun closeBloodCoordinator() {
         kazviewCoordinator.close()
     }
@@ -56,8 +55,8 @@ class BloodBrowserHostView private constructor(
     /**
      * Publish the committed URL from Android's active WebView to Blood's app
      * thread. BloodView.postEvent copies the payload and serializes delivery.
+     * Android remains authoritative for WebView lifecycle and security decisions.
      */
-    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishBrowserUrl(url: String): Boolean {
         if (!isAttachedToWindow || url.length > MAX_URL_CHARS) return false
         val bytes = url.toByteArray(Charsets.UTF_8)
