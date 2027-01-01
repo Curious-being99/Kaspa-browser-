@@ -1,0 +1,37 @@
+Package {
+    name: "kazium_blood_browser"
+    entry: "kazium_blood_browser.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.android", source: .Blood, allow_ffi: true },
+        Dep { name: "browser_core" },
+    ]
+    ffi: Ffi {
+        symbols: [
+            "JNI_OnLoad",
+            "blood_browser_dispatch",
+            "blood_android_register_view",
+            "blood_android_open",
+            "blood_android_close",
+            "blood_android_event",
+            "blood_android_snapshot",
+            "blood_android_service_request",
+            "Java_com_example_blood_BloodBrowserHostView_nativeBindHost",
+            "Java_com_example_blood_BloodBrowserHostView_nativeUnbindHost",
+        ]
+        common: Link {
+            c_sources: [
+                "android_host/android/host/native_activity.c",
+                "android_host/android/host/bootstrap_android.c",
+                "android_host/android/host/vulkan_android.c",
+                "android_host/android/host/vulkan_text_android.c",
+                "android_host/android/host/text_android.c",
+                "android_host/android/host/text_atlas_android.c",
+                "browser_host_bridge.c",
+            ]
+            include_dirs: ["android_host", "android_host/android", "android_host/android/host", "android_host/mac"]
+            c_flags: ["-std=c23", "-DBLOOD_ANDROID_VIEW"]
+            libs: ["android", "log", "m", "dl"]
+        }
+    }
+}

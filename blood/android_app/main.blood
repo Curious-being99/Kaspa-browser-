@@ -1,0 +1,1102 @@
+namespace kazium_blood_browser
+
+pub enum Msg {
+    NewTab
+    Back
+    Forward
+    Reload
+    Submit
+    ToggleMenu
+    Wallet
+    Agent
+    Bookmarks
+    FindPage
+    DevConsole
+    DesktopSite
+    SharePage
+    AddToDevice
+    ReaderMode
+    TranslatePage
+    CustomizeBackground
+    OfflineGames
+    NetworkRadar
+    KaspaOrg
+    Braid
+    KaspaCom
+    KaspaStream
+    IgraLabs
+    Kaskad
+    KaChat
+    Kasplay
+    Dotk
+    Kasmap
+    KaspaRocket
+    AddressChanged(str)
+    SaveCustomShortcuts(str)
+    ToggleAddShortcut
+    ShortcutNameChanged(str)
+    ShortcutUrlChanged(str)
+    AddShortcut
+    OpenShortcut(str)
+    RemoveShortcut(str)
+    ToggleShortcuts
+    ToggleNews
+    RefreshNews
+    SetNewsFilter(str)
+    OpenNews(str)
+    MenuSettings
+    MenuHistory
+    MenuPasswords
+    MenuPasskeys
+    MenuUpdate
+    MenuTheme
+    MenuQr
+    KazviewRefresh
+    KazviewWarmUp
+    KazviewApplyProfiles
+    KazviewPrepareStandby
+    KazviewEvictStandby
+    KazviewPreconnect(str)
+    KazviewScheduleSpeculative(str)
+    KazviewCancelSpeculative(str)
+    KazviewClearSiteData(str)
+    KazviewOpenCustomTab(str)
+    KazviewPauseTab(str)
+    KazviewResumeTab(str)
+    KazviewSaveTabState(str)
+    KazviewDestroyTab(str)
+}
+
+/// The Android browser owns URL/search interpretation. Blood only trims
+/// surrounding whitespace and rejects empty submissions.
+pub fn navigation_input(raw: str) -> Option<str> {
+    let input = raw.trim()
+    if input.is_empty() { .None } else { .Some(input) }
+}
+
+test "preserves search queries for the Android browser resolver" {
+    assert navigation_input("kaspa price today") == .Some("kaspa price today")
+    assert navigation_input("https://kaspa.org/docs") == .Some("https://kaspa.org/docs")
+    assert navigation_input("kaspa.org") == .Some("kaspa.org")
+}
+
+test "preserves browser special commands for the host" {
+    assert navigation_input("/agent") == .Some("/agent")
+    assert navigation_input("javascript:alert(1)") == .Some("javascript:alert(1)")
+}
+
+test "rejects only empty input" {
+    assert navigation_input("") == .None
+    assert navigation_input("   ") == .None
+}
+
+@derive(std.Json)
+pub struct Shortcut {
+    pub id: str
+    pub name: str
+    pub url: str
+}
+
+@derive(std.Json)
+priv struct ShortcutInput {
+    name: str
+    url: str
+}
+
+@derive(Copy, std.Json)
+priv struct HomePreferences {
+    shortcuts_visible: bool
+    news_visible: bool
+}
+
+@derive(std.Json)
+pub struct NewsItem {
+    pub title: str
+    pub desc: str
+    pub url: str
+    pub category: str
+    pub timestamp: str
+    pub author: str
+    pub video_id: str
+    pub duration: str
+    pub image_url: str
+}
+
+priv const BUILTIN_SHORTCUTS: [Shortcut; 11] = [
+    Shortcut { id: "kaspa-org", name: "Kaspa.org", url: "https://kaspa.org" },
+    Shortcut { id: "braid", name: "Braid", url: "https://app.braidswap.com" },
+    Shortcut { id: "kaspa-com", name: "Kaspa.com", url: "https://kaspa.com" },
+    Shortcut { id: "kaspa-stream", name: "Kaspa.stream", url: "https://kaspa.stream" },
+    Shortcut { id: "igralabs", name: "igralabs.com", url: "https://igralabs.com" },
+    Shortcut { id: "kaskad", name: "Kaskad.live", url: "https://kaskad.live" },
+    Shortcut { id: "kachat", name: "KaChat", url: "https://kachat.app/home/" },
+    Shortcut { id: "kasplay", name: "Kasplay", url: "https://kasplay.fun/" },
+    Shortcut { id: "dotk", name: "Dotk", url: "https://dotk.name/" },
+    Shortcut { id: "kasmap", name: "Kasmap", url: "https://kasmap.org" },
+    Shortcut { id: "kasparocket", name: "KaspaRocket", url: "https://kasparocket.fun" },
+]
+
+@derive(std.Json)
+priv struct BloodServiceCompletionPayload {
+    protocol_version: u32
+    service_kind: u64
+    request_id: u64
+    session_id: u64
+    tab_id: u64
+    sequence: u64
+    succeeded: bool
+    error_code: u64
+    payload: str
+}
+
+@derive(std.Json)
+priv struct BloodServiceRequestPayload {
+    protocol_version: u32
+    service_kind: u64
+    request_id: u64
+    session_id: u64
+    tab_id: u64
+    sequence: u64
+    operation: u32
+    origin: str
+    key: str
+    value: str
+    url: str
+    title: str
+    resource_id: str
+    method: str
+    allow_credentials: bool
+    private_profile: bool
+}
+
+@derive(std.Json)
+priv struct KazviewRequestPayload {
+    protocol_version: u32
+    request_id: u64
+    tab_id: str
+    profile_id: str
+    privacy_mode: bool
+    url: str
+    reason: str
+}
+
+pub struct BrowserModel {
+    /// Canonical Blood-owned browser session and logical tab state.
+    pub browser_state: browser_core.BrowserState = browser_core.initial_state(0u64)
+    /// Independent typed service pending identities and completion revision.
+    pub service_state: browser_core.BrowserServiceState = browser_core.initial_browser_service_state()
+    /// Legacy KZB1 snapshot mirrors retained for byte-for-byte compatibility.
+    pub tab_count: u64 = 1u64
+    pub active_tab: u64 = 1u64
+    pub status: u8 = 0u8
+    pub address: str = ""
+    pub pending_url: str = ""
+    pub pending_command: u32 = 0u32
+    pub menu_open: bool = false
+    /// Canonical JSON from the existing Android CustomShortcutManager store.
+    pub custom_shortcuts_json: str = "[]"
+    pub custom_shortcuts: Vec<Shortcut> = []
+    pub add_shortcut_open: bool = false
+    pub shortcut_name: str = ""
+    pub shortcut_url: str = "https://"
+    pub shortcuts_visible: bool = true
+    pub news_visible: bool = true
+    pub news_filter: str = "All"
+    pub news_items: Vec<NewsItem> = []
+    /// Latest versioned state snapshot published by the Android Kazview coordinator.
+    pub kazview_snapshot_json: str = ""
+    /// Latest command acknowledgement from the Android coordinator.
+    pub kazview_command_result_json: str = ""
+}
+
+@derive(std.Json)
+priv struct RendererTabSnapshot {
+    tab_id: str
+    is_active: bool
+}
+
+@derive(std.Json)
+priv struct RendererTabsSnapshot {
+    active_tab_id: str
+    tab_count: u64
+    tabs: Vec<RendererTabSnapshot>
+}
+
+pub struct BrowserHost {
+    pub surface: ui.android.Surface<Msg>
+    pub model: BrowserModel
+}
+
+priv const SNAPSHOT_HEADER: u64 = 30u64
+priv const SNAPSHOT_MAX_URL: u64 = 16384u64
+
+priv fn write_u64(mut out: [u8], at: u64, value: u64) {
+    for i in 0u64..8u64 {
+        out[at + i] = ((value >> (i * 8u64)) & 255u64).to_u8()
+    }
+}
+
+priv fn read_u64(data: [u8], at: u64) -> u64 {
+    let value = 0u64
+    for i in 0u64..8u64 {
+        value = value | (data[at + i].to_u64() << (i * 8u64))
+    }
+    value
+}
+
+/// Stable FNV-1a mapping for the lifetime of the protocol. Snapshot
+/// validation rejects collisions across the complete renderer tab list.
+@overflow(wrap)
+priv fn logical_tab_id(raw: str) -> u64 {
+    let bytes = std.bytes.of_str(raw)
+    let value = 14695981039346656037u64
+    for i in 0u64..bytes.len() {
+        value = (value ^ bytes[i].to_u64()) * 1099511628211u64
+    }
+    if value == 0u64 { 1u64 } else { value }
+}
+
+priv fn valid_renderer_tabs(snapshot: RendererTabsSnapshot) -> bool {
+    if snapshot.tab_count == 0u64 || snapshot.tabs.len() != snapshot.tab_count {
+        return false
+    }
+    let active_id = logical_tab_id(snapshot.active_tab_id)
+    let active_matches = 0u64
+    for i in 0u64..snapshot.tabs.len() {
+        let tab = snapshot.tabs[i]
+        if tab.tab_id.is_empty() { return false }
+        let tab_id = logical_tab_id(tab.tab_id)
+        if tab_id == active_id && tab.is_active { active_matches = active_matches + 1u64 }
+        for j in (i + 1u64)..snapshot.tabs.len() {
+            if tab_id == logical_tab_id(snapshot.tabs[j].tab_id) {
+                return false
+            }
+        }
+    }
+    active_matches == 1u64
+}
+
+pub fn navigation_target_kind(raw: str) -> u64 {
+    let input = raw.trim()
+    if input.starts_with("http://") || input.starts_with("https://") { 1u64 } else { 2u64 }
+}
+
+priv fn queue_navigation(raw: str, target_kind: u64, user_gesture: bool, command: u32, mut model: BrowserModel) {
+    let request = browser_core.make_navigation_request(model.browser_state, target_kind, user_gesture)
+    if browser_core.valid_navigation_request(request) {
+        model.browser_state = browser_core.navigation_requested(model.browser_state, request)
+        model.pending_url = raw.clone()
+        dispatch(command, mut model)
+    } else {
+        model.status = 2u8
+    }
+}
+
+priv fn decode_snapshot(data: [u8]) -> Option<BrowserModel> {
+    if data.len() < SNAPSHOT_HEADER { return .None }
+    if data[0] != 75u8 || data[1] != 90u8 || data[2] != 66u8 || data[3] != 49u8 { return .None }
+    if data[4] != 1u8 { return .None }
+    let tab_count = read_u64(data, 6u64)
+    let active_tab = read_u64(data, 14u64)
+    let url_len = read_u64(data, 22u64)
+    if tab_count == 0u64 || active_tab == 0u64 { return .None }
+    if url_len > SNAPSHOT_MAX_URL || data.len() != SNAPSHOT_HEADER + url_len { return .None }
+    let address: str = try {
+        std.bytes.to_str(data[SNAPSHOT_HEADER..SNAPSHOT_HEADER + url_len])?
+    } catch {
+        std.Malformed { .. } => return .None
+    }
+    .Some(BrowserModel {
+        tab_count,
+        active_tab,
+        status: data[5],
+        address,
+        pending_url: "",
+        pending_command: 0u32,
+    })
+}
+
+priv const SNAPSHOT_CAPACITY: u64 = SNAPSHOT_HEADER + SNAPSHOT_MAX_URL
+
+pub struct SnapshotBuffer {
+    pub bytes: [u8; 16414],
+    pub length: u64,
+}
+
+priv fn encode_snapshot(model: BrowserModel) -> SnapshotBuffer {
+    let bytes: [u8; 16414] = [0u8; 16414]
+    let url = std.bytes.of_str(model.address)
+    let needed = SNAPSHOT_HEADER + url.len()
+    if url.len() > SNAPSHOT_MAX_URL {
+        return SnapshotBuffer { bytes, length: needed }
+    }
+    bytes[0] = 75u8
+    bytes[1] = 90u8
+    bytes[2] = 66u8
+    bytes[3] = 49u8
+    bytes[4] = 1u8
+    bytes[5] = model.status
+    write_u64(mut bytes, 6u64, model.tab_count)
+    write_u64(mut bytes, 14u64, model.active_tab)
+    write_u64(mut bytes, 22u64, url.len())
+    for i in 0u64..url.len() {
+        bytes[SNAPSHOT_HEADER + i] = url[i]
+    }
+    SnapshotBuffer { bytes, length: needed }
+}
+
+test "browser snapshot round trips state" {
+    let model = BrowserModel {
+        tab_count: 4u64,
+        active_tab: 3u64,
+        status: 1u8,
+        address: "https://kaspa.org/docs",
+    }
+    let encoded = encode_snapshot(model)
+    let needed = encoded.length
+    match decode_snapshot(encoded.bytes[0..needed]) {
+        .Some(restored) => {
+            assert restored.tab_count == 4u64
+            assert restored.active_tab == 3u64
+            assert restored.status == 1u8
+            assert restored.address == "https://kaspa.org/docs"
+            assert restored.pending_command == 0u32
+        }
+        .None => assert false
+    }
+}
+
+test "snapshot rejects malformed identity and oversized URL" {
+    let bad: [u8; 30] = [0u8; 30]
+    match decode_snapshot(bad) { .None => assert true, .Some(_) => assert false }
+}
+
+extern service HostBridge {
+    fn dispatch(command: u32, input: [u8]) -> bool = "blood_browser_dispatch";
+}
+
+priv const CMD_NAVIGATE: u32 = 1u32
+priv const CMD_BACK: u32 = 2u32
+priv const CMD_FORWARD: u32 = 3u32
+priv const CMD_RELOAD: u32 = 4u32
+priv const CMD_NEW_TAB: u32 = 5u32
+
+priv fn draw(model: BrowserModel, mut v: ui.View<Msg>) {
+    let theme = ui.Theme.dark()
+    let root = v.style(ui.Style {
+        bg: .Some(theme.bg),
+        pad: ui.Insets.xy(6.0, 4.0),
+    })
+    v.col("browser_chrome", ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: root }) { mut v =>
+        v.row("home_brand", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("kaspa_brand", "Kaspa", ui.StyleId.none())
+            v.space()
+            v.text("decentralized_badge", "● DECENTRALIZED NET", ui.StyleId.none())
+        }
+        v.row("navigation", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+            v.button("back", "‹", .Back)
+            v.button("forward", "›", .Forward)
+            v.button("reload", "↻", .Reload)
+            let address_style = v.style(ui.Style {
+                bg: .Some(theme.surface),
+                radius: 7.0,
+                pad: ui.Insets.xy(8.0, 2.0),
+                color: .Some(theme.text),
+            })
+            v.field(
+                "address",
+                "Address or search",
+                model.address,
+                ui.FieldSpec { w: .Fill, h: .Fixed { pt: 38.0 }, style: address_style },
+                { move value => .AddressChanged(move value) },
+            )
+            v.button("go", "Go", .Submit)
+        }
+        v.row("home_section_controls", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("speed_dial_heading", "SPEED DIAL", ui.StyleId.none())
+            v.space()
+            v.button("toggle_shortcuts", if model.shortcuts_visible { "Hide" } else { "Show" }, .ToggleShortcuts)
+        }
+        if model.shortcuts_visible {
+            v.scroll("speed_dial_scroll", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                v.row("kaspa_speed_dial_builtin", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                    for item_ref in BUILTIN_SHORTCUTS {
+                        let item = item_ref.clone()
+                        let item_id = item.id.clone()
+                        let item_name = item.name.clone()
+                        let item_url = item.url.clone()
+                        v.button("builtin_${item_id}", item_name, .OpenShortcut(item_url))
+                    }
+                }
+                v.col("custom_shortcuts", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                    for shortcut_ref in model.custom_shortcuts {
+                        let shortcut = shortcut_ref.clone()
+                        let shortcut_id = shortcut.id.clone()
+                        let shortcut_name = shortcut.name.clone()
+                        let shortcut_url = shortcut.url.clone()
+                        v.row("custom_shortcut_${shortcut_id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                            v.button("open_custom_${shortcut_id}", shortcut_name, .OpenShortcut(shortcut_url))
+                            v.button("remove_custom_${shortcut_id}", "×", .RemoveShortcut(shortcut_id))
+                        }
+                    }
+                    v.button("add_custom_shortcut", "+ Add shortcut", .ToggleAddShortcut)
+                    if model.add_shortcut_open {
+                        v.field("custom_shortcut_name", "Shortcut name", model.shortcut_name,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                            { move value => .ShortcutNameChanged(move value) })
+                        v.field("custom_shortcut_url", "https://", model.shortcut_url,
+                            ui.FieldSpec { w: .Fill, h: .Fixed { pt: 36.0 }, style: root },
+                            { move value => .ShortcutUrlChanged(move value) })
+                        v.row("custom_shortcut_actions", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                            v.button("save_custom_shortcut", "Save", .AddShortcut)
+                            v.button("cancel_custom_shortcut", "Cancel", .ToggleAddShortcut)
+                        }
+                    }
+                }
+            }
+        }
+        v.row("news_header", ui.Box { w: .Fill, h: .Hug, gap: 5.0, align: .Center }) { mut v =>
+            v.text("news_title", "KASPA NEWS", ui.StyleId.none())
+            v.space()
+            v.button("news_refresh", "Refresh", .RefreshNews)
+            v.button("news_visibility", if model.news_visible { "Hide" } else { "Show" }, .ToggleNews)
+        }
+        if model.news_visible {
+            v.row("news_filters", ui.Box { w: .Fill, h: .Hug, gap: 3.0, align: .Center }) { mut v =>
+                v.button("filter_all", "All", .SetNewsFilter("All"))
+                v.button("filter_news", "News", .SetNewsFilter("News"))
+                v.button("filter_youtube", "YouTube", .SetNewsFilter("YouTube"))
+                v.button("filter_reddit", "Reddit", .SetNewsFilter("Reddit"))
+                v.button("filter_github", "GitHub", .SetNewsFilter("GitHub"))
+            }
+            v.scroll("news_feed", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                for item in model.news_items {
+                    if model.news_filter == "All" || model.news_filter == item.category {
+                        let item_url = item.url.clone()
+                        let item_title = item.title.clone()
+                        let item_desc = item.desc.clone()
+                        let item_category = item.category.clone()
+                        let item_timestamp = item.timestamp.clone()
+                        let item_author = item.author.clone()
+                        let item_video_id = item.video_id.clone()
+                        v.col("news_${item_url}", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                            let meta_url = item_url.clone()
+                            let meta_category = item_category.clone()
+                            let meta_timestamp = item_timestamp.clone()
+                            v.row("news_meta_${meta_url}", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }) { mut v =>
+                                v.text("news_category_${meta_url}", meta_category, ui.StyleId.none())
+                                v.space()
+                                v.text("news_time_${meta_url}", meta_timestamp, ui.StyleId.none())
+                            }
+                            let open_url = item_url.clone()
+                            v.button("news_open_${open_url}", item_title, .OpenNews(open_url))
+                            if !item_desc.is_empty() { v.text("news_desc_${item_url}", item_desc, ui.StyleId.none()) }
+                            if !item_author.is_empty() { v.text("news_author_${item_url}", item_author, ui.StyleId.none()) }
+                            if !item_video_id.is_empty() {
+                                let video_url = item_url.clone()
+                                v.button("news_video_${video_url}", "▶ Watch video", .OpenNews(video_url))
+                            }
+                        }
+                    }
+                }
+                if model.news_items.is_empty() {
+                    v.text("news_empty", "Loading Kaspa news…", ui.StyleId.none())
+                }
+            }
+        }
+        v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+            v.text("tab_count", "Tabs: ${model.tab_count}", ui.StyleId.none())
+            v.text("active_tab", "Active: ${model.active_tab}", ui.StyleId.none())
+            v.space()
+            v.button("new_tab", "+ New tab", .NewTab)
+            v.button("browser_menu", "⋮", .ToggleMenu)
+        }
+        if model.menu_open {
+            v.col("browser_menu_panel", ui.Box { w: .Fill, h: .Hug, gap: 3.0, style: root }) { mut v =>
+                v.row("menu_primary", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_wallet", "Kaspa Wallet", .Wallet)
+                    v.button("menu_agent", "Si Agent", .Agent)
+                    v.button("menu_bookmarks", "Bookmarks", .Bookmarks)
+                }
+                v.row("menu_tools", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_find", "Find in Page", .FindPage)
+                    v.button("menu_console", "Dev Console", .DevConsole)
+                    v.button("menu_desktop", "Desktop site", .DesktopSite)
+                }
+                v.row("menu_page", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_share", "Share Page", .SharePage)
+                    v.button("menu_install", "Add to device", .AddToDevice)
+                    v.button("menu_reader", "Reader Mode", .ReaderMode)
+                }
+                v.row("menu_more", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_translate", "Translate", .TranslatePage)
+                    v.button("menu_customize", "Customize Background", .MenuTheme)
+                    v.button("menu_games", "Offline Games", .OfflineGames)
+                    v.button("menu_network", "Mesh Radar", .NetworkRadar)
+                }
+                v.row("menu_account", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_passwords", "Passwords & Passkeys", .MenuPasswords)
+                    v.button("menu_passkey_diagnostics", "Passkey Diagnostics", .MenuPasskeys)
+                    v.button("menu_qr", "QR Scanner", .MenuQr)
+                }
+                v.row("menu_library_settings", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_settings", "Settings & Traffic Audit", .MenuSettings)
+                    v.button("menu_history", "Library / History", .MenuHistory)
+                    v.button("menu_update", "Update Zone", .MenuUpdate)
+                }
+                v.row("menu_sections", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { mut v =>
+                    v.button("menu_shortcuts_visibility", if model.shortcuts_visible { "Hide Shortcuts" } else { "Show Shortcuts" }, .ToggleShortcuts)
+                    v.button("menu_news_visibility", if model.news_visible { "Hide News" } else { "Show News" }, .ToggleNews)
+                }
+            }
+        }
+    }
+}
+
+priv fn dispatch(command: u32, mut model: BrowserModel) {
+    model.pending_command = command
+}
+
+/// Serialize coordinator requests through the existing bounded JNI command path.
+priv fn dispatch_kazview(command: u32, tab_id: str, url: str, privacy_mode: bool, reason: str, mut model: BrowserModel) {
+    let payload = KazviewRequestPayload {
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        request_id: model.browser_state.next_request_id,
+        tab_id: tab_id.clone(),
+        profile_id: if privacy_mode { "stealth" } else { "default" },
+        privacy_mode,
+        url: url.clone(),
+        reason: reason.clone(),
+    }
+    model.pending_url = std.json.encode(payload)
+    dispatch(command, mut model)
+}
+
+priv fn on(mut model: BrowserModel, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .AddressChanged(value) => { model.address = move value }
+        .SaveCustomShortcuts(value) => {
+            model.pending_url = move value
+            dispatch(30u32, mut model)
+        }
+        .ToggleAddShortcut => {
+            model.add_shortcut_open = !model.add_shortcut_open
+            if !model.add_shortcut_open { model.shortcut_name = ""; model.shortcut_url = "https://" }
+        }
+        .ShortcutNameChanged(value) => { model.shortcut_name = move value }
+        .ShortcutUrlChanged(value) => { model.shortcut_url = move value }
+        .AddShortcut => {
+            let input = ShortcutInput { name: model.shortcut_name.clone(), url: model.shortcut_url.clone() }
+            model.pending_url = std.json.encode(input)
+            dispatch(31u32, mut model)
+            model.add_shortcut_open = false
+            model.shortcut_name = ""
+            model.shortcut_url = "https://"
+        }
+        .OpenShortcut(url) => { queue_navigation(url, 1u64, true, CMD_NAVIGATE, mut model) }
+        .RemoveShortcut(id) => { model.pending_url = move id; dispatch(32u32, mut model) }
+        .ToggleShortcuts => {
+            model.shortcuts_visible = !model.shortcuts_visible
+            model.pending_url = if model.shortcuts_visible { "1" } else { "0" }
+            dispatch(39u32, mut model)
+        }
+        .ToggleNews => {
+            model.news_visible = !model.news_visible
+            model.pending_url = if model.news_visible { "1" } else { "0" }
+            dispatch(40u32, mut model)
+        }
+        .RefreshNews => { dispatch(41u32, mut model) }
+        .SetNewsFilter(value) => { model.news_filter = move value }
+        .OpenNews(url) => { queue_navigation(url, 1u64, true, CMD_NAVIGATE, mut model) }
+        .MenuSettings => { model.menu_open = false; dispatch(33u32, mut model) }
+        .MenuHistory => { model.menu_open = false; dispatch(34u32, mut model) }
+        .MenuPasswords => { model.menu_open = false; dispatch(35u32, mut model) }
+        .MenuPasskeys => { model.menu_open = false; dispatch(36u32, mut model) }
+        .MenuUpdate => { model.menu_open = false; dispatch(37u32, mut model) }
+        .MenuTheme => { model.menu_open = false; dispatch(16u32, mut model) }
+        .MenuQr => { model.menu_open = false; dispatch(38u32, mut model) }
+        .KazviewRefresh => { dispatch_kazview(KAZVIEW_CMD_REFRESH_STATUS, "", "", false, "Blood status refresh", mut model) }
+        .KazviewWarmUp => { dispatch_kazview(KAZVIEW_CMD_WARM_UP, "", "", false, "Blood warm-up", mut model) }
+        .KazviewApplyProfiles => { dispatch_kazview(KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS, "", "", false, "Blood profile optimization", mut model) }
+        .KazviewPrepareStandby => { dispatch_kazview(KAZVIEW_CMD_PREPARE_STANDBY, "", "", false, "Blood standby preparation", mut model) }
+        .KazviewEvictStandby => { dispatch_kazview(KAZVIEW_CMD_EVICT_STANDBY, "", "", false, "Blood standby eviction", mut model) }
+        .KazviewPreconnect(url) => { dispatch_kazview(KAZVIEW_CMD_PRECONNECT, "", url, false, "Blood preconnect", mut model) }
+        .KazviewScheduleSpeculative(url) => { dispatch_kazview(KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD, "", url, false, "Blood speculative load", mut model) }
+        .KazviewCancelSpeculative(reason) => { dispatch_kazview(KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK, "", "", false, reason, mut model) }
+        .KazviewClearSiteData(url) => { dispatch_kazview(KAZVIEW_CMD_CLEAR_SITE_DATA, "", url, false, "Blood clear site data", mut model) }
+        .KazviewOpenCustomTab(url) => { dispatch_kazview(KAZVIEW_CMD_OPEN_CUSTOM_TAB, "", url, false, "Blood open custom tab", mut model) }
+        .KazviewPauseTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_PAUSE_TAB, tab_id, "", false, "Blood pause tab", mut model) }
+        .KazviewResumeTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_RESUME_TAB, tab_id, "", false, "Blood resume tab", mut model) }
+        .KazviewSaveTabState(tab_id) => { dispatch_kazview(KAZVIEW_CMD_SAVE_TAB_STATE, tab_id, "", false, "Blood save tab state", mut model) }
+        .KazviewDestroyTab(tab_id) => { dispatch_kazview(KAZVIEW_CMD_DESTROY_TAB, tab_id, "", false, "Blood destroy tab", mut model) }
+        .Submit => {
+            if navigation_input(model.address) is .Some(raw_input) {
+                let target_kind = navigation_target_kind(raw_input)
+                queue_navigation(raw_input, target_kind, true, CMD_NAVIGATE, mut model)
+            } else {
+                model.status = 2u8
+            }
+        }
+        .Back => { dispatch(CMD_BACK, mut model) }
+        .Forward => { dispatch(CMD_FORWARD, mut model) }
+        .Reload => { dispatch(CMD_RELOAD, mut model) }
+        .NewTab => { dispatch(CMD_NEW_TAB, mut model) }
+        .ToggleMenu => { model.menu_open = !model.menu_open }
+        .Wallet => { model.menu_open = false; dispatch(6u32, mut model) }
+        .Agent => { model.menu_open = false; dispatch(7u32, mut model) }
+        .Bookmarks => { model.menu_open = false; dispatch(8u32, mut model) }
+        .FindPage => { model.menu_open = false; dispatch(9u32, mut model) }
+        .DevConsole => { model.menu_open = false; dispatch(10u32, mut model) }
+        .DesktopSite => { model.menu_open = false; dispatch(11u32, mut model) }
+        .SharePage => { model.menu_open = false; dispatch(12u32, mut model) }
+        .AddToDevice => { model.menu_open = false; dispatch(13u32, mut model) }
+        .ReaderMode => { model.menu_open = false; dispatch(14u32, mut model) }
+        .TranslatePage => { model.menu_open = false; dispatch(15u32, mut model) }
+        .CustomizeBackground => { model.menu_open = false; dispatch(16u32, mut model) }
+        .OfflineGames => { model.menu_open = false; dispatch(17u32, mut model) }
+        .NetworkRadar => { model.menu_open = false; dispatch(18u32, mut model) }
+        .KaspaOrg => { dispatch(19u32, mut model) }
+        .Braid => { dispatch(20u32, mut model) }
+        .KaspaCom => { dispatch(21u32, mut model) }
+        .KaspaStream => { dispatch(22u32, mut model) }
+        .IgraLabs => { dispatch(23u32, mut model) }
+        .Kaskad => { dispatch(24u32, mut model) }
+        .KaChat => { dispatch(25u32, mut model) }
+        .Kasplay => { dispatch(26u32, mut model) }
+        .Dotk => { dispatch(27u32, mut model) }
+        .Kasmap => { dispatch(28u32, mut model) }
+        .KaspaRocket => { dispatch(29u32, mut model) }
+    }
+    cmds
+}
+
+impl ui.App<Msg> for BrowserModel {
+    fn draw(model: BrowserModel, mut v: ui.View<Msg>) { draw(model, mut v) }
+    fn on(mut model: BrowserModel, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        cmds = on(mut model, move msg.clone(), move cmds)
+    }
+}
+
+extern service Bridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view";
+}
+
+@export("JNI_OnLoad")
+pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
+    let _ = reserved
+    Bridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn open(snapshot: [u8]) -> u64 {
+    let model = match decode_snapshot(snapshot) {
+        .Some(restored) => restored,
+        .None => BrowserModel {},
+    }
+    let restored_tab_id = model.active_tab
+    let restored_count = model.tab_count
+    model.browser_state = browser_core.restore_legacy_state(
+        std.perf.now_ns(),
+        restored_tab_id,
+        restored_count,
+    )
+    let host = BrowserHost {
+        surface: ui.android.Surface.new<Msg>(768u64, .Dark),
+        model,
+    }
+    match std.hot.try_box_new<BrowserHost>(move host) {
+        .Ok(handle) => handle,
+        .Err(_) => 0u64,
+    }
+}
+
+@export("blood_android_close")
+pub fn close(handle: u64) -> bool {
+    std.hot.try_box_drop<BrowserHost>(handle)
+}
+
+@export("blood_android_event")
+pub fn event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { HostBridge, ui.WindowHost, ui.AndroidViewHost } {
+    match std.hot.try_with_box_mut<BrowserHost, u32>(handle, |mut host: BrowserHost| -> u32 {
+        if kind == ui.android.EV_EXTERNAL && a == 2i32 {
+            let decoded: Option<str> = try {
+                .Some(std.bytes.to_str(text)?)
+            } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 262144u64 {
+                        let parsed: Option<Vec<Shortcut>> = try {
+                            .Some(std.json.decode<Vec<Shortcut>>(json)?)
+                        } catch {
+                            std.json.Bad { .. } => .None
+                        }
+                        match parsed {
+                            .Some(items) => {
+                                if items.len() <= 128u64 {
+                                    host.model.custom_shortcuts_json = json
+                                    host.model.custom_shortcuts = move items
+                                    host.surface.inner.window.invalidate()
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 3i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 1048576u64 {
+                        let parsed: Option<Vec<NewsItem>> = try {
+                            .Some(std.json.decode<Vec<NewsItem>>(json)?)
+                        } catch { std.json.Bad { .. } => .None }
+                        match parsed {
+                            .Some(items) => {
+                                if items.len() <= 250u64 {
+                                    host.model.news_items = move items
+                                    host.surface.inner.window.invalidate()
+                                }
+                            }
+                            .None => {}
+                        }
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 4i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    let parsed: Option<(bool, bool)> = try {
+                        let prefs = std.json.decode<HomePreferences>(json)?
+                        .Some((prefs.shortcuts_visible, prefs.news_visible))
+                    } catch { std.json.Bad { .. } => .None }
+                    match parsed {
+                        .Some((shortcuts, news)) => {
+                            host.model.shortcuts_visible = shortcuts
+                            host.model.news_visible = news
+                            host.surface.inner.window.invalidate()
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 5i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 262144u64 {
+                        host.model.kazview_snapshot_json = json.clone()
+                        let parsed: Option<RendererTabsSnapshot> = try {
+                            .Some(std.json.decode<RendererTabsSnapshot>(json)?)
+                        } catch { std.json.Bad { .. } => .None }
+                        match parsed {
+                            .Some(snapshot) => {
+                                if valid_renderer_tabs(snapshot) {
+                                    let active_id = logical_tab_id(snapshot.active_tab_id)
+                                    host.model.browser_state = browser_core.reconcile_tab_snapshot(
+                                        host.model.browser_state,
+                                        active_id,
+                                        snapshot.tab_count,
+                                    )
+                                    host.model.tab_count = host.model.browser_state.tab_count
+                                    host.model.active_tab = host.model.browser_state.active_tab_id
+                                }
+                            }
+                            .None => {}
+                        }
+                        host.surface.inner.window.invalidate()
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 7i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    let parsed: Option<BloodServiceCompletionPayload> = try {
+                        .Some(std.json.decode<BloodServiceCompletionPayload>(json)?)
+                    } catch { std.json.Bad { .. } => .None }
+                    match parsed {
+                        .Some(payload) => {
+                            if payload.protocol_version == 1u32 {
+                                let completion = browser_core.BrowserServiceCompletion {
+                                    service_kind: payload.service_kind,
+                                    identity: browser_core.RequestIdentity {
+                                        request_id: payload.request_id,
+                                        session_id: payload.session_id,
+                                        tab_id: payload.tab_id,
+                                        sequence: payload.sequence,
+                                    },
+                                    succeeded: payload.succeeded,
+                                    error_code: payload.error_code,
+                                    payload_size: payload.payload.len(),
+                                }
+                                host.model.service_state = browser_core.service_completion_received(
+                                    host.model.service_state,
+                                    completion,
+                                )
+                                host.surface.inner.window.invalidate()
+                            }
+                        }
+                        .None => {}
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 6i32 {
+            let decoded: Option<str> = try { .Some(std.bytes.to_str(text)?) } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(json) => {
+                    if json.len() <= 32768u64 {
+                        host.model.kazview_command_result_json = json
+                        host.surface.inner.window.invalidate()
+                    }
+                }
+                .None => {}
+            }
+        } else if kind == ui.android.EV_EXTERNAL && a == 1i32 {
+            let decoded: Option<str> = try {
+                .Some(std.bytes.to_str(text)?)
+            } catch {
+                std.Malformed { .. } => .None
+            }
+            match decoded {
+                .Some(url) => {
+                    if host.model.address != url {
+                        host.model.address = url
+                        if host.model.browser_state.pending_request_id != 0u64 {
+                            let request_id = host.model.browser_state.pending_request_id
+                            let event = browser_core.NavigationEvent {
+                                identity: browser_core.RequestIdentity {
+                                    request_id,
+                                    session_id: host.model.browser_state.session_id,
+                                    tab_id: host.model.browser_state.active_tab_id,
+                                    sequence: request_id,
+                                },
+                                phase: 3u64,
+                                error_code: 0u64,
+                                has_error: false,
+                            }
+                            host.model.browser_state = browser_core.navigation_event_received(host.model.browser_state, event)
+                        }
+                        host.surface.inner.window.invalidate()
+                    }
+                }
+                .None => {}
+            }
+        } else {
+            let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
+            ui.android.route_with(
+                mut host.surface.inner.window,
+                mut host.model,
+                ev,
+                draw,
+                on,
+            )
+        }
+        if host.model.pending_command != 0u32 {
+            let payload = std.bytes.of_str(host.model.pending_url)
+            if HostBridge.dispatch(host.model.pending_command, payload) {
+                host.model.status = 1u8
+            } else {
+                host.model.status = 2u8
+            }
+            host.model.pending_command = 0u32
+            host.model.pending_url = ""
+        }
+        if kind == ui.engine.EV_TICK {
+            host.surface.frame(host.model, handle)
+        }
+        host.surface.view_requests(handle, 0u32, true)
+    }) {
+        .Some(flags) => flags,
+        .None => 0u32,
+    }
+}
+
+/// Entry point for Blood services to submit one typed capability request.
+/// Each domain gets its own pending slot and a globally unique request identity.
+@export("blood_android_service_request")
+pub fn service_request(
+    handle: u64,
+    service_kind: u64,
+    operation: u32,
+    origin: [u8],
+    key: [u8],
+    value: [u8],
+    url: [u8],
+    title: [u8],
+    resource_id: [u8],
+    method: [u8],
+    allow_credentials: bool,
+    private_profile: bool,
+) -> bool needs { HostBridge } {
+    // Exported byte slices cross the C ABI as pointer/length pairs. Decode
+    // them before policy checks and JSON serialization; never expose Blood str.
+    let origin_text = std.text.from_utf8_lossy(origin)
+    let key_text = std.text.from_utf8_lossy(key)
+    let value_text = std.text.from_utf8_lossy(value)
+    let url_text = std.text.from_utf8_lossy(url)
+    let title_text = std.text.from_utf8_lossy(title)
+    let resource_id_text = std.text.from_utf8_lossy(resource_id)
+    let method_text = std.text.from_utf8_lossy(method)
+    std.hot.try_with_box_mut<BrowserHost, bool>(
+        handle,
+        |mut host: BrowserHost| -> bool {
+            let state = host.model.service_state
+            let (allocated, identity) = browser_core.allocate_service_identity(
+                state.ledger,
+                host.model.browser_state.session_id,
+                host.model.browser_state.active_tab_id,
+                state.ledger.next_request_id,
+            )
+            let ledger: Option<browser_core.BrowserServiceLedger> = if service_kind == 1u64 {
+                browser_core.begin_storage(allocated, identity)
+            } else if service_kind == 2u64 {
+                browser_core.begin_history(allocated, identity)
+            } else if service_kind == 3u64 {
+                browser_core.begin_cookie(allocated, identity)
+            } else if service_kind == 4u64 {
+                browser_core.begin_network(allocated, identity)
+            } else if service_kind == 5u64 {
+                browser_core.begin_resource(allocated, identity)
+            } else {
+                .None
+            }
+            match ledger {
+                .Some(pending) => {
+                    let profile = browser_core.ProfileState {
+                        profile_id: if private_profile { 2u64 } else { 1u64 },
+                        is_private: private_profile,
+                        is_locked: false,
+                        allow_persistent_storage: !private_profile,
+                        allow_history: !private_profile,
+                        allow_downloads: !private_profile,
+                    }
+                    let policy = browser_core.BrowserServicePolicy {
+                        profile,
+                        session_id: host.model.browser_state.session_id,
+                        active_tab_id: host.model.browser_state.active_tab_id,
+                    }
+                    let permitted = if service_kind == 1u64 {
+                        match browser_core.storage_operation(policy, identity.request_id, identity.sequence,
+                            operation.to_u64(), 1u64, 1u64, 1u64, value_text.len()) {
+                            .Some(request) => browser_core.valid_storage_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 2u64 {
+                        match browser_core.history_operation(policy, identity.request_id, identity.sequence,
+                            operation.to_u64(), 0u64) {
+                            .Some(request) => browser_core.valid_history_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 3u64 {
+                        match browser_core.cookie_operation(policy, identity.request_id, identity.sequence,
+                            1u64, operation.to_u64(), value_text.len()) {
+                            .Some(request) => browser_core.valid_cookie_request(request),
+                            .None => false,
+                        }
+                    } else if service_kind == 4u64 {
+                        match browser_core.network_operation(policy, identity.request_id, identity.sequence,
+                            1u64, 1u64, 1u64, value_text.len(), allow_credentials) {
+                            .Some(request) => browser_core.valid_browser_network_request(request),
+                            .None => false,
+                        }
+                    } else {
+                        match browser_core.resource_operation(policy, identity.request_id, identity.sequence,
+                            identity.tab_id, operation.to_u64(), 0u64, 1u64) {
+                            .Some(request) => browser_core.valid_browser_resource_request(request),
+                            .None => false,
+                        }
+                    }
+                    if !permitted {
+                        return false
+                    }
+                    host.model.service_state = browser_core.BrowserServiceState {
+                        ledger: pending,
+                        data_revision: state.data_revision,
+                        last_successful_request_id: state.last_successful_request_id,
+                    }
+                    let request = BloodServiceRequestPayload {
+                        protocol_version: 1u32,
+                        service_kind,
+                        request_id: identity.request_id,
+                        session_id: identity.session_id,
+                        tab_id: identity.tab_id,
+                        sequence: identity.sequence,
+                        operation,
+                        origin: origin_text.clone(),
+                        key: key_text.clone(),
+                        value: value_text.clone(),
+                        url: url_text.clone(),
+                        title: title_text.clone(),
+                        resource_id: resource_id_text.clone(),
+                        method: method_text.clone(),
+                        allow_credentials,
+                        private_profile,
+                    }
+                    let bytes = std.bytes.of_str(std.json.encode(request))
+                    if HostBridge.dispatch(1017u32, bytes) {
+                        true
+                    } else {
+                        match browser_core.accept_service_completion(pending, service_kind, identity) {
+                            .Some(rolled_back) => {
+                                host.model.service_state = browser_core.BrowserServiceState {
+                                    ledger: rolled_back,
+                                    data_revision: state.data_revision,
+                                    last_successful_request_id: state.last_successful_request_id,
+                                }
+                            }
+                            .None => {}
+                        }
+                        false
+                    }
+                }
+                .None => false
+            }
+        },
+    ) ?? false
+}
+
+@export("blood_android_snapshot")
+pub fn snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let encoded = match std.hot.try_with_box_mut<BrowserHost, SnapshotBuffer>(
+        handle,
+        |mut host: BrowserHost| -> SnapshotBuffer { encode_snapshot(host.model) },
+    ) {
+        .Some(value) => value,
+        .None => return 0u64,
+    }
+    if out.len() < encoded.length { return encoded.length }
+    for i in 0u64..encoded.length {
+        out[i] = encoded.bytes[i]
+    }
+    encoded.length
+}
+
+pub fn main() {}

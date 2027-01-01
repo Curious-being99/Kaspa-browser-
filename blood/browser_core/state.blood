@@ -1,0 +1,216 @@
+namespace browser_core
+
+/// Blood-owned browser session and logical tab state.
+/// Android may own renderer objects, but it does not own this state machine.
+@derive(Copy)
+pub struct BrowserState {
+    pub session_id: u64,
+    pub next_request_id: u64,
+    pub pending_request_id: u64,
+    pub navigation_phase: u64,
+    pub active_tab_id: u64,
+    pub tab_count: u64,
+    pub has_active_tab: bool,
+}
+
+/// Start a fresh in-memory session. The caller supplies a runtime-unique ID.
+pub fn initial_state(session_id: u64) -> BrowserState {
+    BrowserState {
+        session_id,
+        next_request_id: 1,
+        pending_request_id: 0,
+        navigation_phase: 0,
+        active_tab_id: 1,
+        tab_count: 1,
+        has_active_tab: true,
+    }
+}
+
+/// Create a request identity and navigation intent inside Blood.
+pub fn make_navigation_request(
+    state: BrowserState,
+    target_kind: u64,
+    user_gesture: bool,
+) -> NavigationRequest {
+    NavigationRequest {
+        identity: RequestIdentity {
+            request_id: state.next_request_id,
+            session_id: state.session_id,
+            tab_id: state.active_tab_id,
+            sequence: state.next_request_id,
+        },
+        target_kind,
+        replace_history_entry: false,
+        user_gesture,
+    }
+}
+
+/// Accept a navigation only when it belongs to this live session and active tab.
+pub fn navigation_requested(state: BrowserState, request: NavigationRequest) -> BrowserState {
+    if !valid_navigation_request(request)
+        || request.identity.session_id != state.session_id
+        || request.identity.tab_id != state.active_tab_id
+        || request.identity.request_id != state.next_request_id
+    {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id + 1,
+            pending_request_id: request.identity.request_id,
+            navigation_phase: 1,
+            active_tab_id: state.active_tab_id,
+            tab_count: state.tab_count,
+            has_active_tab: state.has_active_tab,
+        }
+    }
+}
+
+/// Apply a renderer-reported navigation event only if it matches the pending
+/// Blood request. Stale callbacks from previous navigations/sessions are ignored.
+pub fn navigation_event_received(state: BrowserState, event: NavigationEvent) -> BrowserState {
+    if !valid_navigation_event(event)
+        || event.identity.session_id != state.session_id
+        || event.identity.tab_id != state.active_tab_id
+        || event.identity.request_id != state.pending_request_id
+    {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: if event.phase >= 3 { 0 } else { state.pending_request_id },
+            navigation_phase: event.phase,
+            active_tab_id: state.active_tab_id,
+            tab_count: state.tab_count,
+            has_active_tab: state.has_active_tab,
+        }
+    }
+}
+
+/// Apply a renderer-confirmed tab creation to Blood's canonical logical state.
+pub fn tab_opened(state: BrowserState, new_tab_id: u64, new_count: u64) -> BrowserState {
+    if new_tab_id == 0 || new_count == 0 {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
+            active_tab_id: new_tab_id,
+            tab_count: new_count,
+            has_active_tab: true,
+        }
+    }
+}
+
+/// Select a tab only after the renderer registry confirms that it exists.
+pub fn tab_selected(state: BrowserState, tab_id: u64, exists: bool) -> BrowserState {
+    if !exists || tab_id == 0 {
+        state
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
+            active_tab_id: tab_id,
+            tab_count: state.tab_count,
+            has_active_tab: true,
+        }
+    }
+}
+
+/// Apply a renderer-confirmed close. Zero replacement means no remaining tabs.
+pub fn tab_closed(
+    state: BrowserState,
+    closed_tab_id: u64,
+    replacement_tab_id: u64,
+    new_count: u64,
+) -> BrowserState {
+    if closed_tab_id == 0 || new_count > state.tab_count {
+        state
+    } else if state.active_tab_id != closed_tab_id {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: state.pending_request_id,
+            navigation_phase: state.navigation_phase,
+            active_tab_id: state.active_tab_id,
+            tab_count: new_count,
+            has_active_tab: state.has_active_tab && new_count > 0,
+        }
+    } else {
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: 0,
+            navigation_phase: 0,
+            active_tab_id: replacement_tab_id,
+            tab_count: new_count,
+            has_active_tab: replacement_tab_id != 0 && new_count > 0,
+        }
+    }
+}
+
+
+/// Apply renderer lifecycle observations to the Blood-owned tab/session state.
+/// Renderer callbacks are observations, not authority to create/select tabs.
+/// The complete snapshot reconciliation path owns tab membership updates.
+pub fn renderer_event_received(state: BrowserState, event: RendererEvent, resulting_tab_count: u64) -> BrowserState {
+    if !valid_renderer_event(event)
+        || event.identity.session_id != state.session_id
+        || event.identity.tab_id != state.active_tab_id
+        || event.phase != 1
+        || !event.succeeded
+        || resulting_tab_count != state.tab_count
+    {
+        state
+    } else {
+        state
+    }
+}
+
+/// Restore the legacy KZB1 snapshot counters into a fresh Blood session.
+pub fn restore_legacy_state(session_id: u64, active_tab_id: u64, tab_count: u64) -> BrowserState {
+    if session_id == 0 || active_tab_id == 0 || tab_count == 0 {
+        initial_state(session_id)
+    } else {
+        BrowserState {
+            session_id,
+            next_request_id: 1,
+            pending_request_id: 0,
+            navigation_phase: 0,
+            active_tab_id,
+            tab_count,
+            has_active_tab: true,
+        }
+    }
+}
+
+
+/// Reconcile a complete renderer tab snapshot without treating observation as
+/// tab creation. A snapshot for the same active tab must never clear an
+/// in-flight navigation. A genuine active-tab change invalidates that request.
+pub fn reconcile_tab_snapshot(
+    state: BrowserState,
+    active_tab_id: u64,
+    tab_count: u64,
+) -> BrowserState {
+    if active_tab_id == 0 || tab_count == 0 {
+        state
+    } else {
+        let same_active_tab = active_tab_id == state.active_tab_id
+        BrowserState {
+            session_id: state.session_id,
+            next_request_id: state.next_request_id,
+            pending_request_id: if same_active_tab { state.pending_request_id } else { 0 },
+            navigation_phase: if same_active_tab { state.navigation_phase } else { 0 },
+            active_tab_id,
+            tab_count,
+            has_active_tab: true,
+        }
+    }
+}
+

@@ -1,0 +1,392 @@
+namespace browser_core
+
+fn identity() -> RequestIdentity {
+    RequestIdentity {
+        request_id: 11,
+        session_id: 3,
+        tab_id: 7,
+        sequence: 1,
+    }
+}
+
+test "request identity rejects zero correlation fields" {
+    let good = identity()
+    assert valid_request_identity(good)
+    let bad = RequestIdentity {
+        request_id: 0,
+        session_id: good.session_id,
+        tab_id: good.tab_id,
+        sequence: good.sequence,
+    }
+    assert !valid_request_identity(bad)
+}
+
+test "navigation accepts only defined explicit intent kinds" {
+    let good = NavigationRequest {
+        identity: identity(),
+        target_kind: 2,
+        replace_history_entry: false,
+        user_gesture: true,
+    }
+    assert valid_navigation_request(good)
+    let bad = NavigationRequest {
+        identity: identity(),
+        target_kind: 0,
+        replace_history_entry: false,
+        user_gesture: true,
+    }
+    assert !valid_navigation_request(bad)
+}
+
+test "private profiles cannot enable persistent storage or history" {
+    let private_profile = ProfileState {
+        profile_id: 1,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    assert valid_profile_state(private_profile)
+    let unsafe_profile = ProfileState {
+        profile_id: 1,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: true,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    assert !valid_profile_state(unsafe_profile)
+}
+
+test "storage requests reject private writes and unscoped origins" {
+    let read_private = StorageRequest {
+        identity: identity(),
+        operation_kind: 1,
+        store_kind: 1,
+        origin_id: 8,
+        key_id: 4,
+        payload_size: 0,
+        private_profile: true,
+    }
+    assert valid_storage_request(read_private)
+    let write_private = StorageRequest {
+        identity: identity(),
+        operation_kind: 2,
+        store_kind: 1,
+        origin_id: 8,
+        key_id: 4,
+        payload_size: 12,
+        private_profile: true,
+    }
+    assert !valid_storage_request(write_private)
+    let unscoped = StorageRequest {
+        identity: identity(),
+        operation_kind: 1,
+        store_kind: 1,
+        origin_id: 0,
+        key_id: 4,
+        payload_size: 0,
+        private_profile: false,
+    }
+    assert !valid_storage_request(unscoped)
+}
+
+test "renderer requests require a tab and known operation" {
+    let good = RendererRequest {
+        identity: identity(),
+        operation_kind: 3,
+        value_id: 0,
+        width: 0,
+        height: 0,
+    }
+    assert valid_renderer_request(good)
+    let bad = RendererRequest {
+        identity: RequestIdentity {
+            request_id: 11,
+            session_id: 3,
+            tab_id: 0,
+            sequence: 1,
+        },
+        operation_kind: 3,
+        value_id: 0,
+        width: 0,
+        height: 0,
+    }
+    assert !valid_renderer_request(bad)
+}
+
+test "renderer events reject contradictory success and error" {
+    let good = RendererEvent {
+        identity: identity(),
+        phase: 1,
+        value: 0,
+        succeeded: true,
+        has_error: false,
+        error_code: 0,
+    }
+    assert valid_renderer_event(good)
+    let contradictory = RendererEvent {
+        identity: identity(),
+        phase: 5,
+        value: 0,
+        succeeded: true,
+        has_error: true,
+        error_code: 9,
+    }
+    assert !valid_renderer_event(contradictory)
+}
+
+test "browser actions reject unknown action kinds" {
+    let good = BrowserAction {
+        identity: identity(),
+        action_kind: 7,
+        value_id: 2,
+        approved: true,
+    }
+    assert valid_browser_action(good)
+    let bad = BrowserAction {
+        identity: identity(),
+        action_kind: 0,
+        value_id: 2,
+        approved: true,
+    }
+    assert !valid_browser_action(bad)
+}
+
+test "action success requires completion and no error" {
+    let good = BrowserActionResult {
+        identity: identity(),
+        completed: true,
+        succeeded: true,
+        error_code: 0,
+    }
+    assert valid_browser_action_result(good)
+    let false_success = BrowserActionResult {
+        identity: identity(),
+        completed: false,
+        succeeded: true,
+        error_code: 0,
+    }
+    assert !valid_browser_action_result(false_success)
+}
+
+test "tab records require stable tab profile and creation identities" {
+    let good = TabState {
+        tab_id: 7,
+        profile_id: 2,
+        created_sequence: 1,
+        is_active: true,
+        is_loading: false,
+        is_suspended: false,
+        can_go_back: false,
+        can_go_forward: false,
+    }
+    assert valid_tab_state(good)
+    let invalid = TabState {
+        tab_id: 0,
+        profile_id: 2,
+        created_sequence: 1,
+        is_active: true,
+        is_loading: false,
+        is_suspended: false,
+        can_go_back: false,
+        can_go_forward: false,
+    }
+    assert !valid_tab_state(invalid)
+}
+
+test "navigation failure events require an error and other phases forbid one" {
+    let failed = NavigationEvent {
+        identity: identity(),
+        phase: 5,
+        error_code: 4,
+        has_error: true,
+    }
+    assert valid_navigation_event(failed)
+    let invalid = NavigationEvent {
+        identity: identity(),
+        phase: 5,
+        error_code: 0,
+        has_error: false,
+    }
+    assert !valid_navigation_event(invalid)
+}
+
+test "storage success cannot carry an error or missing successful payload" {
+    let good = StorageResult {
+        identity: identity(),
+        succeeded: true,
+        found: true,
+        payload_size: 4,
+        error_code: 0,
+    }
+    assert valid_storage_result(good)
+    let invalid = StorageResult {
+        identity: identity(),
+        succeeded: true,
+        found: true,
+        payload_size: 4,
+        error_code: 9,
+    }
+    assert !valid_storage_result(invalid)
+}
+
+test "navigation requests are session scoped and renderer completions reject stale IDs" {
+    let initial = initial_state(9001)
+    let request = make_navigation_request(initial, 1, true)
+    assert valid_navigation_request(request)
+    let pending = navigation_requested(initial, request)
+    assert pending.pending_request_id == request.identity.request_id
+    assert pending.next_request_id == initial.next_request_id + 1
+    let stale = NavigationEvent {
+        identity: RequestIdentity {
+            request_id: request.identity.request_id + 1,
+            session_id: request.identity.session_id,
+            tab_id: request.identity.tab_id,
+            sequence: request.identity.sequence,
+        },
+        phase: 3,
+        error_code: 0,
+        has_error: false,
+    }
+    assert navigation_event_received(pending, stale).pending_request_id == pending.pending_request_id
+    let committed = NavigationEvent {
+        identity: request.identity,
+        phase: 3,
+        error_code: 0,
+        has_error: false,
+    }
+    let finished = navigation_event_received(pending, committed)
+    assert finished.pending_request_id == 0
+    assert finished.navigation_phase == 3
+}
+
+test "navigation requests cannot cross browser sessions or tabs" {
+    let first = initial_state(100)
+    let request = make_navigation_request(first, 2, true)
+    let other_session = initial_state(101)
+    assert navigation_requested(other_session, request).pending_request_id == 0
+    let other_tab = tab_selected(first, 2, true)
+    assert navigation_requested(other_tab, request).pending_request_id == 0
+}
+
+test "tab state transitions preserve session and request sequence" {
+    let initial = initial_state(777)
+    let opened = tab_opened(initial, 2, 2)
+    assert opened.active_tab_id == 2
+    assert opened.tab_count == 2
+    assert opened.session_id == initial.session_id
+    let selected = tab_selected(opened, 1, true)
+    assert selected.active_tab_id == 1
+    let closed = tab_closed(selected, 1, 1, 1)
+    assert closed.active_tab_id == 1
+    assert closed.tab_count == 1
+}
+
+
+test "renderer lifecycle events cannot independently mutate canonical tab state" {
+    let initial = initial_state(1234)
+    let event = RendererEvent {
+        identity: RequestIdentity { request_id: 1, session_id: 1234, tab_id: 9, sequence: 1 },
+        phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
+    }
+    let unchanged = renderer_event_received(initial, event, 1)
+    assert unchanged.active_tab_id == initial.active_tab_id
+    assert unchanged.tab_count == initial.tab_count
+    let stale = RendererEvent {
+        identity: RequestIdentity { request_id: 1, session_id: 9999, tab_id: 10, sequence: 1 },
+        phase: 1, value: 0, succeeded: true, has_error: false, error_code: 0,
+    }
+    assert renderer_event_received(unchanged, stale, 2).active_tab_id == initial.active_tab_id
+}
+
+test "renderer snapshot preserves an in-flight navigation on the same tab" {
+    let initial = initial_state(4321)
+    let request = make_navigation_request(initial, 1, true)
+    let pending = navigation_requested(initial, request)
+    let reconciled = reconcile_tab_snapshot(pending, pending.active_tab_id, 3)
+    assert reconciled.pending_request_id == pending.pending_request_id
+    assert reconciled.navigation_phase == pending.navigation_phase
+    assert reconciled.next_request_id == pending.next_request_id
+    assert reconciled.tab_count == 3
+}
+
+test "renderer snapshot clears pending navigation only when active tab changes" {
+    let initial = initial_state(4322)
+    let request = make_navigation_request(initial, 2, true)
+    let pending = navigation_requested(initial, request)
+    let reconciled = reconcile_tab_snapshot(pending, 9, 2)
+    assert reconciled.active_tab_id == 9
+    assert reconciled.pending_request_id == 0
+    assert reconciled.navigation_phase == 0
+    assert reconciled.next_request_id == pending.next_request_id
+}
+
+test "legacy snapshot restoration retains active tab and count in new session" {
+    let restored = restore_legacy_state(9876, 3, 4)
+    assert restored.session_id == 9876
+    assert restored.active_tab_id == 3
+    assert restored.tab_count == 4
+    assert restored.has_active_tab
+}
+
+
+test "network requests require scoped origin resource and known method" {
+    let good = BrowserNetworkRequest {
+        identity: identity(), origin_id: 8, resource_id: 9,
+        method_kind: 1, body_size: 0, allow_credentials: true,
+        private_profile: false,
+    }
+    assert valid_browser_network_request(good)
+    let unscoped = BrowserNetworkRequest {
+        identity: identity(), origin_id: 0, resource_id: 9,
+        method_kind: 1, body_size: 0, allow_credentials: false,
+        private_profile: false,
+    }
+    assert !valid_browser_network_request(unscoped)
+}
+
+test "private cookie requests cannot mutate persistent cookie state" {
+    let read = CookieRequest {
+        identity: identity(), origin_id: 8, operation_kind: 1,
+        value_size: 0, private_profile: true,
+    }
+    assert valid_cookie_request(read)
+    let write = CookieRequest {
+        identity: identity(), origin_id: 8, operation_kind: 2,
+        value_size: 32, private_profile: true,
+    }
+    assert !valid_cookie_request(write)
+}
+
+test "private history requests cannot append or delete durable entries" {
+    let query = HistoryRequest {
+        identity: identity(), operation_kind: 2, entry_id: 0,
+        private_profile: true,
+    }
+    assert valid_history_request(query)
+    let append = HistoryRequest {
+        identity: identity(), operation_kind: 1, entry_id: 0,
+        private_profile: true,
+    }
+    assert !valid_history_request(append)
+    let invalid_delete = HistoryRequest {
+        identity: identity(), operation_kind: 3, entry_id: 0,
+        private_profile: false,
+    }
+    assert !valid_history_request(invalid_delete)
+}
+
+test "resource lifecycle requests require stable resource identity" {
+    let good = BrowserResourceRequest {
+        identity: identity(), resource_id: 44, operation_kind: 3,
+        estimated_bytes: 4096, priority: 2,
+    }
+    assert valid_browser_resource_request(good)
+    let invalid = BrowserResourceRequest {
+        identity: identity(), resource_id: 0, operation_kind: 3,
+        estimated_bytes: 4096, priority: 2,
+    }
+    assert !valid_browser_resource_request(invalid)
+}

@@ -9,6 +9,36 @@ import android.util.Log
 object NativeIntentRoutingEngine {
     private const val TAG = "NativeIntentRouting"
 
+    /**
+     * A non-gesture external redirect is allowed only when it looks like an OAuth
+     * authorization response. Requiring an authorization result prevents arbitrary
+     * pages from silently launching installed apps through custom URI schemes.
+     */
+    internal fun isOAuthCallbackUri(uri: Uri?): Boolean {
+        if (uri == null) return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme.isBlank() || scheme == "http" || scheme == "https" ||
+            scheme == "file" || scheme == "content" || scheme == "javascript" ||
+            scheme == "data" || scheme == "blob" || scheme == "about"
+        ) return false
+
+        val payload = buildString {
+            append(uri.encodedQuery.orEmpty())
+            append('&')
+            append(uri.encodedFragment.orEmpty())
+        }
+        val hasAuthorizationResult = Regex(
+            "(?:^|[&;])(?:code|access_token|id_token|token|error)=([^&;]+)",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(payload)
+        if (!hasAuthorizationResult) return false
+
+        // Require a callback-like destination, rather than treating arbitrary
+        // custom-scheme links containing a parameter named "token" as OAuth.
+        val destination = (uri.host.orEmpty() + "/" + uri.path.orEmpty()).lowercase()
+        return listOf("callback", "oauth", "authorize", "auth", "redirect", "signin", "login")
+            .any { destination.contains(it) }
+    }
     private val KNOWN_APP_DOMAINS = mapOf(
         "youtube.com" to "com.google.android.youtube",
         "youtu.be" to "com.google.android.youtube",
@@ -23,7 +53,9 @@ object NativeIntentRoutingEngine {
     )
 
     /**
-     * Routes external navigation only when initiated by a user gesture.
+     * Routes external navigation. Ordinary custom-scheme launches require a user gesture.
+     * OAuth callback URIs are the narrow exception: an installed app may receive a
+     * non-gesture redirect only when the URI carries an authorization result.
      * Returns true when an external/protocol URL is consumed, false for normal web navigation.
      */
     fun routeUrl(
@@ -36,7 +68,6 @@ object NativeIntentRoutingEngine {
         if (cleanUrl.isBlank()) return false
 
         if (cleanUrl.startsWith("intent://", ignoreCase = true)) {
-            if (!hasUserGesture) return true
             return try {
                 val grantFlagsMask = Intent.FLAG_GRANT_READ_URI_PERMISSION or
                     Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
@@ -55,6 +86,11 @@ object NativeIntentRoutingEngine {
                     it.component = null
                     it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     it.flags = it.flags and grantFlagsMask.inv()
+                }
+
+                if (!hasUserGesture && !isOAuthCallbackUri(parsedIntent.data)) {
+                    Log.d(TAG, "Blocked non-gesture intent:// navigation without an OAuth result")
+                    return true
                 }
 
                 if (parsedIntent.`package` == context.packageName ||
@@ -97,7 +133,11 @@ object NativeIntentRoutingEngine {
             scheme != "javascript" && scheme != "blob" &&
             scheme != "file" && scheme != "content"
         ) {
-            if (!hasUserGesture) return true
+            // OAuth providers commonly return through a 302/custom-scheme navigation.
+            // WebView reports these redirects without a user gesture, so the old
+            // gesture-only rule silently consumed the callback and stranded the app.
+            // Permit only callback-shaped URIs carrying an authorization result.
+            if (!hasUserGesture && !isOAuthCallbackUri(uri)) return true
             return try {
                 context.startActivity(Intent(Intent.ACTION_VIEW, uri).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

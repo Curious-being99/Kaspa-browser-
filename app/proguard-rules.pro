@@ -47,3 +47,13 @@
 
 # JNI calls into the rustls-platform-verifier Android trust manager.
 -keep, includedescriptorclasses class org.rustls.platformverifier.** { *; }
+
+# BloodView registers its native methods dynamically from JNI_OnLoad.
+-keep class org.bloodlang.ui.BloodView { native <methods>; }
+-keep class org.bloodlang.ui.BloodEditor { *; }
+
+# Preserve the JNI entry points and callback used by the isolated Blood browser host.
+-keepclassmembers class com.example.blood.BloodBrowserHostView {
+    private native <methods>;
+    public void onBloodCommand(int, byte[]);
+}

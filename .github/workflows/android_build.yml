@@ -1,16 +1,11 @@
 name: Android Build & Release
 
 on:
-  push:
-    branches:
-      - main
-      - master
-    tags:
-      - 'v*'
   pull_request:
     branches:
       - main
       - master
+      - blood-browser-core-migration
   workflow_dispatch:
     inputs:
       tag_name:
@@ -101,6 +96,44 @@ jobs:
           echo "ANDROID_NDK_ROOT=$NDK_DIR" >> "$GITHUB_ENV"
           echo "$NDK_DIR" >> "$GITHUB_PATH"
 
+      - name: Install checksum-verified Blood Android toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          readonly BLOOD_VERSION="0.0.27"
+          readonly BLOOD_ARCHIVE="blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          readonly BLOOD_SHA256="cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a"
+          readonly BLOOD_URL="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/${BLOOD_ARCHIVE}"
+          readonly INSTALL_DIR="$HOME/.blood"
+          readonly EXTRACT_DIR="$RUNNER_TEMP/blood-${BLOOD_VERSION}"
+          mkdir -p "$INSTALL_DIR" "$EXTRACT_DIR"
+          curl --proto '=https' --tlsv1.2 -fL "$BLOOD_URL" -o "$RUNNER_TEMP/$BLOOD_ARCHIVE"
+          printf '%s  %s\n' "$BLOOD_SHA256" "$RUNNER_TEMP/$BLOOD_ARCHIVE" | sha256sum --check --status
+          tar -xzf "$RUNNER_TEMP/$BLOOD_ARCHIVE" -C "$EXTRACT_DIR"
+          BLOOD_BINARY="$(find "$EXTRACT_DIR" -type f -name blood -perm -u+x -print -quit)"
+          SYSROOT_FILE="$(find "$EXTRACT_DIR" -type f -path '*/std-store/sysroot.k2' -print -quit)"
+          if [[ -z "$BLOOD_BINARY" || -z "$SYSROOT_FILE" ]]; then
+            echo "::error::Verified Blood archive is missing the compiler or standard library."
+            find "$EXTRACT_DIR" -maxdepth 5 -type f -print
+            exit 1
+          fi
+          install -m 0755 "$BLOOD_BINARY" "$INSTALL_DIR/blood"
+          cp -a "$(dirname "$SYSROOT_FILE")" "$INSTALL_DIR/std-store"
+          echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+          # GITHUB_PATH updates subsequent workflow steps, not this running shell.
+          # Read the compiler version once, then validate the captured output.
+          BLOOD_VERSION_OUTPUT="$("$INSTALL_DIR/blood" --version)"
+          printf '%s\n' "$BLOOD_VERSION_OUTPUT"
+          grep -F "0.0.27" <<< "$BLOOD_VERSION_OUTPUT" >/dev/null
+
+      - name: Compile the actual Blood Android application
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew :app:buildBloodAndroid --no-daemon --stacktrace
+          test -s app/build/bloodJniLibs/arm64-v8a/libkazium_blood_browser.so
+          test -s app/build/generated/bloodAndroid/java/org/bloodlang/ui/BloodView.java
+          test -s app/build/generated/bloodAndroid/java/org/bloodlang/ui/BloodEditor.java
       - name: Verify Gradle installation
         run: ./gradlew --version
 
@@ -306,6 +339,26 @@ jobs:
               }
             done
 
+            echo "=== Verifying Blood Android library packaged in APK ==="
+            unzip -Z1 "$RAW_APK" | grep -Fx "lib/arm64-v8a/libkazium_blood_browser.so" >/dev/null || {
+              echo "::error::Blood Android native library is missing from the APK."
+              exit 1
+            }
+
+            echo "=== Verifying Blood Java classes packaged in DEX ==="
+            DEX_FOUND=false
+            while IFS= read -r dex_entry; do
+              [ -n "$dex_entry" ] || continue
+              if unzip -p "$RAW_APK" "$dex_entry" | strings | grep -Fq 'Lorg/bloodlang/ui/BloodView;'; then
+                DEX_FOUND=true
+                break
+              fi
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\.dex$' || true)
+            if [ "$DEX_FOUND" != true ]; then
+              echo "::error::BloodView Java class was not found in any APK DEX file."
+              exit 1
+            fi
+
             echo "=== Aligning and Signing Release APK with apksigner ==="
             "$APKSIGNER" sign \
               --ks "${GITHUB_WORKSPACE}/release.keystore" \
@@ -343,39 +396,52 @@ jobs:
                 exit 1
               }
             done
+            unzip -Z1 "$RAW_APK" | grep -Fx "lib/arm64-v8a/libkazium_blood_browser.so" >/dev/null || {
+              echo "::error::Blood Android native library is missing from the unsigned APK."
+              exit 1
+            }
+            DEX_FOUND=false
+            while IFS= read -r dex_entry; do
+              [ -n "$dex_entry" ] || continue
+              if unzip -p "$RAW_APK" "$dex_entry" | strings | grep -Fq 'Lorg/bloodlang/ui/BloodView;'; then
+                DEX_FOUND=true
+                break
+              fi
+            done < <(unzip -Z1 "$RAW_APK" | grep -E '^classes([0-9]+)?\\.dex$' || true)
+            if [ "$DEX_FOUND" != true ]; then
+              echo "::error::BloodView Java class was not found in unsigned APK DEX."
+              exit 1
+            fi
 
             cp "$RAW_APK" "release-artifacts/Kazium-release-unsigned.apk"
             echo "Unsigned Release APK successfully generated: release-artifacts/Kazium-release-unsigned.apk"
           fi
 
       - name: Generate and verify APK SHA-256 checksums
+        shell: bash
         run: |
           set -euo pipefail
           shopt -s nullglob
           apks=(release-artifacts/Kazium-release-*.apk)
           if [ "${#apks[@]}" -eq 0 ]; then
-            echo "No release APKs found; refusing to upload artifacts."
+            echo "::error::No release APKs found; refusing to upload artifacts."
             exit 1
           fi
-
           for apk in "${apks[@]}"; do
             apk_dir="$(dirname "$apk")"
             apk_name="$(basename "$apk")"
-            checksum_name="${apk_name}.sha256"
-            echo "Generating SHA-256 for ${apk}"
             (
               cd "$apk_dir"
-              sha256sum "$apk_name" > "$checksum_name"
-              echo "Verifying ${checksum_name}"
-              sha256sum --check "$checksum_name"
+              sha256sum "$apk_name" > "$apk_name.sha256"
+              sha256sum --check "$apk_name.sha256"
             )
           done
 
-          echo "All APK SHA-256 checksums verified successfully."
-
       - name: Determine Release Tag & Title
         id: release_info
+        shell: bash
         run: |
+          set -euo pipefail
           if [ -n "${{ github.event.inputs.tag_name }}" ]; then
             TAG="${{ github.event.inputs.tag_name }}"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
@@ -384,7 +450,6 @@ jobs:
             TAG="v1.0.${GITHUB_RUN_NUMBER}"
           fi
           echo "TAG=$TAG" >> "$GITHUB_OUTPUT"
-
           if [ -n "${{ github.event.inputs.release_title }}" ]; then
             TITLE="${{ github.event.inputs.release_title }}"
           else

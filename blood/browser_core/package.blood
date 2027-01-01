@@ -1,0 +1,6 @@
+Package {
+    name: "browser_core"
+    src: "."
+    caps: []
+    test_caps: []
+}

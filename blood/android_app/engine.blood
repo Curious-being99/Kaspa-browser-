@@ -1,0 +1,426 @@
+namespace kazium_blood_browser
+
+/// Blood-side contract for the existing Kazview coordinator.
+///
+/// This is a policy/state mirror, not a replacement rendering engine. Android
+/// System WebView supplies Chromium/Blink; the Android adapter continues to
+/// execute every platform operation until the host/lifecycle migration stage.
+pub struct KazviewConfiguration {
+    pub javascript_enabled: bool,
+    pub dom_storage_enabled: bool,
+    pub file_access_enabled: bool,
+    pub content_access_enabled: bool,
+    pub file_access_from_file_urls_enabled: bool,
+    pub universal_access_from_file_urls_enabled: bool,
+    pub javascript_can_open_windows_automatically: bool,
+    pub support_multiple_windows: bool,
+    pub media_playback_requires_user_gesture: bool,
+    pub support_zoom: bool,
+    pub built_in_zoom_controls: bool,
+    pub display_zoom_controls: bool,
+    pub text_zoom_percent: u64,
+    pub cache_mode: u8,
+    pub normal_layout_algorithm: bool,
+    pub loads_images_automatically: bool,
+    pub block_network_images: bool,
+    pub block_network_loads: bool,
+    pub mixed_content_never_allow: bool,
+    pub safe_browsing_requested: bool,
+    pub accept_first_party_cookies: bool,
+    pub accept_third_party_cookies_by_default: bool,
+    pub back_forward_cache_requested: bool,
+    pub back_forward_cache_max_pages: u64,
+    pub back_forward_cache_timeout_seconds: u64,
+    pub keep_forward_entries: bool,
+    pub speculative_prerender_requested: bool,
+    pub offscreen_pre_raster_requested: bool,
+    pub attribution_reporting_disabled: bool,
+    pub requested_with_origin_allowlist_empty: bool,
+    pub document_start_scripts_requested: bool,
+    pub webauthn_browser_mode_requested: bool,
+    pub service_worker_enabled: bool,
+    pub service_worker_file_access: bool,
+    pub service_worker_content_access: bool,
+    pub service_worker_block_network_loads: bool,
+    pub multi_profile_requested: bool,
+    pub renderer_process_warmup_requested: bool,
+    pub standby_webview_pool_capacity: u64,
+    pub preconnect_cooldown_ms: u64,
+    pub max_saved_tab_state_bytes: u64,
+    pub max_live_webviews: u64,
+}
+
+/// Values mirror KaspaWebViewConfigurator.applyWebSettings/applyKazviewSettings
+/// and BrowserEngineManager's current limits. Feature availability is reported
+/// separately; a requested setting is never treated as proof it was applied.
+priv fn kazview_default_configuration() -> KazviewConfiguration {
+    KazviewConfiguration {
+        javascript_enabled: true,
+        dom_storage_enabled: true,
+        file_access_enabled: false,
+        content_access_enabled: false,
+        file_access_from_file_urls_enabled: false,
+        universal_access_from_file_urls_enabled: false,
+        javascript_can_open_windows_automatically: false,
+        support_multiple_windows: true,
+        media_playback_requires_user_gesture: false,
+        support_zoom: true,
+        built_in_zoom_controls: true,
+        display_zoom_controls: false,
+        text_zoom_percent: 100u64,
+        cache_mode: 0u8,
+        normal_layout_algorithm: true,
+        loads_images_automatically: true,
+        block_network_images: false,
+        block_network_loads: false,
+        mixed_content_never_allow: true,
+        safe_browsing_requested: true,
+        accept_first_party_cookies: true,
+        accept_third_party_cookies_by_default: false,
+        back_forward_cache_requested: true,
+        back_forward_cache_max_pages: 6u64,
+        back_forward_cache_timeout_seconds: 300u64,
+        keep_forward_entries: true,
+        speculative_prerender_requested: true,
+        offscreen_pre_raster_requested: true,
+        attribution_reporting_disabled: true,
+        requested_with_origin_allowlist_empty: true,
+        document_start_scripts_requested: true,
+        webauthn_browser_mode_requested: true,
+        service_worker_enabled: true,
+        service_worker_file_access: false,
+        service_worker_content_access: false,
+        service_worker_block_network_loads: false,
+        multi_profile_requested: true,
+        renderer_process_warmup_requested: true,
+        standby_webview_pool_capacity: 1u64,
+        preconnect_cooldown_ms: 60000u64,
+        max_saved_tab_state_bytes: 524288u64,
+        max_live_webviews: 6u64,
+    }
+}
+
+/// Runtime feature probes from AndroidX WebKit / the installed WebView package.
+@derive(Copy)
+pub struct KazviewCapabilities {
+    pub async_startup: bool,
+    pub multi_process: bool,
+    pub webauthn: bool,
+    pub document_start_script: bool,
+    pub web_message_listener: bool,
+    pub proxy_override: bool,
+    pub back_forward_cache: bool,
+    pub back_forward_cache_settings: bool,
+    pub speculative_loading: bool,
+    pub offscreen_pre_raster: bool,
+    pub attribution_registration_behavior: bool,
+    pub requested_with_header_allowlist: bool,
+    pub multi_profile: bool,
+    pub renderer_process_warmup: bool,
+    pub url_prefetch: bool,
+    pub url_prerender: bool,
+    pub service_worker: bool,
+}
+
+/// Coordinator diagnostics mirrored from BrowserEngineStatus.
+/// Numeric fields are counters/latencies, not synthetic performance estimates.
+pub struct KazviewMetrics {
+    pub startup_duration_ms: u64,
+    pub ui_blocking_locations_count: u64,
+    pub quic_hints_count: u64,
+    pub preconnect_count: u64,
+    pub prefetch_attempts_count: u64,
+    pub prerender_attempts_count: u64,
+    pub prerender_activations_count: u64,
+    pub prerender_cancelled_count: u64,
+    pub memory_evictions_count: u64,
+    pub mmap_warm_count: u64,
+    pub manifest_warm_count: u64,
+    pub visual_commits_count: u64,
+    pub last_first_paint_ms: u64,
+    pub last_ttfb_ms: u64,
+    pub last_dom_interactive_ms: u64,
+    pub last_fcp_ms: u64,
+    pub frozen_tabs_count: u64,
+    pub hibernated_tabs_count: u64,
+}
+
+/// Host-reported status. The host remains the source of truth for WebView
+/// package/version, signing identity, browser role and applied feature values.
+@derive(Copy)
+pub struct KazviewRuntimeState {
+    pub startup_state: u8,
+    pub startup_complete: bool,
+    pub standby_renderer_ready: bool,
+    pub stealth_profile_active: bool,
+    pub native_engine_mode: u8,
+    pub passkey_support_mode: u8,
+    pub passkey_downgraded_by_system: bool,
+    pub webauthn_enabled: bool,
+    pub back_forward_cache_enabled: bool,
+    pub speculative_web_settings_enabled: bool,
+    pub attribution_privacy_disabled: bool,
+    pub offscreen_pre_raster_enabled: bool,
+    pub multi_profile_supported: bool,
+    pub has_set_origin_permission: bool,
+    pub is_debug_signed: bool,
+    pub is_default_browser_role_held: bool,
+}
+
+/// Per-tab renderer state published by the Android WebView adapter.
+pub struct KazviewTabState {
+    pub tab_id: u64,
+    pub profile_id: u8,
+    pub is_active: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub is_frozen: bool,
+    pub is_hibernated: bool,
+    pub progress_percent: u64,
+    pub scroll_x: u64,
+    pub scroll_y: u64,
+    pub history_entry_count: u64,
+    pub url: str,
+    pub title: str,
+}
+
+/// The Blood-owned snapshot of coordinator state. Android still owns native
+/// WebView handles, cookies, IndexedDB, permissions and actual page execution.
+pub struct KazviewCoordinatorState {
+    pub capabilities: KazviewCapabilities,
+    pub metrics: KazviewMetrics,
+    pub runtime: KazviewRuntimeState,
+    pub tabs: Vec<KazviewTabState>,
+    pub active_tab_id: u64,
+    pub tab_count: u64,
+    pub revision: u64,
+}
+
+priv fn kazview_configuration_is_safe(config: KazviewConfiguration) -> bool {
+    !config.file_access_enabled &&
+    !config.content_access_enabled &&
+    !config.file_access_from_file_urls_enabled &&
+    !config.universal_access_from_file_urls_enabled &&
+    config.mixed_content_never_allow &&
+    !config.service_worker_file_access &&
+    !config.service_worker_content_access &&
+    !config.service_worker_block_network_loads &&
+    !config.accept_third_party_cookies_by_default
+}
+
+
+/// Stable command IDs shared with KazviewBloodCoordinator.kt.
+pub const KAZVIEW_PROTOCOL_VERSION: u32 = 1u32
+pub const KAZVIEW_CMD_REFRESH_STATUS: u32 = 1001u32
+pub const KAZVIEW_CMD_WARM_UP: u32 = 1002u32
+pub const KAZVIEW_CMD_APPLY_PROFILE_OPTIMIZATIONS: u32 = 1003u32
+pub const KAZVIEW_CMD_PREPARE_STANDBY: u32 = 1004u32
+pub const KAZVIEW_CMD_EVICT_STANDBY: u32 = 1006u32
+pub const KAZVIEW_CMD_PRECONNECT: u32 = 1007u32
+pub const KAZVIEW_CMD_SCHEDULE_SPECULATIVE_LOAD: u32 = 1008u32
+pub const KAZVIEW_CMD_CANCEL_SPECULATIVE_WORK: u32 = 1009u32
+pub const KAZVIEW_CMD_CLEAR_SITE_DATA: u32 = 1010u32
+pub const KAZVIEW_CMD_OPEN_CUSTOM_TAB: u32 = 1011u32
+pub const KAZVIEW_CMD_PAUSE_TAB: u32 = 1012u32
+pub const KAZVIEW_CMD_RESUME_TAB: u32 = 1013u32
+pub const KAZVIEW_CMD_HIBERNATE_COLD_TABS: u32 = 1014u32
+pub const KAZVIEW_CMD_SAVE_TAB_STATE: u32 = 1015u32
+pub const KAZVIEW_CMD_DESTROY_TAB: u32 = 1016u32
+
+pub struct KazviewProtocolEnvelope {
+    pub protocol_version: u32,
+    pub tab_id: str,
+    pub profile_id: str,
+    pub privacy_mode: bool,
+    pub url: str,
+    pub reason: str,
+}
+
+pub fn kazview_protocol_envelope(tab_id: str, url: str) -> KazviewProtocolEnvelope {
+    KazviewProtocolEnvelope {
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        tab_id: tab_id.clone(),
+        profile_id: "default",
+        privacy_mode: false,
+        url: url.clone(),
+        reason: "Blood coordinator request",
+    }
+}
+
+/// Request payload consumed by the Android platform adapter. Command IDs above
+/// are the single protocol definition and match KazviewBloodCoordinator.kt.
+pub struct KazviewRequest {
+    pub command: u32,
+    pub tab_id: u64,
+    pub profile_id: u8,
+    pub privacy_mode: bool,
+    pub url: str,
+    pub reason: str,
+    pub limit: u64,
+}
+
+priv fn kazview_request(command: u32) -> KazviewRequest {
+    KazviewRequest {
+        command,
+        tab_id: 0u64,
+        profile_id: 0u8,
+        privacy_mode: false,
+        url: "",
+        reason: "",
+        limit: 0u64,
+    }
+}
+
+
+/// Backend-neutral rendering contract. Blood owns browser policy and
+/// navigation intent; a backend owns page execution, pixels and compositor
+/// surfaces. The only enabled backend is the Android Chromium WebView adapter.
+/// A native Blood renderer must not be selected until it passes the same
+/// navigation, lifecycle, snapshot and web-platform compatibility suite.
+pub const RENDERER_BACKEND_ANDROID_CHROMIUM: u8 = 1u8
+pub const RENDERER_BACKEND_NATIVE_BLOOD: u8 = 2u8
+
+@derive(Copy)
+pub struct RenderingBackendDescriptor {
+    pub backend_kind: u8,
+    pub protocol_version: u32,
+    pub supports_live_tabs: bool,
+    pub supports_snapshot_restore: bool,
+    pub supports_navigation_events: bool,
+    pub supports_surface_recreation: bool,
+}
+
+pub struct RenderingCommand {
+    pub request_id: u64,
+    pub session_id: u64,
+    pub tab_id: u64,
+    pub command_kind: u8,
+    pub url: str,
+    pub user_gesture: bool,
+}
+
+pub struct RenderingEvent {
+    pub request_id: u64,
+    pub session_id: u64,
+    pub tab_id: u64,
+    pub event_kind: u8,
+    pub progress_percent: u8,
+    pub succeeded: bool,
+    pub error_code: u32,
+    pub committed_url: str,
+}
+
+pub struct RenderingTabSnapshot {
+    pub tab_id: u64,
+    pub is_active: bool,
+    pub is_loading: bool,
+    pub can_go_back: bool,
+    pub can_go_forward: bool,
+    pub progress_percent: u8,
+    pub committed_url: str,
+    pub title: str,
+}
+
+/// Reject unsupported backends and malformed commands before dispatching them
+/// to the Android rendering adapter.
+priv fn rendering_backend_is_compatible(backend: RenderingBackendDescriptor) -> bool {
+    backend.protocol_version == KAZVIEW_PROTOCOL_VERSION
+        && backend.backend_kind == RENDERER_BACKEND_ANDROID_CHROMIUM
+        && backend.supports_live_tabs
+        && backend.supports_snapshot_restore
+        && backend.supports_navigation_events
+        && backend.supports_surface_recreation
+}
+
+priv fn rendering_command_is_valid(command: RenderingCommand) -> bool {
+    command.request_id != 0
+        && command.session_id != 0
+        && command.tab_id != 0
+        && command.command_kind >= 1u8
+        && command.command_kind <= 5u8
+        && command.url.len() <= 16384u64
+}
+
+priv fn rendering_event_matches_command(command: RenderingCommand, event: RenderingEvent) -> bool {
+    command.request_id == event.request_id
+        && command.session_id == event.session_id
+        && command.tab_id == event.tab_id
+}
+
+
+test "Chromium is the only selectable renderer until native Blood passes validation" {
+    let chromium = RenderingBackendDescriptor {
+        backend_kind: RENDERER_BACKEND_ANDROID_CHROMIUM,
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        supports_live_tabs: true,
+        supports_snapshot_restore: true,
+        supports_navigation_events: true,
+        supports_surface_recreation: true,
+    }
+    assert rendering_backend_is_compatible(chromium)
+
+    let native_blood = RenderingBackendDescriptor {
+        backend_kind: RENDERER_BACKEND_NATIVE_BLOOD,
+        protocol_version: KAZVIEW_PROTOCOL_VERSION,
+        supports_live_tabs: true,
+        supports_snapshot_restore: true,
+        supports_navigation_events: true,
+        supports_surface_recreation: true,
+    }
+    assert !rendering_backend_is_compatible(native_blood)
+}
+
+test "renderer commands require complete session and tab identity" {
+    let valid = RenderingCommand {
+        request_id: 1,
+        session_id: 2,
+        tab_id: 3,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    assert rendering_command_is_valid(valid)
+    let invalid = RenderingCommand {
+        request_id: 1,
+        session_id: 0,
+        tab_id: 3,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    assert !rendering_command_is_valid(invalid)
+}
+
+test "renderer events must match the originating command identity" {
+    let command = RenderingCommand {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 30,
+        command_kind: 1,
+        url: "https://kaspa.org",
+        user_gesture: true,
+    }
+    let matching = RenderingEvent {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 30,
+        event_kind: 1,
+        progress_percent: 100,
+        succeeded: true,
+        error_code: 0,
+        committed_url: "https://kaspa.org",
+    }
+    assert rendering_event_matches_command(command, matching)
+    let stale = RenderingEvent {
+        request_id: 10,
+        session_id: 20,
+        tab_id: 31,
+        event_kind: 1,
+        progress_percent: 100,
+        succeeded: true,
+        error_code: 0,
+        committed_url: "https://kaspa.org",
+    }
+    assert !rendering_event_matches_command(command, stale)
+}

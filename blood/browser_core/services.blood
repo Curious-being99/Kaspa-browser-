@@ -1,0 +1,578 @@
+namespace browser_core
+
+/// Blood-owned browser service boundary. Implementations decide what operation
+/// is permitted and produce typed requests. Platform adapters only execute
+/// these requests and return correlated results; they must not make policy.
+pub struct BrowserServicePolicy {
+    pub profile: ProfileState,
+    pub session_id: u64,
+    pub active_tab_id: u64,
+}
+
+/// Storage service entry point. Payload bytes are transported separately; the
+/// request carries identity, scope and bounded metadata.
+pub fn storage_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    operation_kind: u64,
+    store_kind: u64,
+    origin_id: u64,
+    key_id: u64,
+    payload_size: u64,
+) -> Option<StorageRequest> {
+    let request = StorageRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        operation_kind,
+        store_kind,
+        origin_id,
+        key_id,
+        payload_size,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_storage_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Validate a platform storage completion against the originating request.
+pub fn accept_storage_result(request: StorageRequest, result: StorageResult) -> bool {
+    valid_storage_request(request)
+        && valid_storage_result(result)
+        && request.identity.request_id == result.identity.request_id
+        && request.identity.session_id == result.identity.session_id
+        && request.identity.tab_id == result.identity.tab_id
+        && request.identity.sequence == result.identity.sequence
+}
+
+/// Cookie service policy is evaluated in Blood before the platform adapter
+/// accesses the browser cookie store.
+pub fn cookie_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    origin_id: u64,
+    operation_kind: u64,
+    value_size: u64,
+) -> Option<CookieRequest> {
+    let request = CookieRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        origin_id,
+        operation_kind,
+        value_size,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_cookie_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// History service policy prevents private-profile writes before the Room
+/// adapter is called. Private profiles may query only their session context.
+pub fn history_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    operation_kind: u64,
+    entry_id: u64,
+) -> Option<HistoryRequest> {
+    let request = HistoryRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        operation_kind,
+        entry_id,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile) || !valid_history_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Resource lifecycle decisions originate in Blood; Android owns only the
+/// actual native allocation/release operation.
+pub fn resource_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    resource_id: u64,
+    operation_kind: u64,
+    estimated_bytes: u64,
+    priority: u64,
+) -> Option<BrowserResourceRequest> {
+    let request = BrowserResourceRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        resource_id,
+        operation_kind,
+        estimated_bytes,
+        priority,
+    }
+    if !valid_profile_state(policy.profile) || !valid_browser_resource_request(request) {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Network service policy creates a request only for a valid profile and
+/// disallows credential forwarding from private profiles.
+pub fn network_operation(
+    policy: BrowserServicePolicy,
+    request_id: u64,
+    sequence: u64,
+    origin_id: u64,
+    resource_id: u64,
+    method_kind: u64,
+    body_size: u64,
+    allow_credentials: bool,
+) -> Option<BrowserNetworkRequest> {
+    let request = BrowserNetworkRequest {
+        identity: RequestIdentity {
+            request_id,
+            session_id: policy.session_id,
+            tab_id: policy.active_tab_id,
+            sequence,
+        },
+        origin_id,
+        resource_id,
+        method_kind,
+        body_size,
+        allow_credentials,
+        private_profile: policy.profile.is_private,
+    }
+    if !valid_profile_state(policy.profile)
+        || !valid_browser_network_request(request)
+        || (policy.profile.is_private && allow_credentials)
+    {
+        .None
+    } else {
+        .Some(request)
+    }
+}
+
+/// Correlate a service completion before its result can update Blood state.
+pub fn service_result_matches(identity: RequestIdentity, result: RequestIdentity) -> bool {
+    valid_request_identity(identity)
+        && valid_request_identity(result)
+        && identity.request_id == result.request_id
+        && identity.session_id == result.session_id
+        && identity.tab_id == result.tab_id
+        && identity.sequence == result.sequence
+}
+
+test "history service blocks durable private-profile operations" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert history_operation(policy, 1, 1, 2, 0).is_some()
+    assert history_operation(policy, 2, 2, 1, 0).is_none()
+    assert history_operation(policy, 3, 3, 3, 4).is_none()
+}
+
+test "cookie service rejects private profile mutations" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert cookie_operation(policy, 1, 1, 44, 1, 0).is_some()
+    assert cookie_operation(policy, 2, 2, 44, 2, 12).is_none()
+    assert cookie_operation(policy, 3, 3, 44, 4, 0).is_none()
+}
+
+test "network service rejects private credential forwarding" {
+    let private_profile = ProfileState {
+        profile_id: 2,
+        is_private: true,
+        is_locked: false,
+        allow_persistent_storage: false,
+        allow_history: false,
+        allow_downloads: false,
+    }
+    let policy = BrowserServicePolicy {
+        profile: private_profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert network_operation(policy, 1, 1, 44, 55, 1, 0, false).is_some()
+    assert network_operation(policy, 2, 2, 44, 55, 1, 0, true).is_none()
+}
+
+test "resource service requires stable resource and request identity" {
+    let profile = ProfileState {
+        profile_id: 1,
+        is_private: false,
+        is_locked: false,
+        allow_persistent_storage: true,
+        allow_history: true,
+        allow_downloads: true,
+    }
+    let policy = BrowserServicePolicy {
+        profile,
+        session_id: 7,
+        active_tab_id: 9,
+    }
+    assert resource_operation(policy, 1, 1, 55, 1, 1024, 2).is_some()
+    assert resource_operation(policy, 2, 2, 0, 1, 1024, 2).is_none()
+    assert resource_operation(policy, 3, 3, 55, 1, 1024, 4).is_none()
+}
+
+test "service results must match request session tab and sequence" {
+    let expected = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 9,
+        sequence: 12,
+    }
+    let matching = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 9,
+        sequence: 12,
+    }
+    let stale_tab = RequestIdentity {
+        request_id: 4,
+        session_id: 7,
+        tab_id: 10,
+        sequence: 12,
+    }
+    assert service_result_matches(expected, matching)
+    assert !service_result_matches(expected, stale_tab)
+}
+
+/// One outstanding operation per service domain. Request IDs come from one
+/// monotonic allocator, while each service retains its own pending identity.
+/// Zero request_id means that service has no outstanding operation.
+@derive(Copy)
+pub struct BrowserServiceLedger {
+    pub next_request_id: u64,
+    pub storage_pending: RequestIdentity,
+    pub history_pending: RequestIdentity,
+    pub cookie_pending: RequestIdentity,
+    pub network_pending: RequestIdentity,
+    pub resource_pending: RequestIdentity,
+}
+
+pub fn initial_service_ledger() -> BrowserServiceLedger {
+    BrowserServiceLedger {
+        next_request_id: 1,
+        storage_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        history_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        cookie_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        network_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+        resource_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+    }
+}
+
+pub fn allocate_service_identity(
+    ledger: BrowserServiceLedger,
+    session_id: u64,
+    tab_id: u64,
+    sequence: u64,
+) -> (BrowserServiceLedger, RequestIdentity) {
+    let identity = RequestIdentity {
+        request_id: ledger.next_request_id,
+        session_id,
+        tab_id,
+        sequence,
+    }
+    let updated = BrowserServiceLedger {
+        next_request_id: ledger.next_request_id + 1,
+        storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending,
+        cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending,
+        resource_pending: ledger.resource_pending,
+    }
+    (updated, identity)
+}
+
+pub fn begin_storage(
+    ledger: BrowserServiceLedger,
+    identity: RequestIdentity,
+) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.storage_pending.request_id != 0 {
+        .None
+    } else {
+        .Some(BrowserServiceLedger {
+            next_request_id: ledger.next_request_id,
+            storage_pending: identity,
+            history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending,
+            network_pending: ledger.network_pending,
+            resource_pending: ledger.resource_pending,
+        })
+    }
+}
+
+pub fn begin_history(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.history_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: identity, cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_cookie(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.cookie_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: identity,
+        network_pending: ledger.network_pending, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_network(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.network_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+        network_pending: identity, resource_pending: ledger.resource_pending,
+    }) }
+}
+
+pub fn begin_resource(ledger: BrowserServiceLedger, identity: RequestIdentity) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) || ledger.resource_pending.request_id != 0 { .None }
+    else { .Some(BrowserServiceLedger {
+        next_request_id: ledger.next_request_id, storage_pending: ledger.storage_pending,
+        history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+        network_pending: ledger.network_pending, resource_pending: identity,
+    }) }
+}
+
+/// A completion is accepted only for the exact pending identity in its own
+/// service domain. A stale or cross-service completion leaves the ledger intact.
+pub fn accept_service_completion(
+    ledger: BrowserServiceLedger,
+    service_kind: u64,
+    identity: RequestIdentity,
+) -> Option<BrowserServiceLedger> {
+    if !valid_request_identity(identity) { .None }
+    else if service_kind == 1 && service_result_matches(ledger.storage_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            history_pending: ledger.history_pending, cookie_pending: ledger.cookie_pending,
+            network_pending: ledger.network_pending, resource_pending: ledger.resource_pending })
+    } else if service_kind == 2 && service_result_matches(ledger.history_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending,
+            history_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            cookie_pending: ledger.cookie_pending, network_pending: ledger.network_pending,
+            resource_pending: ledger.resource_pending })
+    } else if service_kind == 3 && service_result_matches(ledger.cookie_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            network_pending: ledger.network_pending, resource_pending: ledger.resource_pending })
+    } else if service_kind == 4 && service_result_matches(ledger.network_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending,
+            network_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 },
+            resource_pending: ledger.resource_pending })
+    } else if service_kind == 5 && service_result_matches(ledger.resource_pending, identity) {
+        .Some(BrowserServiceLedger { next_request_id: ledger.next_request_id,
+            storage_pending: ledger.storage_pending, history_pending: ledger.history_pending,
+            cookie_pending: ledger.cookie_pending, network_pending: ledger.network_pending,
+            resource_pending: RequestIdentity { request_id: 0, session_id: 0, tab_id: 0, sequence: 0 } })
+    } else { .None }
+}
+
+test "service ledger allocates unique identities and tracks independent services" {
+    let ledger = initial_service_ledger()
+    let (allocated, first) = allocate_service_identity(ledger, 7, 9, 1)
+    let (allocated, second) = allocate_service_identity(allocated, 7, 9, 2)
+    assert first.request_id != second.request_id
+    let with_storage = begin_storage(allocated, first) ?? initial_service_ledger()
+    let with_cookie = begin_cookie(with_storage, second) ?? initial_service_ledger()
+    assert with_cookie.storage_pending.request_id == first.request_id
+    assert with_cookie.cookie_pending.request_id == second.request_id
+}
+
+test "service ledger rejects stale and cross-domain completions" {
+    let ledger = initial_service_ledger()
+    let (ledger, identity) = allocate_service_identity(ledger, 7, 9, 1)
+    let pending = begin_storage(ledger, identity) ?? initial_service_ledger()
+    let wrong = RequestIdentity { request_id: identity.request_id, session_id: 7, tab_id: 10, sequence: 1 }
+    assert accept_service_completion(pending, 1, wrong).is_none()
+    assert accept_service_completion(pending, 2, identity).is_none()
+    let completed = accept_service_completion(pending, 1, identity) ?? pending
+    assert completed.storage_pending.request_id == 0
+}
+
+
+/// Typed completion envelope returned by the Android capability adapter.
+/// service_kind: 1 storage, 2 history, 3 cookies, 4 networking, 5 resources.
+@derive(Copy)
+pub struct BrowserServiceCompletion {
+    pub service_kind: u64,
+    pub identity: RequestIdentity,
+    pub succeeded: bool,
+    pub error_code: u64,
+    pub payload_size: u64,
+}
+
+/// Browser service state changes only after a successful, exact completion.
+/// A failed but correctly correlated completion releases its pending slot but
+/// never advances the browser-data revision.
+@derive(Copy)
+pub struct BrowserServiceState {
+    pub ledger: BrowserServiceLedger,
+    pub data_revision: u64,
+    pub last_successful_request_id: u64,
+}
+
+pub fn initial_browser_service_state() -> BrowserServiceState {
+    BrowserServiceState {
+        ledger: initial_service_ledger(),
+        data_revision: 0,
+        last_successful_request_id: 0,
+    }
+}
+
+pub fn valid_service_completion(completion: BrowserServiceCompletion) -> bool {
+    completion.service_kind >= 1
+        && completion.service_kind <= 5
+        && valid_request_identity(completion.identity)
+        && (completion.succeeded == (completion.error_code == 0))
+}
+
+/// Stale, duplicate, malformed and cross-domain completions return the
+/// original state. A valid failure clears only its own pending request.
+pub fn service_completion_received(
+    state: BrowserServiceState,
+    completion: BrowserServiceCompletion,
+) -> BrowserServiceState {
+    if !valid_service_completion(completion) {
+        state
+    } else {
+        match accept_service_completion(state.ledger, completion.service_kind, completion.identity) {
+            .Some(ledger) => BrowserServiceState {
+                ledger,
+                data_revision: if completion.succeeded { state.data_revision + 1 } else { state.data_revision },
+                last_successful_request_id: if completion.succeeded {
+                    completion.identity.request_id
+                } else {
+                    state.last_successful_request_id
+                },
+            },
+            .None => state,
+        }
+    }
+}
+
+test "stale service completion cannot mutate browser service state" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_storage(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let stale = BrowserServiceCompletion {
+        service_kind: 1,
+        identity: RequestIdentity { request_id: identity.request_id + 1, session_id: 7, tab_id: 9, sequence: 1 },
+        succeeded: true,
+        error_code: 0,
+        payload_size: 8,
+    }
+    let after = service_completion_received(state, stale)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.storage_pending.request_id == identity.request_id
+}
+
+test "duplicate service completion cannot mutate browser service state twice" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_history(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let completion = BrowserServiceCompletion {
+        service_kind: 2, identity, succeeded: true, error_code: 0, payload_size: 0,
+    }
+    let once = service_completion_received(state, completion)
+    let twice = service_completion_received(once, completion)
+    assert once.data_revision == 5
+    assert twice.data_revision == once.data_revision
+    assert twice.last_successful_request_id == once.last_successful_request_id
+}
+
+test "mismatched service completion cannot clear another service pending request" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_cookie(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let wrong_domain = BrowserServiceCompletion {
+        service_kind: 4, identity, succeeded: true, error_code: 0, payload_size: 0,
+    }
+    let after = service_completion_received(state, wrong_domain)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.cookie_pending.request_id == identity.request_id
+    assert after.ledger.network_pending.request_id == 0
+}
+
+test "failed service completion clears only its pending slot without changing browser data" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_resource(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let failed = BrowserServiceCompletion {
+        service_kind: 5, identity, succeeded: false, error_code: 17, payload_size: 0,
+    }
+    let after = service_completion_received(state, failed)
+    assert after.data_revision == state.data_revision
+    assert after.last_successful_request_id == state.last_successful_request_id
+    assert after.ledger.resource_pending.request_id == 0
+}
+
+test "malformed failed completion cannot release a pending request" {
+    let initial = initial_browser_service_state()
+    let (allocated, identity) = allocate_service_identity(initial.ledger, 7, 9, 1)
+    let pending = begin_network(allocated, identity) ?? initial.ledger
+    let state = BrowserServiceState { ledger: pending, data_revision: 4, last_successful_request_id: 2 }
+    let malformed = BrowserServiceCompletion {
+        service_kind: 4, identity, succeeded: false, error_code: 0, payload_size: 0,
+    }
+    let after = service_completion_received(state, malformed)
+    assert after.data_revision == state.data_revision
+    assert after.ledger.network_pending.request_id == identity.request_id
+}

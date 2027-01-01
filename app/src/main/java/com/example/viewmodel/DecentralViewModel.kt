@@ -1235,43 +1235,108 @@ class DecentralViewModel(
         }
     }
 
+    /**
+     * Coordinator entry point for cold-tab hibernation.
+     *
+     * Capture is performed on Android's WebView thread. All tab rows are then
+     * updated in one Room transaction. Only after that transaction commits do
+     * we destroy the captured WebViews. A failed capture or DB write leaves
+     * every original WebView alive.
+     */
+    /** Queue a Blood-requested hibernation on the ViewModel-owned scope. */
+    fun requestColdTabHibernation(
+        maxLiveWebViews: Int = 6,
+        onComplete: (Boolean) -> Unit
+    ) {
+        viewModelScope.launch {
+            val result = runCatching {
+                hibernateColdTabsFromCoordinator(maxLiveWebViews)
+            }
+            result.onFailure {
+                android.util.Log.w("DecentralViewModel", "Coordinator hibernation failed: ${it.message}")
+            }
+            onComplete(result.getOrNull()?.let { it >= 0 } ?: false)
+        }
+    }
+
+    suspend fun hibernateColdTabsFromCoordinator(maxLiveWebViews: Int = 6): Int {
+        val activeId = _activeTabId.value
+        val snapshots = withContext(Dispatchers.Main.immediate) {
+            webViewTabManager.captureColdTabsForHibernation(
+                activeTabId = activeId,
+                maxLiveWebViews = maxLiveWebViews
+            )
+        }
+        if (snapshots.isEmpty()) return 0
+
+        val committed = try {
+            withContext(Dispatchers.IO) {
+                database.withTransaction {
+                    val updates = snapshots.map { snapshot ->
+                        val bytes = BrowserTabWebViewManager.bundleToByteArray(snapshot.bundle)
+                            ?: throw IllegalStateException("Could not serialize WebView state for tab ${snapshot.tabId}")
+                        val existing = database.browserTabDao().getTabById(snapshot.tabId)
+                            ?: throw IllegalStateException("Tab disappeared during hibernation: ${snapshot.tabId}")
+                        existing.copy(
+                            webViewState = bytes,
+                            scrollX = snapshot.scroll?.first ?: existing.scrollX,
+                            scrollY = snapshot.scroll?.second ?: existing.scrollY,
+                            historyJson = snapshot.historyJson.takeIf { it != "[]" } ?: existing.historyJson,
+                            isSuspended = true
+                        )
+                    }
+                    database.browserTabDao().insertAll(updates)
+                }
+            }
+            true
+        } catch (failure: Throwable) {
+            android.util.Log.w(
+                "DecentralViewModel",
+                "Cold-tab state transaction failed; WebViews retained: ${failure.message}"
+            )
+            false
+        }
+        if (!committed) return -1
+
+        val destroyed = withContext(Dispatchers.Main.immediate) {
+            webViewTabManager.completeColdTabHibernation(
+                snapshots = snapshots,
+                activeTabId = _activeTabId.value
+            )
+        }
+        // If a captured tab became active while Room was committing, keep its
+        // live WebView and clear the stale suspended marker from that row.
+        if (destroyed < snapshots.size) {
+            val retainedIds = snapshots.map { it.tabId }.filter { webViewTabManager.hasWebView(it) }
+            if (retainedIds.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    database.withTransaction {
+                        retainedIds.forEach { id ->
+                            val row = database.browserTabDao().getTabById(id) ?: return@forEach
+                            if (row.isSuspended) database.browserTabDao().insert(row.copy(isSuspended = false))
+                        }
+                    }
+                }
+            }
+        }
+        return destroyed
+    }
+
     fun trimMemoryUnderPressure(level: Int) {
         val appContext = getApplication<android.app.Application>()
         com.example.engine.BrowserEngineManager.trimMemory(level, appContext)
         if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            val activeId = _activeTabId.value
+            val targetLiveViews = if (
+                level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            ) 1 else 2
             viewModelScope.launch {
-                try {
-                    val hibernatedRecords = mutableListOf<Triple<String, ByteArray?, Pair<Int, Int>?>>()
-                    val hibernatedHistories = mutableMapOf<String, String>()
-                    webViewTabManager.hibernateColdTabsIfNeeded(
-                        activeTabId = activeId,
-                        maxLiveWebViews = if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) 1 else 2
-                    ) { coldId, bundle, scroll, historyJson ->
-                        val bytes = BrowserTabWebViewManager.bundleToByteArray(bundle)
-                        hibernatedRecords.add(Triple(coldId, bytes, scroll))
-                        if (historyJson != "[]") {
-                            hibernatedHistories[coldId] = historyJson
-                        }
+                runCatching { hibernateColdTabsFromCoordinator(targetLiveViews) }
+                    .onFailure {
+                        android.util.Log.w(
+                            "DecentralViewModel",
+                            "Transactional memory-pressure hibernation failed: ${it.message}"
+                        )
                     }
-                    if (hibernatedRecords.isNotEmpty()) {
-                        withContext(Dispatchers.IO) {
-                            hibernatedRecords.forEach { (coldId, bytes, scroll) ->
-                                val coldTab = database.browserTabDao().getTabById(coldId) ?: return@forEach
-                                database.browserTabDao().insert(
-                                    coldTab.copy(
-                                        webViewState = bytes ?: coldTab.webViewState,
-                                        scrollX = scroll?.first ?: coldTab.scrollX,
-                                        scrollY = scroll?.second ?: coldTab.scrollY,
-                                        historyJson = hibernatedHistories[coldId] ?: coldTab.historyJson
-                                    )
-                                )
-                            }
-                        }
-                    }
-                } catch (t: Throwable) {
-                    android.util.Log.w("DecentralViewModel", "trimMemoryUnderPressure notice: ${t.message}")
-                }
             }
         }
     }
@@ -1333,31 +1398,10 @@ class DecentralViewModel(
                 savedStateHandle["active_tab_id"] = id
                 savedStateHandle["active_tab_url"] = tab.url
                 savedStateHandle["active_tab_title"] = tab.title
-                database.browserTabDao().insert(tab.copy(lastAccessed = System.currentTimeMillis()))
-                val hibernatedRecords = mutableListOf<Triple<String, ByteArray?, Pair<Int, Int>?>>()
-                val hibernatedHistories = mutableMapOf<String, String>()
-                webViewTabManager.hibernateColdTabsIfNeeded(activeTabId = id, maxLiveWebViews = 6) { coldId, bundle, scroll, historyJson ->
-                    val bytes = BrowserTabWebViewManager.bundleToByteArray(bundle)
-                    hibernatedRecords.add(Triple(coldId, bytes, scroll))
-                    if (historyJson != "[]") {
-                        hibernatedHistories[coldId] = historyJson
-                    }
-                }
-                if (hibernatedRecords.isNotEmpty()) {
-                    withContext(Dispatchers.IO) {
-                        hibernatedRecords.forEach { (coldId, bytes, scroll) ->
-                            val coldTab = database.browserTabDao().getTabById(coldId) ?: return@forEach
-                            database.browserTabDao().insert(
-                                coldTab.copy(
-                                    webViewState = bytes ?: coldTab.webViewState,
-                                    scrollX = scroll?.first ?: coldTab.scrollX,
-                                    scrollY = scroll?.second ?: coldTab.scrollY,
-                                    historyJson = hibernatedHistories[coldId] ?: coldTab.historyJson
-                                )
-                            )
-                        }
-                    }
-                }
+                database.browserTabDao().insert(tab.copy(lastAccessed = System.currentTimeMillis(), isSuspended = false))
+                // Persist first, then release cold WebViews. The helper commits
+                // all captured states atomically before any renderer is destroyed.
+                hibernateColdTabsFromCoordinator(maxLiveWebViews = 6)
                 if (cachedTab == null) {
                     if (tab.url.isBlank()) {
                         resetToHome()

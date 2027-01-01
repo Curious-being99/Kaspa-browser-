@@ -833,6 +833,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
         viewModel.webViewTabManager.activateTab(tabId)
         val tabWv = viewModel.webViewTabManager.getWebView(tabId)
         val tabUrl = tabWv?.url
+        // Publish only committed WebView state; never overwrite an address
+        // currently being edited in the Compose toolbar.
         val tabProg = tabWv?.progress ?: 0
         if (tabWv != null && com.example.util.ToolbarProgressTracker.isTrackableUrl(tabUrl)) {
             if (tabProg in 1..99) {
@@ -1196,6 +1198,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     }
 
     val pinnedContents by viewModel.pinnedContents.collectAsState()
+    val bloodNewsItems by viewModel.newsFeedItems.collectAsState()
+    val bloodNewsRefreshing by viewModel.isNewsRefreshing.collectAsState()
 
     val blockTrackers by viewModel.blockTrackers.collectAsState()
     val enableDownloads by viewModel.enableDownloads.collectAsState()
@@ -1298,6 +1302,176 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
     var showSecuritySheet by remember { mutableStateOf(false) }
     var showInstallSheet by remember { mutableStateOf(false) }
+
+    // Keep the native callback reading the latest Compose address text even
+    // though the native Blood view itself is remembered across recompositions.
+    val latestBloodAddress = androidx.compose.runtime.rememberUpdatedState(textFieldValue.text)
+    val latestBloodActiveTabId = androidx.compose.runtime.rememberUpdatedState(activeTabId)
+    val bloodGoHost = remember(context) {
+        if (com.example.BuildConfig.BLOOD_GO_CONTROL_ENABLED) {
+            com.example.blood.BloodBrowserHostView.createOrNull(context) { command, payload ->
+                when (command) {
+                    com.example.blood.BloodBrowserHostView.COMMAND_NAVIGATE -> {
+                        // Forward the raw text unchanged. The existing ViewModel
+                        // owns URL/search resolution and special browser commands.
+                        val submitted = payload.ifBlank { latestBloodAddress.value }
+                        if (submitted.isNotBlank()) {
+                            isInputFocused = false
+                            focusManager.clearFocus()
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(submitted)
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BACK -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoBack() == true) activeWebView.goBack()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FORWARD -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        if (activeWebView?.canGoForward() == true) activeWebView.goForward()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_RELOAD -> {
+                        val activeWebView = activeTabId?.let { viewModel.webViewTabManager.getWebView(it) }
+                        activeWebView?.reload()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NEW_TAB -> {
+                        isInputFocused = false
+                        focusManager.clearFocus()
+                        viewModel.createNewTab()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_WALLET -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.KASPA_WALLET)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_AGENT -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BOOKMARKS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_FIND_PAGE -> {
+                        showFindInPage = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DEV_CONSOLE -> {
+                        showProviderDiagnostics = true
+                        refreshProviderDiagnostics()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DESKTOP_SITE -> {
+                        applyDesktopModeAndReload(!desktopModeEnabled)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_READER_MODE -> {
+                        toggleReaderMode()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_SHARE_PAGE -> {
+                        val shareUrl = activeTabId?.let { viewModel.webViewTabManager.getWebView(it)?.url }.orEmpty()
+                        if (shareUrl.isNotBlank()) {
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, shareUrl)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Share URL"))
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_ADD_TO_DEVICE -> {
+                        showInstallSheet = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_TRANSLATE_PAGE -> {
+                        showTranslateBar = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_CUSTOMIZE_BACKGROUND -> {
+                        showThemeDialog = true
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OFFLINE_GAMES -> {
+                        viewModel.onUserSubmitUrl("kaspa://offline-game")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_NETWORK_RADAR -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.MESH_RADAR)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_SETTINGS -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_HISTORY -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.LIBRARY)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSWORDS -> {
+                        viewModel.setShowPasswordVaultSheet(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_PASSKEY_DIAGNOSTICS -> {
+                        viewModel.setShowWebAuthnRpIdDialog(true)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_UPDATE -> {
+                        viewModel.setTab(com.example.viewmodel.AppTab.TRAFFIC_AUDIT)
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_HOME_QR -> {
+                        viewModel.setStatusMessage("QR scanner is not available yet")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_REFRESH_NEWS -> {
+                        viewModel.refreshNewsFeeds()
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_OPEN_NEWS -> {
+                        if (payload.isNotBlank()) {
+                            viewSourceMode = false
+                            viewModel.onUserSubmitUrl(payload)
+                        }
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ORG -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.org")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_BRAID -> {
+                        viewModel.onUserSubmitUrl("https://app.braidswap.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_COM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_STREAM -> {
+                        viewModel.onUserSubmitUrl("https://kaspa.stream")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_IGRALABS -> {
+                        viewModel.onUserSubmitUrl("https://igralabs.com")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPAD -> {
+                        viewModel.onUserSubmitUrl("https://kaskad.live")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KACHAT -> {
+                        viewModel.onUserSubmitUrl("https://kachat.app/home/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPLAY -> {
+                        viewModel.onUserSubmitUrl("https://kasplay.fun/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_DOTK -> {
+                        viewModel.onUserSubmitUrl("https://dotk.name/")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASMAP -> {
+                        viewModel.onUserSubmitUrl("https://kasmap.org")
+                    }
+                    com.example.blood.BloodBrowserHostView.COMMAND_KASPA_ROCKET -> {
+                        viewModel.onUserSubmitUrl("https://kasparocket.fun")
+                    }
+                }
+            }?.also { host ->
+                host.attachKazviewCoordinator(
+                    viewModel.webViewTabManager,
+                    { latestBloodActiveTabId.value },
+                    { complete -> viewModel.requestColdTabHibernation(onComplete = complete) }
+                )
+            }
+        } else null
+    }
+
+
+    // Publish the current committed URL after the Blood host has been created.
+    LaunchedEffect(activeTabId) {
+        val tabId = activeTabId ?: return@LaunchedEffect
+        val tabUrl = viewModel.webViewTabManager.getWebView(tabId)?.url
+        if (!isInputFocused) bloodGoHost?.publishBrowserUrl(tabUrl.orEmpty())
+    }
+
+    LaunchedEffect(activeTabId, webViewInstance, urlInput, isWebLoading) {
+        bloodGoHost?.publishKazviewState()
+    }
     var showProtocolMenu by remember { mutableStateOf(false) }
 
     var accountDialogInitialTab by remember { mutableStateOf(0) }
@@ -1633,103 +1807,141 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                Box(
-                                    modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterStart
-                                ) {
-                                    if (textFieldValue.text.isEmpty()) {
-                                        Text(
-                                            text = "Search or type URL",
-                                            color = TextMuted,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = textFieldValue,
-                                        onValueChange = { newValue ->
-                                            textFieldValue = newValue
-                                            if (urlInput != newValue.text) {
-                                                viewModel.setUrlInput(newValue.text)
-                                            }
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(urlFocusRequester)
-                                            .onFocusChanged { focusState ->
-                                                if (focusState.isFocused) {
-                                                    isInputFocused = true
+                                if (bloodGoHost == null) {
+                                    Box(
+                                        modifier = Modifier.weight(1f),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (textFieldValue.text.isEmpty()) {
+                                            Text(
+                                                text = "Search or type URL",
+                                                color = TextMuted,
+                                                fontSize = 14.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = textFieldValue,
+                                            onValueChange = { newValue ->
+                                                textFieldValue = newValue
+                                                if (urlInput != newValue.text) {
+                                                    viewModel.setUrlInput(newValue.text)
                                                 }
-                                            }
-                                            .onKeyEvent { keyEvent ->
-                                                if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
-                                                    keyEvent.type == KeyEventType.KeyUp) {
-                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via Enter key: input='${textFieldValue.text}'")
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .focusRequester(urlFocusRequester)
+                                                .onFocusChanged { focusState ->
+                                                    if (focusState.isFocused) {
+                                                        isInputFocused = true
+                                                    }
+                                                }
+                                                .onKeyEvent { keyEvent ->
+                                                    if ((keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                                        keyEvent.type == KeyEventType.KeyUp) {
+                                                        android.util.Log.d("BrowserGateway", "Search-submit handler invoked via Enter key: input='${textFieldValue.text}'")
+                                                        isInputFocused = false
+                                                        focusManager.clearFocus()
+                                                        viewSourceMode = false
+                                                        val input = textFieldValue.text.trim()
+                                                        if (input.isNotBlank()) {
+                                                            viewModel.onUserSubmitUrl(input)
+                                                        }
+                                                        android.util.Log.d("BrowserGateway", "Search-submit handler finished via Enter key")
+                                                        true
+                                                    } else {
+                                                        false
+                                                    }
+                                                }
+                                                .testTag("url_input_field"),
+                                            singleLine = true,
+                                            cursorBrush = SolidColor(if (isKaspaAddress) KaspaTea else ElectricCyan),
+                                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                                            keyboardActions = KeyboardActions(
+                                                onGo = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onGo: input='${textFieldValue.text}'")
                                                     isInputFocused = false
                                                     focusManager.clearFocus()
                                                     viewSourceMode = false
                                                     val input = textFieldValue.text.trim()
-                                                    if (input.isNotBlank()) {
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
                                                         viewModel.onUserSubmitUrl(input)
                                                     }
-                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via Enter key")
-                                                    true
-                                                } else {
-                                                    false
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onGo")
+                                                },
+                                                onSearch = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onSearch: input='${textFieldValue.text}'")
+                                                    isInputFocused = false
+                                                    focusManager.clearFocus()
+                                                    viewSourceMode = false
+                                                    val input = textFieldValue.text.trim()
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
+                                                        viewModel.onUserSubmitUrl(input)
+                                                    }
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onSearch")
+                                                },
+                                                onDone = {
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onDone: input='${textFieldValue.text}'")
+                                                    isInputFocused = false
+                                                    focusManager.clearFocus()
+                                                    viewSourceMode = false
+                                                    val input = textFieldValue.text.trim()
+                                                    if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
+                                                        viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                                    } else if (input.isNotBlank()) {
+                                                        viewModel.onUserSubmitUrl(input)
+                                                    }
+                                                    android.util.Log.d("BrowserGateway", "Search-submit handler finished via onDone")
                                                 }
-                                            }
-                                            .testTag("url_input_field"),
-                                        singleLine = true,
-                                        cursorBrush = SolidColor(if (isKaspaAddress) KaspaTea else ElectricCyan),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                                        keyboardActions = KeyboardActions(
-                                            onGo = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onGo: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onGo")
-                                            },
-                                            onSearch = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onSearch: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onSearch")
-                                            },
-                                            onDone = {
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler invoked via onDone: input='${textFieldValue.text}'")
-                                                isInputFocused = false
-                                                focusManager.clearFocus()
-                                                viewSourceMode = false
-                                                val input = textFieldValue.text.trim()
-                                                if (input == "/" || input.equals("/agent", ignoreCase = true) || input.equals("/ai", ignoreCase = true) || input.startsWith("/si", ignoreCase = true) || input.equals("agent", ignoreCase = true)) {
-                                                    viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
-                                                } else if (input.isNotBlank()) {
-                                                    viewModel.onUserSubmitUrl(input)
-                                                }
-                                                android.util.Log.d("BrowserGateway", "Search-submit handler finished via onDone")
-                                            }
-                                        ),
-                                        textStyle = TextStyle(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 14.sp,
-                                            color = TextPrimary
+                                            ),
+                                            textStyle = TextStyle(
+                                                fontFamily = FontFamily.SansSerif,
+                                                fontSize = 14.sp,
+                                                color = TextPrimary
+                                            )
                                         )
+                                    }
+                                }
+
+                                if (bloodGoHost != null) {
+                                    AndroidView(
+                                        factory = { bloodGoHost },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(40.dp)
+                                            .testTag("blood_browser_chrome")
                                     )
+                                } else {
+                                    // Exact Kotlin fallback while Blood is unavailable or disabled.
+                                    IconButton(
+                                        onClick = {
+                                            val input = textFieldValue.text.trim()
+                                            if (input == "/" || input.equals("/agent", ignoreCase = true) ||
+                                                input.equals("/ai", ignoreCase = true) ||
+                                                input.startsWith("/si", ignoreCase = true) ||
+                                                input.equals("agent", ignoreCase = true)
+                                            ) {
+                                                isInputFocused = false
+                                                focusManager.clearFocus()
+                                                viewModel.setTab(com.example.viewmodel.AppTab.SI_AGENT)
+                                            } else if (input.isNotBlank()) {
+                                                isInputFocused = false
+                                                focusManager.clearFocus()
+                                                viewSourceMode = false
+                                                viewModel.onUserSubmitUrl(input)
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .size(width = 48.dp, height = 40.dp)
+                                            .testTag("kotlin_go_fallback")
+                                    ) {
+                                        Text("Go", color = TextPrimary, fontSize = 13.sp)
+                                    }
                                 }
 
                                 if (textFieldValue.text.isNotEmpty()) {
@@ -2599,7 +2811,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                     hasUpdateAvailable = updateStatus is com.example.model.UpdateStatus.Available,
                     onOpenTabSwitcher = { showTabSwitcher = true },
                     tabCount = tabs.size.coerceAtLeast(1)
-                )
+                ).also {
+                    bloodGoHost?.publishNewsItems(bloodNewsItems)
+                }
             } else if (isOfflineArcade) {
                 androidx.compose.runtime.DisposableEffect(Unit) {
                     if (!backgroundPlaybackEnabled) {
@@ -2987,6 +3201,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                 }
                                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
                                     val viewUrl = view?.url
+                                    if (view != null && view === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                        bloodGoHost?.publishBrowserUrl(viewUrl.orEmpty())
+                                    }
                                     val pendingTarget = progressTracker.state.value.activeUrl ?: currentResource?.url
                                     if (newProgress >= 100) {
                                         val completed = progressTracker.finishNavigationIfMatches(
@@ -3189,6 +3406,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                             override fun onPageStarted(wv: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                                 super.onPageStarted(wv, url, favicon)
+                                                if (wv != null && wv === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                                    bloodGoHost?.publishBrowserUrl(url ?: wv.url.orEmpty())
+                                                }
                                                 if (wv != null) {
                                                     if (url != null) {
                                                         com.example.util.KaspaWebViewConfigurator.checkAndConfigureForUrl(wv, url)
@@ -3581,6 +3801,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
 
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     val curUrl = view?.url
+                                    if (view != null && view === activeTabId?.let { viewModel.webViewTabManager.getWebView(it) } && !isInputFocused) {
+                                        bloodGoHost?.publishBrowserUrl(curUrl.orEmpty())
+                                    }
                                     val curProg = view?.progress ?: 100
                                     val isBlankWhileTrackable = !com.example.util.ToolbarProgressTracker.isTrackableUrl(url) &&
                                         (com.example.util.ToolbarProgressTracker.isTrackableUrl(currentResource?.url) ||
