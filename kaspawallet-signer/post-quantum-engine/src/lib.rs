@@ -7,6 +7,8 @@
 #![forbid(unsafe_code)]
 
 pub mod hash;
+pub mod hybrid;
+pub mod key_storage;
 pub mod slh_dsa;
 
 pub use slh_dsa::{SigningKey, VerifyingKey};
