@@ -8,8 +8,6 @@
 - The Kotlin capability adapter accepts `RESOURCES` only (wire service kind 5); OAuth/intent authorization remains in Kotlin `NativeIntentRoutingEngine`.
 - A main-branch build-and-test workflow exists and does not publish a release.
 
-**Status (2027-01-01)**: Blood and Android build status is not yet confirmed green. Device/runtime parity gates remain open. The Blood UI feature flag defaults to false until those gates pass.
-
 ## Goal
 
 Introduce Blood incrementally into Kazium Browser while retaining Android System WebView as the page-rendering engine and preserving the existing Kotlin implementation as a fallback.
