@@ -515,7 +515,49 @@ tasks.matching {
     dependsOn(verifyBloodAndroidArtifacts)
 }
 
+// Build the Linux host signer as a Gradle prerequisite for every unit-test task.
+// This keeps local and CI test execution consistent and never accepts a cached or
+// prebuilt host JNI library.
+val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
+    group = "build"
+    description = "Freshly builds and stages the Linux x86_64 wallet signer for unit tests."
+
+    val hostSignerLibrary =
+        layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    val signerManifest = rootProject.layout.projectDirectory.file("kaspawallet-signer/Cargo.toml").asFile
+
+    inputs.dir(rootProject.layout.projectDirectory.dir("kaspawallet-signer"))
+    inputs.file(rootProject.layout.projectDirectory.file("Cargo.lock"))
+    outputs.file(hostSignerLibrary)
+    // A present file is not proof that it was built during this invocation.
+    outputs.upToDateWhen { false }
+
+    doFirst {
+        hostSignerLibrary.parentFile.mkdirs()
+        commandLine(
+            "bash",
+            "-c",
+            """
+            set -euo pipefail
+            rustup target add x86_64-unknown-linux-gnu
+            cargo build --release --target x86_64-unknown-linux-gnu --locked --lib \
+              --manifest-path '${signerManifest.absolutePath}'
+            target_dir="$(cargo metadata --manifest-path '${signerManifest.absolutePath}' --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+            source="$target_dir/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so"
+            test -s "$source" || {
+              echo "::error::Fresh host signer build did not produce $source"
+              exit 1
+            }
+            install -m 755 "$source" '${hostSignerLibrary.absolutePath}'
+            test -s '${hostSignerLibrary.absolutePath}'
+            echo "Staged freshly-built host signer: ${hostSignerLibrary.absolutePath}"
+            """.trimIndent()
+        )
+    }
+}
+
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildHostRustSigner)
     // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
     // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
     // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
