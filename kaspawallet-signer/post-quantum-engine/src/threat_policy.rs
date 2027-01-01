@@ -75,10 +75,7 @@ fn verify(key: &[u8; PUBLIC_KEY_LEN], msg: &[u8], sig: &[u8], ctx: &[u8]) -> Res
         .verify_with_context(msg, sig, ctx).map_err(|_| ThreatError::BadFeedSignature)
 }
 fn valid_address(a: &str) -> bool {
-    let Some((prefix, data)) = a.split_once(':') else { return false };
-    matches!(prefix, "kaspa" | "kaspatest" | "kaspadev")
-        && (40..=100).contains(&data.len())
-        && data.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    kaspa_addresses::Address::try_from(a).is_ok()
 }
 fn bounded(s: &str, max: usize) -> Result<String, ThreatError> {
     let s = s.trim();
