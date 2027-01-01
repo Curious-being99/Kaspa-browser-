@@ -107,7 +107,7 @@ impl SigningKey {
 }
 
 /// Public verification key for SLH-DSA-SHAKE-256f.
-#[derive(Clone, Eq, PartialEq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub struct VerifyingKey {
     bytes: [u8; PUBLIC_KEY_LEN],
 }
