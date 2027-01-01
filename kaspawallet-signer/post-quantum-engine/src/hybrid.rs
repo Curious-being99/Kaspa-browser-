@@ -95,6 +95,6 @@ mod tests {
         assert_eq!(verify_pq_authorization(&altered, &key.verifying_key()), Err(HybridAuthorizationError::InvalidSignature));
         let mut altered = proof;
         altered.transaction_id[0] ^= 1;
-        assert_eq!(verify_pq_authorization(&altered), Err(HybridAuthorizationError::InvalidSignature));
+        assert_eq!(verify_pq_authorization(&altered, &key.verifying_key()), Err(HybridAuthorizationError::InvalidSignature));
     }
 }
