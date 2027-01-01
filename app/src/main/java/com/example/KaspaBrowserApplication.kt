@@ -7,6 +7,9 @@ import com.example.network.NativeWalletSignerLibrary
 class KaspaBrowserApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Expose Chromium DevTools Protocol only in debuggable builds. Release APKs
+        // must never expose a remote debugging endpoint.
+        android.webkit.WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         NativeWalletSignerLibrary.initializeAndroidTls(this)
     }
 }
