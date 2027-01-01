@@ -265,9 +265,9 @@ mod tests{
     }
     #[test] fn rotation_requires_old_and_root_signatures(){
         let(mut p,root,old)=setup(); let(_,new)=SigningKey::generate().unwrap();
-        let m=statement(&new.verifying_key().to_bytes(),2,NOW,NOW+3600);
+        let m=statement(&new.to_bytes(),2,NOW,NOW+3600);
         let oldsig=old.sign_with_context(&m,ROTATE_CTX).unwrap(); let rootsig=root.sign_with_context(&m,ROOT_CTX).unwrap();
-        p.rotate(&root.verifying_key().to_bytes(),new.verifying_key().to_bytes(),2,NOW,NOW+3600,&oldsig,&rootsig,NOW).unwrap();
+        p.rotate(&root.verifying_key().to_bytes(),new.to_bytes(),2,NOW,NOW+3600,&oldsig,&rootsig,NOW).unwrap();
     }
     #[test] fn report_is_not_block_but_explicit_local_block_is(){
         let mut p=ThreatPolicy::default(); p.report(ADDRESS,"reported by user").unwrap();
