@@ -1,0 +1,18 @@
+[workspace]
+
+[package]
+name = "kaspa-post-quantum-engine"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "Isolated post-quantum hash-based cryptography engine for the Kaspa wallet"
+
+[dependencies]
+fips205 = { version = "=0.5.0", default-features = false, features = ["default-rng", "slh-dsa-shake-256f"] }
+sha2 = "=0.10.9"
+sha3 = "=0.10.9"
+
+[lib]
+name = "kaspa_post_quantum_engine"
+path = "src/lib.rs"
