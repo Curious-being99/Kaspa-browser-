@@ -136,7 +136,9 @@ android {
 
     // Blood owns only the optional Go control. If the Blood runtime cannot load,
     // the existing Kotlin toolbar action remains active.
-    buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "true")
+    // Default false until on-device parity and lifecycle testing pass.
+        // Runtime checks additionally gate loading on API 28+ / arm64-v8a.
+        buildConfigField("boolean", "BLOOD_GO_CONTROL_ENABLED", "false")
 
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
