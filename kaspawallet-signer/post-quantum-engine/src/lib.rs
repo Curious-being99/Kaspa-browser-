@@ -11,6 +11,7 @@ pub mod hybrid;
 pub mod key_storage;
 pub mod slh_dsa;
 pub mod threat_feed;
+pub mod threat_policy;
 
 pub use slh_dsa::{SigningKey, VerifyingKey};
 
