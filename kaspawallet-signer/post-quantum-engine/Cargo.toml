@@ -25,3 +25,7 @@ harness = false
 [lib]
 name = "kaspa_post_quantum_engine"
 path = "src/lib.rs"
+
+# This crate is intentionally standalone and must not inherit the root
+# workspace or modify the repository's original Cargo.lock.
+[workspace]
