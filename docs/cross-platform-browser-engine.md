@@ -11,6 +11,12 @@ Keep one KaspaBrowser product while allowing each operating system to host its n
 - Navigation URL validation accepts only HTTP and HTTPS. App-specific schemes such as `kaspa:` must be handled by the native intent router, not loaded as web navigation.
 - URL sanitization delegates to the existing shared privacy policy.
 
+## Android and Blood status boundary
+
+The production Android renderer remains Android System WebView. Kazview is the Kotlin-side integration/coordinator around WebView, Jetpack WebKit and Custom Tabs; it is not a separately bundled Chromium engine. The Blood work is a separate, experimental browser-chrome/UI integration. It must not be described as a completed renderer migration or as the production website renderer. Keep the Kotlin browser UI as fallback and keep WebView responsible for page rendering until Blood's native build, Android host integration, lifecycle, accessibility, navigation bridge and real-device behavior have been independently verified.
+
+The current `main` Android app configuration is `minSdk = 24`, `targetSdk = 36`, and `compileSdk = 36`. Any feature or native library with a narrower Android-version or ABI requirement must be gated independently; it must not silently raise the app-wide minimum or be advertised as supported on devices where its native library is unavailable.
+
 ## Linux adapter target
 
 The planned Linux implementation will use Chromium Embedded Framework (CEF). A Linux adapter will implement `BrowserEngine` and translate commands/events to/from CEF's browser host and client callbacks. It will not attempt to load Android WebView or reuse Android framework classes.
