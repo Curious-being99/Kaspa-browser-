@@ -515,7 +515,40 @@ tasks.matching {
     dependsOn(verifyBloodAndroidArtifacts)
 }
 
+// Build the Linux x86_64 host signer from source before running unit tests.
+// This task deliberately rebuilds and replaces the staged output on every invocation.
+val installHostRustTarget = tasks.register<Exec>("installHostRustTarget") {
+    group = "build"
+    description = "Installs the Rust Linux x86_64 compilation target."
+    executable = "rustup"
+    args("target", "add", "x86_64-unknown-linux-gnu")
+}
+
+val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
+    group = "build"
+    description = "Builds and stages the Linux x86_64 wallet signer for unit tests."
+    dependsOn(installHostRustTarget)
+    val signerManifest = rootProject.layout.projectDirectory.file("kaspawallet-signer/Cargo.toml").asFile
+    val hostSignerLibrary = layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
+    executable = "cargo"
+    args("build", "--release", "--target", "x86_64-unknown-linux-gnu", "--locked", "--lib", "--manifest-path", signerManifest.absolutePath)
+    doFirst {
+        hostSignerLibrary.delete()
+        hostSignerLibrary.parentFile.mkdirs()
+    }
+    doLast {
+        val source = rootProject.layout.projectDirectory.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so").asFile
+        if (!source.isFile || source.length() == 0L) {
+            throw GradleException("Fresh host signer build did not produce ${source.absolutePath}")
+        }
+        source.copyTo(hostSignerLibrary, overwrite = true)
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException("Failed to stage host signer at ${hostSignerLibrary.absolutePath}")
+        }
+    }
+}
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
+    dependsOn(buildHostRustSigner)
     // Robolectric fetches android-all-instrumented at test runtime, outside Gradle's
     // dependency resolver. Use Google's Maven Central mirror so shared-runner HTTP 429
     // responses from repo.maven.apache.org do not fail otherwise-valid test classes.
