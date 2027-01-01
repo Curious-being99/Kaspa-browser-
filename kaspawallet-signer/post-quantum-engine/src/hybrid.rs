@@ -48,11 +48,18 @@ pub fn authorize_transaction(
 
 /// Verify the PQ half. This function does not validate Kaspa consensus
 /// signatures and must never be used alone as permission to broadcast.
-pub fn verify_pq_authorization(proof: &HybridAuthorizationProof) -> Result<(), HybridAuthorizationError> {
+pub fn verify_pq_authorization(
+    proof: &HybridAuthorizationProof,
+    enrolled_key: &VerifyingKey,
+) -> Result<(), HybridAuthorizationError> {
     if proof.version != 1 { return Err(HybridAuthorizationError::InvalidSignature); }
     validate(&proof.network_id, &proof.policy_id)?;
-    let public = VerifyingKey::from_bytes(proof.public_key)
+    let embedded_key = VerifyingKey::from_bytes(proof.public_key)
         .map_err(|_| HybridAuthorizationError::InvalidSignature)?;
+    if &embedded_key != enrolled_key {
+        return Err(HybridAuthorizationError::InvalidSignature);
+    }
+    let public = enrolled_key;
     let fingerprint = shake256_domain(b"hybrid/key-fingerprint/v1", &[&proof.public_key])
         .map_err(|_| HybridAuthorizationError::HashInput)?;
     let message = authorization_message(&proof.network_id, &proof.policy_id, &proof.transaction_id, &fingerprint)?;
@@ -79,10 +86,10 @@ mod tests {
     fn proof_binds_network_policy_txid_and_key() {
         let (key, _) = SigningKey::generate().unwrap();
         let proof = authorize_transaction(&key, b"kaspa-mainnet", b"policy-v1", [7; 32]).unwrap();
-        verify_pq_authorization(&proof).unwrap();
+        verify_pq_authorization(&proof, &key.verifying_key()).unwrap();
         let mut altered = proof.clone();
         altered.network_id = b"kaspa-testnet-10".to_vec();
-        assert_eq!(verify_pq_authorization(&altered), Err(HybridAuthorizationError::InvalidSignature));
+        assert_eq!(verify_pq_authorization(&altered, &key.verifying_key()), Err(HybridAuthorizationError::InvalidSignature));
         let mut altered = proof.clone();
         altered.policy_id = b"policy-v2".to_vec();
         assert_eq!(verify_pq_authorization(&altered), Err(HybridAuthorizationError::InvalidSignature));
