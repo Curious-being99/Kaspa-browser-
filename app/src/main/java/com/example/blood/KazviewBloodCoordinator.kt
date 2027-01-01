@@ -4,12 +4,15 @@ import android.content.Context
 import android.webkit.WebView
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.webkit.WebViewFeature
 import com.example.engine.BrowserEngineManager
 import com.example.util.BrowserTabWebViewManager
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
+
+private const val TAG = "KazviewBloodCoordinator"
 
 /**
  * Versioned, bounded two-way protocol between the Blood browser model and the
@@ -29,6 +32,7 @@ internal class KazviewBloodCoordinator(
     @Volatile private var requestHibernation: (((Boolean) -> Unit) -> Unit)? = null
     @Volatile private var capabilityAdapter: AndroidBrowserCapabilityAdapter? = null
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun attachTabs(
         manager: BrowserTabWebViewManager,
         activeTabProvider: () -> String?,
@@ -44,10 +48,22 @@ internal class KazviewBloodCoordinator(
         publishSnapshot()
     }
 
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun publishSnapshot(): Boolean {
         if (Looper.myLooper() != Looper.getMainLooper()) {
-            return mainHandler.post { publishSnapshot() }
+            val posted = mainHandler.post { publishSnapshot() }
+            if (!posted) logWarn("Unable to schedule browser snapshot on the main thread")
+            return posted
         }
+        return try {
+            publishSnapshotOnMain()
+        } catch (t: Throwable) {
+            logWarn("Failed to publish browser snapshot", t)
+            false
+        }
+    }
+
+    private fun publishSnapshotOnMain(): Boolean {
         val status = BrowserEngineManager.engineStatus.value
         val manager = tabManager
         val activeId = runCatching { activeTabId?.invoke() }.getOrNull()
@@ -131,7 +147,10 @@ internal class KazviewBloodCoordinator(
             put("runtime", runtime)
             put("tabs", tabs)
         }.toString()
-        if (json.length > MAX_SNAPSHOT_CHARS) return false
+        if (json.length > MAX_SNAPSHOT_CHARS) {
+            logWarn("Snapshot rejected: payload exceeds $MAX_SNAPSHOT_CHARS characters")
+            return false
+        }
         return postEvent(EVENT_KAZVIEW_SNAPSHOT, json.toByteArray(Charsets.UTF_8))
     }
 
@@ -157,13 +176,19 @@ internal class KazviewBloodCoordinator(
         put("title", webView.title.orEmpty().take(MAX_TITLE_CHARS))
     }
 
-    /** Returns true only for a recognized, validated coordinator command. */
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
     fun handleCommand(command: Int, rawJson: String): Boolean {
-        if (rawJson.length > MAX_REQUEST_CHARS) return false
+        if (rawJson.length > MAX_REQUEST_CHARS) {
+            logWarn("Coordinator command $command rejected: payload exceeds $MAX_REQUEST_CHARS characters")
+            return false
+        }
         if (command == CMD_SERVICE_REQUEST) {
             return capabilityAdapter?.submitJson(rawJson) == true
         }
-        val request = try { JSONObject(rawJson) } catch (_: Exception) { return false }
+        val request = try { JSONObject(rawJson) } catch (t: Exception) {
+            logWarn("Coordinator command $command contains malformed JSON", t)
+            return false
+        }
         if (request.optInt("protocol_version", -1) != PROTOCOL_VERSION) return false
         val url = request.optString("url", "")
         val tabId = request.optString("tab_id", "")
@@ -238,12 +263,26 @@ internal class KazviewBloodCoordinator(
                 }
                 else -> return false
             }
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            logWarn("Coordinator command $command failed", t)
             false
         }
         if (command != CMD_PREPARE_STANDBY && command != CMD_HIBERNATE_COLD_TABS) postCommandResult(command, requestId, handled)
         publishSnapshot()
         return handled
+    }
+
+    /** Android remains authoritative for WebView lifecycle and security decisions. */
+    fun close() {
+        capabilityAdapter?.close()
+        capabilityAdapter = null
+        tabManager = null
+        activeTabId = null
+        requestHibernation = null
+    }
+
+    private fun logWarn(msg: String, t: Throwable? = null) {
+        Log.w(TAG, msg, t)
     }
 
     private fun postCommandResult(command: Int, requestId: Long, accepted: Boolean) {
