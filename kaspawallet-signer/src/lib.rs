@@ -33,6 +33,109 @@ pub fn nativeInitializeRustlsVerifier<'caller>(mut unowned_env: jni22::EnvUnowne
 }
 
 
+const MAX_THREAT_FEED_BYTES: usize = 2 * 1024 * 1024;
+const MAX_THREAT_FEED_ENTRIES: usize = 100_000;
+const THREAT_FEED_MAX_AGE_SECS: u64 = 7 * 24 * 60 * 60;
+
+#[derive(Clone)]
+struct ThreatEntry {
+    address: String,
+    category: String,
+    confidence: u8,
+    cluster_id: Option<String>,
+    source: String,
+    evidence: Option<String>,
+}
+
+#[derive(Clone)]
+struct ThreatSnapshot {
+    updated_at: u64,
+    expires_at: u64,
+    entries: HashMap<String, ThreatEntry>,
+}
+
+static KASPA_THREAT_SNAPSHOT: OnceLock<Mutex<Option<ThreatSnapshot>>> = OnceLock::new();
+
+fn threat_snapshot_store() -> &'static Mutex<Option<ThreatSnapshot>> {
+    KASPA_THREAT_SNAPSHOT.get_or_init(|| Mutex::new(None))
+}
+
+fn unix_now() -> Result<u64, String> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .map_err(|_| "System clock is before Unix epoch".to_string())
+}
+
+/// Install a locally supplied threat-intelligence snapshot.
+/// Schema: {updated_at, expires_at, entries:[{address,category,confidence,cluster_id?,source,evidence?}]}.
+/// The caller MUST authenticate the feed before passing it here; this parser does not
+/// treat arbitrary network JSON as trusted intelligence.
+fn install_threat_snapshot(json: &str) -> Result<usize, String> {
+    if json.len() > MAX_THREAT_FEED_BYTES {
+        return Err("Threat-intelligence feed exceeds 2 MiB".into());
+    }
+    let root: serde_json::Value = serde_json::from_str(json)
+        .map_err(|_| "Malformed threat-intelligence JSON".to_string())?;
+    let updated_at = root.get("updated_at").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Threat feed is missing updated_at".to_string())?;
+    let expires_at = root.get("expires_at").and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Threat feed is missing expires_at".to_string())?;
+    let now = unix_now()?;
+    if updated_at > now.saturating_add(300) || expires_at <= now
+        || expires_at <= updated_at || expires_at.saturating_sub(updated_at) > THREAT_FEED_MAX_AGE_SECS {
+        return Err("Threat feed timestamps are invalid, expired, or exceed the seven-day freshness limit".into());
+    }
+    let rows = root.get("entries").and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "Threat feed entries must be an array".to_string())?;
+    if rows.len() > MAX_THREAT_FEED_ENTRIES {
+        return Err("Threat feed contains too many entries".into());
+    }
+    let mut entries = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let address = row.get("address").and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "Threat entry is missing address".to_string())?
+            .trim().to_ascii_lowercase();
+        if address.len() > 128 || kaspa_addresses::Address::try_from(address.as_str()).is_err() {
+            return Err("Threat feed contains an invalid Kaspa address".into());
+        }
+        let category = row.get("category").and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "Threat entry is missing category".to_string())?.to_ascii_lowercase();
+        if !matches!(category.as_str(), "phishing" | "scam" | "sanctioned") {
+            return Err("Threat entry category must be phishing, scam, or sanctioned".into());
+        }
+        let confidence = row.get("confidence").and_then(serde_json::Value::as_u64)
+            .filter(|value| *value <= 100)
+            .ok_or_else(|| "Threat entry confidence must be between 0 and 100".to_string())? as u8;
+        let source = row.get("source").and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= 256)
+            .ok_or_else(|| "Threat entry requires a source label".to_string())?.to_string();
+        let cluster_id = row.get("cluster_id").and_then(serde_json::Value::as_str)
+            .filter(|value| !value.trim().is_empty() && value.len() <= 128)
+            .map(str::to_string);
+        let evidence = row.get("evidence").and_then(serde_json::Value::as_str)
+            .filter(|value| value.len() <= 2048)
+            .map(str::to_string);
+        entries.insert(address.clone(), ThreatEntry {
+            address, category, confidence, cluster_id, source, evidence
+        });
+    }
+    let count = entries.len();
+    *threat_snapshot_store().lock().map_err(|_| "Threat feed lock poisoned".to_string())? =
+        Some(ThreatSnapshot { updated_at, expires_at, entries });
+    Ok(count)
+}
+
+fn assess_threat_address(address: &str) -> Result<Option<ThreatEntry>, String> {
+    let now = unix_now()?;
+    let guard = threat_snapshot_store().lock().map_err(|_| "Threat feed lock poisoned".to_string())?;
+    let Some(snapshot) = guard.as_ref() else { return Ok(None); };
+    if now >= snapshot.expires_at || snapshot.updated_at > now.saturating_add(300) {
+        return Ok(None);
+    }
+    Ok(snapshot.entries.get(&address.trim().to_ascii_lowercase()).cloned())
+}
+
 type HmacSha512 = Hmac<Sha512>;
 
 const KASPA_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
@@ -953,6 +1056,52 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeInstallKaspaThreatFeed(
+        mut env: JNIEnv,
+        _class: JClass,
+        feed_json: JString,
+    ) -> jstring {
+        let feed_json: String = match env.get_string(&feed_json) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid threat-feed JNI string")),
+        };
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            install_threat_snapshot(&feed_json).map(|count| format!("INSTALLED|{count}"))
+        })).unwrap_or_else(|_| Err("Threat-feed installation panicked".to_string()));
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeAssessKaspaThreatAddress(
+        mut env: JNIEnv,
+        _class: JClass,
+        recipient: JString,
+    ) -> jstring {
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        let recipient = recipient.trim().to_ascii_lowercase();
+        if kaspa_addresses::Address::try_from(recipient.as_str()).is_err() {
+            return jni_result_string(&mut env, Err("Recipient is not a valid Kaspa address"));
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            match assess_threat_address(&recipient)? {
+                Some(entry) => Ok(format!(
+                    "MATCH|{}|{}|{}|{}|{}",
+                    entry.category,
+                    entry.confidence,
+                    entry.cluster_id.unwrap_or_default(),
+                    entry.source,
+                    entry.evidence.unwrap_or_default()
+                )),
+                None => Ok("NO_MATCH_OR_FEED_UNAVAILABLE".to_string()),
+            }
+        })).unwrap_or_else(|_| Err("Threat assessment panicked".to_string()));
+        jni_result_string(&mut env, result)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeAssessKaspaRecipientHistory(
         mut env: JNIEnv,
         _class: JClass,
@@ -1034,6 +1183,19 @@ pub fn close_session(handle: i64) -> bool {
         }
         if kaspa_addresses::Address::try_from(normalized_recipient.as_str()).is_err() {
             return jni_result_string(&mut env, Err("Recipient is not a valid Kaspa address"));
+        }
+        // A high-confidence exact threat-feed match is blocked before signer access.
+        // Missing or expired feeds are reported as unavailable by the assessment API;
+        // they are not silently presented as a clean screening result.
+        match assess_threat_address(&normalized_recipient) {
+            Ok(Some(entry)) if entry.confidence >= 90 => {
+                return jni_result_string(&mut env, Err(format!(
+                    "Recipient blocked by local threat intelligence: {} (confidence {}%, source {}). Do not sign or broadcast.",
+                    entry.category, entry.confidence, entry.source
+                )));
+            }
+            Err(error) => return jni_result_string(&mut env, Err(error)),
+            _ => {}
         }
         // A Rust panic must never unwind across the JNI ABI: doing so aborts
         // the Android process and looks like an unexplained force-close. Convert
