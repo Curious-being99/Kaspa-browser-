@@ -206,6 +206,41 @@ object CryptoUtils {
     ): String
 
     @JvmStatic
+    private external fun nativeAssessKaspaRecipientHistory(
+        recipient: String,
+        historyJson: String
+    ): String
+
+    internal data class RecipientHistoryAssessment(
+        val level: String,
+        val previousInteractions: Int
+    )
+
+    internal fun assessKaspaRecipientHistoryNative(
+        recipient: String,
+        historyCounterparties: List<String>
+    ): RecipientHistoryAssessment {
+        NativeWalletSignerLibrary.requireLoaded("Kaspa recipient history assessment")
+        require(historyCounterparties.size <= 5000) { "Too many transaction-history entries to assess" }
+        val response = nativeAssessKaspaRecipientHistory(
+            recipient,
+            org.json.JSONArray(historyCounterparties).toString()
+        )
+        check(response.startsWith("OK:")) {
+            response.removePrefix("ERR:").ifBlank { "Recipient history assessment failed" }
+        }
+        val fields = response.removePrefix("OK:").split("|")
+        require(fields.size == 2) { "Malformed native recipient assessment response" }
+        val level = fields[0]
+        require(level == "FIRST_SEEN" || level == "PREVIOUSLY_USED") {
+            "Unknown native recipient assessment status"
+        }
+        val count = fields[1].toIntOrNull()?.takeIf { it >= 0 }
+            ?: throw IllegalStateException("Invalid native recipient interaction count")
+        return RecipientHistoryAssessment(level, count)
+    }
+
+    @JvmStatic
     private external fun nativeGenerateAndSubmitKaspaTransfer(
         handle: Long,
         networkId: String,
