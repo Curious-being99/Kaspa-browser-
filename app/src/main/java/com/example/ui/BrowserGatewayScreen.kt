@@ -515,6 +515,8 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
     var evalInput by remember { mutableStateOf("") }
     var evalResult by remember { mutableStateOf("") }
     var pageInfoText by remember { mutableStateOf("") }
+    var networkInfoText by remember { mutableStateOf("Tap Refresh to inspect resources loaded by the current document.") }
+    var domSnapshotText by remember { mutableStateOf("Tap Refresh to inspect the current DOM.") }
     var selectedDevTab by remember { mutableIntStateOf(0) }
 
     val themePrefs = remember { context.getSharedPreferences("kaspa_browser_theme", android.content.Context.MODE_PRIVATE) }
@@ -721,6 +723,83 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
             }
         } catch (error: Throwable) {
             evalResult = "Evaluation failed: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
+    fun refreshNetworkResources() {
+        val wv = webViewInstance ?: run { networkInfoText = "No active WebView"; return }
+        val script = """
+            JSON.stringify(performance.getEntriesByType('resource').slice(-250).map(function(e) {
+                return {
+                    name: e.name,
+                    type: e.initiatorType || 'other',
+                    durationMs: Math.round(e.duration),
+                    transferBytes: e.transferSize || 0,
+                    encodedBytes: e.encodedBodySize || 0,
+                    decodedBytes: e.decodedBodySize || 0
+                };
+            }))
+        """.trimIndent()
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                networkInfoText = runCatching {
+                    val json = org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                    val items = org.json.JSONArray(json)
+                    if (items.length() == 0) "No resource timing entries are available for this document." else buildString {
+                        appendLine("Resources: ${items.length()} (latest 250)")
+                        appendLine("Note: Resource Timing is not a complete HTTP inspector; cross-origin sizes may be zero.")
+                        appendLine()
+                        for (i in 0 until items.length()) {
+                            val item = items.getJSONObject(i)
+                            appendLine("[${item.optString("type")}] ${item.optString("name")}")
+                            appendLine("  ${item.optLong("durationMs")} ms | transfer ${item.optLong("transferBytes")} B | encoded ${item.optLong("encodedBytes")} B | decoded ${item.optLong("decodedBytes")} B")
+                        }
+                    }
+                }.getOrElse { "Could not read resource timing: ${it.message ?: it.javaClass.simpleName}" }
+            }
+        } catch (error: Throwable) {
+            networkInfoText = "Network inspection failed: ${error.message ?: error.javaClass.simpleName}"
+        }
+    }
+
+    fun refreshDomSnapshot() {
+        val wv = webViewInstance ?: run { domSnapshotText = "No active WebView"; return }
+        val script = """
+            (function() {
+                var nodes = Array.prototype.slice.call(document.querySelectorAll('html, body, body *')).slice(0, 300);
+                return JSON.stringify(nodes.map(function(n) {
+                    return {
+                        tag: n.tagName ? n.tagName.toLowerCase() : '',
+                        id: n.id || '',
+                        classes: typeof n.className === 'string' ? n.className : '',
+                        text: (n.children.length ? '' : (n.textContent || '').trim().slice(0, 160)),
+                        children: n.children.length
+                    };
+                }));
+            })()
+        """.trimIndent()
+        try {
+            wv.evaluateJavascript(script) { raw ->
+                domSnapshotText = runCatching {
+                    val json = org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                    val nodes = org.json.JSONArray(json)
+                    buildString {
+                        appendLine("DOM snapshot (first ${nodes.length()} nodes; max 300)")
+                        appendLine()
+                        for (i in 0 until nodes.length()) {
+                            val node = nodes.getJSONObject(i)
+                            append(node.optString("tag"))
+                            node.optString("id").takeIf { it.isNotBlank() }?.let { append("#").append(it) }
+                            node.optString("classes").split(" ").filter { it.isNotBlank() }.take(3).forEach { append(".").append(it) }
+                            append("  children=").append(node.optInt("children"))
+                            node.optString("text").takeIf { it.isNotBlank() }?.let { append("  ").append(it) }
+                            appendLine()
+                        }
+                    }
+                }.getOrElse { "Could not read DOM: ${it.message ?: it.javaClass.simpleName}" }
+            }
+        } catch (error: Throwable) {
+            domSnapshotText = "DOM inspection failed: ${error.message ?: error.javaClass.simpleName}"
         }
     }
 
@@ -2810,15 +2889,13 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             }
                                             1 -> Text(if (evalResult.isBlank()) "Enter an expression and tap Run." else evalResult, color = TextPrimary, fontSize = 12.sp)
                                             2 -> Text(
-                                                "Live DOM snapshot\\n\\n" + (pageInfoText.ifBlank { "Loading DOM information…" }),
+                                                "DOM snapshot\\n\\n" + domSnapshotText,
                                                 color = TextPrimary,
                                                 fontSize = 12.sp
                                             )
                                             3 -> Text(
-                                                "Network resource timing\\n\\n" +
-                                                    "Refresh the Network tab to collect resources from the current document. " +
-                                                    "This page-level view reports resource URLs, transfer sizes and timing where the browser exposes them. " +
-                                                    "For full request/response headers, status codes, request blocking and initiator stacks, use Chromium DevTools Protocol (Full DevTools).",
+                                                "Network resource timing\\n\\n" + networkInfoText +
+                                                    "\\n\\nFor full request/response headers, status codes, request blocking and initiator stacks, use Chromium DevTools Protocol (Full DevTools).",
                                                 color = TextPrimary,
                                                 fontSize = 12.sp
                                             )
@@ -2870,8 +2947,9 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             }
                                         }
                                         1 -> TextButton(onClick = { evaluateInPage(evalInput) }) { Text("Run", color = ElectricCyan) }
-                                        2, 4 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
-                                        3 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
+                                        2 -> TextButton(onClick = { refreshDomSnapshot() }) { Text("Refresh", color = ElectricCyan) }
+                                        3 -> TextButton(onClick = { refreshNetworkResources() }) { Text("Refresh", color = ElectricCyan) }
+                                        4 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
                                         5 -> TextButton(onClick = { refreshProviderDiagnostics() }) { Text("Refresh", color = ElectricCyan) }
                                         else -> TextButton(onClick = {}) { Text("USB / Chrome required", color = TextMuted) }
                                     }
