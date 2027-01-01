@@ -2763,7 +2763,7 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    listOf("Console", "Evaluate", "Page", "Diagnostics").forEachIndexed { index, label ->
+                                    listOf("Console", "Evaluate", "Elements", "Network", "Page", "Diagnostics", "Full DevTools").forEachIndexed { index, label ->
                                         val selected = selectedDevTab == index
                                         Text(
                                             text = label,
@@ -2809,8 +2809,36 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                                 }
                                             }
                                             1 -> Text(if (evalResult.isBlank()) "Enter an expression and tap Run." else evalResult, color = TextPrimary, fontSize = 12.sp)
-                                            2 -> Text(if (pageInfoText.isBlank()) "Loading page info…" else pageInfoText, color = TextPrimary, fontSize = 12.sp)
-                                            else -> Text(providerDiagnosticsText, color = TextPrimary, fontSize = 12.sp)
+                                            2 -> Text(
+                                                "Live DOM snapshot\\n\\n" + (pageInfoText.ifBlank { "Loading DOM information…" }),
+                                                color = TextPrimary,
+                                                fontSize = 12.sp
+                                            )
+                                            3 -> Text(
+                                                "Network resource timing\\n\\n" +
+                                                    "Refresh the Network tab to collect resources from the current document. " +
+                                                    "This page-level view reports resource URLs, transfer sizes and timing where the browser exposes them. " +
+                                                    "For full request/response headers, status codes, request blocking and initiator stacks, use Chromium DevTools Protocol (Full DevTools).",
+                                                color = TextPrimary,
+                                                fontSize = 12.sp
+                                            )
+                                            4 -> Text(if (pageInfoText.isBlank()) "Loading page info…" else pageInfoText, color = TextPrimary, fontSize = 12.sp)
+                                            5 -> Text(providerDiagnosticsText, color = TextPrimary, fontSize = 12.sp)
+                                            else -> Text(
+                                                "Full Chromium DevTools\\n\\n" +
+                                                    if (android.os.Build.VERSION.SDK_INT >= 24 && com.example.BuildConfig.DEBUG) {
+                                                        "Available in this debug build through Chrome DevTools Protocol.\\n\\n" +
+                                                        "1. Connect this Android device to a computer with USB debugging enabled.\\n" +
+                                                        "2. Install/open Google Chrome on the computer.\\n" +
+                                                        "3. Visit chrome://inspect/#devices and enable Discover USB devices.\\n" +
+                                                        "4. Find Kazium's WebView and choose Inspect.\\n\\n" +
+                                                        "This opens the actual Chromium DevTools frontend with Elements, Network, Sources, breakpoints, stepping, Console and Performance panels. Keep USB debugging trusted and disconnect when finished."
+                                                    } else {
+                                                        "Remote WebView debugging is disabled in release builds. Install a debuggable build to use chrome://inspect. The in-app console remains available."
+                                                    },
+                                                color = TextPrimary,
+                                                fontSize = 12.sp
+                                            )
                                         }
                                     }
                                 }
@@ -2842,8 +2870,10 @@ fun BrowserGatewayScreen(viewModel: DecentralViewModel, modifier: Modifier = Mod
                                             }
                                         }
                                         1 -> TextButton(onClick = { evaluateInPage(evalInput) }) { Text("Run", color = ElectricCyan) }
-                                        2 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
-                                        else -> TextButton(onClick = { refreshProviderDiagnostics() }) { Text("Refresh", color = ElectricCyan) }
+                                        2, 4 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
+                                        3 -> TextButton(onClick = { refreshPageInfo() }) { Text("Refresh", color = ElectricCyan) }
+                                        5 -> TextButton(onClick = { refreshProviderDiagnostics() }) { Text("Refresh", color = ElectricCyan) }
+                                        else -> TextButton(onClick = {}) { Text("USB / Chrome required", color = TextMuted) }
                                     }
                                 }
                             }
