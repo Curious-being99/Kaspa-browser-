@@ -1,5 +1,13 @@
 # Blood Browser Core Migration
 
+**Status (2027-01-01)**:
+- Blood browser-core / Android CI: pending for the current PR head; no green result is claimed.
+- Android APK build/sign: pending for the current PR head; no successful result is claimed here.
+- Device testing (arm64 API 28+): not yet verified; library load, BloodView rendering, chrome and lifecycle still require device evidence.
+- `BLOOD_ENABLED` and `BLOOD_GO_CONTROL_ENABLED` default to true; runtime remains gated to API 28+ and arm64-v8a with the packaged native library present.
+- The Kotlin capability adapter accepts `RESOURCES` only (wire service kind 5); OAuth/intent authorization remains in Kotlin `NativeIntentRoutingEngine`.
+- A main-branch build-and-test workflow exists and does not publish a release.
+
 **Status (2027-01-01)**: Blood and Android build status is not yet confirmed green. Device/runtime parity gates remain open. The Blood UI feature flag defaults to false until those gates pass.
 
 ## Goal
