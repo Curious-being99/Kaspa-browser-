@@ -515,28 +515,35 @@ tasks.matching {
     dependsOn(verifyBloodAndroidArtifacts)
 }
 
-// Build the Linux host signer before unit tests; always produce a fresh artifact.
+// Build and stage a fresh Linux host signer before every unit-test task.
 val buildHostRustSigner = tasks.register<Exec>("buildHostRustSigner") {
     group = "build"
-    description = "Builds and stages the Linux x86_64 wallet signer for unit tests."
+    description = "Builds the Linux x86_64 wallet signer for unit tests."
     val hostSignerLibrary = layout.buildDirectory.file("testRustJniLibs/linux-x86_64/libkaspawallet_signer.so").get().asFile
     val signerManifest = rootProject.layout.projectDirectory.file("kaspawallet-signer/Cargo.toml").asFile
+    val cargo = System.getenv("CARGO") ?: "cargo"
+    val rustup = System.getenv("RUSTUP") ?: "rustup"
     inputs.dir(rootProject.layout.projectDirectory.dir("kaspawallet-signer"))
     outputs.file(hostSignerLibrary)
     outputs.upToDateWhen { false }
     doFirst {
+        hostSignerLibrary.delete()
         hostSignerLibrary.parentFile.mkdirs()
-        val script = listOf(
-            "set -euo pipefail",
-            "rustup target add x86_64-unknown-linux-gnu",
-            "cargo build --release --target x86_64-unknown-linux-gnu --locked --lib --manifest-path '${signerManifest.absolutePath}'",
-            "target_dir=\\\$(cargo metadata --manifest-path '${signerManifest.absolutePath}' --no-deps --locked --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)[\\\"target_directory\\\"])')",
-            "source=\\\"\\\$target_dir/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so\\\"",
-            "test -s \\\"\\\$source\\\"",
-            "install -m 755 \\\"\\\$source\\\" '${hostSignerLibrary.absolutePath}'",
-            "test -s '${hostSignerLibrary.absolutePath}'"
-        ).joinToString("\\n")
-        commandLine("bash", "-euc", script)
+        execOperations.exec { commandLine(rustup, "target", "add", "x86_64-unknown-linux-gnu") }
+        execOperations.exec {
+            workingDir(rootProject.layout.projectDirectory.asFile)
+            commandLine(cargo, "build", "--release", "--target", "x86_64-unknown-linux-gnu", "--locked", "--lib", "--manifest-path", signerManifest.absolutePath)
+        }
+    }
+    doLast {
+        val source = rootProject.layout.projectDirectory.file("target/x86_64-unknown-linux-gnu/release/libkaspawallet_signer.so").asFile
+        if (!source.isFile || source.length() == 0L) {
+            throw GradleException("Fresh Linux host signer build did not produce ${source.absolutePath}")
+        }
+        source.copyTo(hostSignerLibrary, overwrite = true)
+        if (!hostSignerLibrary.isFile || hostSignerLibrary.length() == 0L) {
+            throw GradleException("Failed to stage Linux host signer at ${hostSignerLibrary.absolutePath}")
+        }
     }
 }
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
