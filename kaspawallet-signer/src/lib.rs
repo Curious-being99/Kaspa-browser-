@@ -762,130 +762,6 @@ pub fn close_session(handle: i64) -> bool {
 // JNI Exports (CryptoUtils & EvmWalletEngine)
 // ============================================================================
 
-    fn read_jni_bytes(env: &JNIEnv, input: &JByteArray, maximum: usize, label: &'static str) -> Result<Vec<u8>, String> {
-        if input.is_null() { return Err(format!("{label} is null")); }
-        let bytes = env.convert_byte_array(input).map_err(|_| format!("Unable to read {label}"))?;
-        if bytes.len() > maximum { return Err(format!("{label} exceeds its size limit")); }
-        Ok(bytes)
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeExportThreatPolicyState(
-        mut env: JNIEnv, _class: JClass,
-    ) -> jbyteArray {
-        let result = crate::native_wallet::export_threat_policy_state();
-        match result {
-            Ok(bytes) => env.byte_array_from_slice(&bytes).map(|v| v.into_raw()).unwrap_or(std::ptr::null_mut()),
-            Err(_) => std::ptr::null_mut(),
-        }
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeLoadThreatPolicyState(
-        mut env: JNIEnv, _class: JClass, state: JByteArray,
-    ) -> jstring {
-        let result = read_jni_bytes(&env, &state, 4 * 1024 * 1024, "encrypted threat policy plaintext")
-            .and_then(|bytes| crate::native_wallet::load_threat_policy_state(&bytes));
-        jni_result_string(&mut env, result.map(|_| "LOADED".to_string()))
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeInitializeEmptyThreatPolicy(
-        mut env: JNIEnv, _class: JClass,
-    ) -> jstring {
-        jni_result_string(&mut env, crate::native_wallet::initialize_empty_threat_policy().map(|_| "READY".to_string()))
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeInstallThreatFeed(
-        mut env: JNIEnv, _class: JClass, payload: JByteArray, signature: JByteArray,
-    ) -> jstring {
-        let result = read_jni_bytes(&env, &payload, 2 * 1024 * 1024, "threat feed payload")
-            .and_then(|p| read_jni_bytes(&env, &signature, 256 * 1024, "threat feed signature")
-                .and_then(|s| {
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        .map_err(|_| "System clock is invalid".to_string())?.as_secs();
-                    crate::native_wallet::install_authenticated_threat_feed(&p, &s, now)
-                }));
-        jni_result_string(&mut env, result.map(|_| "INSTALLED".to_string()))
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeEnrollThreatFeedKey(
-        mut env: JNIEnv, _class: JClass, root: JByteArray, key: JByteArray,
-        generation: jlong, start: jlong, end: jlong, signature: JByteArray,
-    ) -> jstring {
-        let result = (|| -> Result<String, String> {
-            if generation <= 0 || start < 0 || end < 0 { return Err("Invalid trust-key metadata".into()); }
-            let root = read_jni_bytes(&env, &root, 64, "root public key")?;
-            let key = read_jni_bytes(&env, &key, 64, "feed public key")?;
-            let signature = read_jni_bytes(&env, &signature, 256 * 1024, "root enrollment signature")?;
-            let root: [u8; 64] = root.try_into().map_err(|_| "Root public key must be 64 bytes".to_string())?;
-            let key: [u8; 64] = key.try_into().map_err(|_| "Feed public key must be 64 bytes".to_string())?;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "System clock is invalid".to_string())?.as_secs();
-            crate::native_wallet::enroll_threat_feed_key(&root, key, generation as u64, start as u64, end as u64, &signature, now)?;
-            Ok("ENROLLED".into())
-        })();
-        jni_result_string(&mut env, result)
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeRotateThreatFeedKey(
-        mut env: JNIEnv, _class: JClass, root: JByteArray, key: JByteArray,
-        generation: jlong, start: jlong, end: jlong,
-        old_signature: JByteArray, root_signature: JByteArray,
-    ) -> jstring {
-        let result = (|| -> Result<String, String> {
-            if generation <= 0 || start < 0 || end < 0 {
-                return Err("Invalid trust-key rotation metadata".into());
-            }
-            let root = read_jni_bytes(&env, &root, kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN, "root public key")?;
-            let key = read_jni_bytes(&env, &key, kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN, "new feed public key")?;
-            let old_signature = read_jni_bytes(&env, &old_signature, 256 * 1024, "old-key rotation signature")?;
-            let root_signature = read_jni_bytes(&env, &root_signature, 256 * 1024, "root rotation signature")?;
-            let root: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN] = root.try_into()
-                .map_err(|_| "Invalid root public-key length".to_string())?;
-            let key: [u8; kaspa_post_quantum_engine::slh_dsa::PUBLIC_KEY_LEN] = key.try_into()
-                .map_err(|_| "Invalid new feed public-key length".to_string())?;
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| "System clock is invalid".to_string())?.as_secs();
-            crate::native_wallet::rotate_threat_feed_key(
-                &root, key, generation as u64, start as u64, end as u64,
-                &old_signature, &root_signature, now
-            )?;
-            Ok("ROTATED".into())
-        })();
-        jni_result_string(&mut env, result)
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeBlockThreatAddress(
-        mut env: JNIEnv, _class: JClass, address: JString, reason: JString,
-    ) -> jstring {
-        let result = (|| -> Result<String, String> {
-            let address: String = env.get_string(&address).map_err(|_| "Invalid address".to_string())?.into();
-            let reason: String = env.get_string(&reason).map_err(|_| "Invalid block reason".to_string())?.into();
-            crate::native_wallet::add_local_threat_block(&address, &reason)?;
-            Ok("BLOCKED".into())
-        })();
-        jni_result_string(&mut env, result)
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeReportThreatAddress(
-        mut env: JNIEnv, _class: JClass, address: JString, note: JString,
-    ) -> jstring {
-        let result = (|| -> Result<String, String> {
-            let address: String = env.get_string(&address).map_err(|_| "Invalid address".to_string())?.into();
-            let note: String = env.get_string(&note).map_err(|_| "Invalid report note".to_string())?.into();
-            crate::native_wallet::add_local_threat_report(&address, &note)?;
-            Ok("REPORTED".into())
-        })();
-        jni_result_string(&mut env, result)
-    }
-
-
     fn read_zeroizing_utf8_bytes(env: &JNIEnv, input: &JByteArray) -> Result<Zeroizing<String>, &'static str> {
         if input.is_null() {
             return Err("Sensitive JNI byte array argument was null");
@@ -1130,7 +1006,7 @@ pub fn close_session(handle: i64) -> bool {
         }
         let status = if matches == 0 { "FIRST_SEEN" } else { "PREVIOUSLY_USED" };
         let _ = parsed_recipient; // Parsing above validates canonical Kaspa address syntax.
-        jni_result_string(&mut env, Ok(format!("{status}|{matches}")))
+        jni_result_string(&mut env, Ok::<String, String>(format!("{status}|{matches}")))
     }
 
     #[unsafe(no_mangle)]
