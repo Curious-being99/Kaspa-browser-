@@ -976,6 +976,22 @@ pub fn close_session(handle: i64) -> bool {
         if !fee_rate.is_finite() || fee_rate <= 0.0 {
             return jni_result_string(&mut env, Err("Fee rate must be finite and positive"));
         }
+        // Enforce recipient syntax and selected network at the native wallet boundary.
+        // This is deliberately before signer creation, transaction construction and broadcast.
+        let expected_prefix = match network_id.as_str() {
+            "mainnet" => "kaspa:",
+            "testnet-10" | "testnet-11" => "kaspatest:",
+            "devnet" => "kaspadev:",
+            "simnet" => "kaspasim:",
+            _ => return jni_result_string(&mut env, Err("Unsupported Kaspa network for recipient validation")),
+        };
+        let normalized_recipient = recipient.trim().to_ascii_lowercase();
+        if !normalized_recipient.starts_with(expected_prefix) {
+            return jni_result_string(&mut env, Err("Recipient address network does not match the selected wallet network"));
+        }
+        if kaspa_addresses::Address::try_from(normalized_recipient.as_str()).is_err() {
+            return jni_result_string(&mut env, Err("Recipient is not a valid Kaspa address"));
+        }
         // A Rust panic must never unwind across the JNI ABI: doing so aborts
         // the Android process and looks like an unexplained force-close. Convert
         // any panic from the native generator/RPC stack into a normal send error.
