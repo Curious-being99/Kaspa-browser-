@@ -4,7 +4,6 @@ members = [
     "kaspasearch-core",
     "kaspasearch-engine",
     "kaspawallet-signer",
-    "kaspawallet-signer/post-quantum-engine",
 ]
 
 [profile.release]
