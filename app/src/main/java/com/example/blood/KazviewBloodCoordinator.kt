@@ -42,7 +42,7 @@ internal class KazviewBloodCoordinator(
         activeTabId = activeTabProvider
         requestHibernation = onHibernationRequested
         capabilityAdapter?.close()
-        capabilityAdapter = AndroidBrowserCapabilityAdapter(appContext, manager) { completion ->
+        capabilityAdapter = AndroidBrowserCapabilityAdapter(manager) { completion ->
             postEvent(EVENT_BLOOD_SERVICE_COMPLETION, completion.toJson().toByteArray(Charsets.UTF_8))
         }
         publishSnapshot()
