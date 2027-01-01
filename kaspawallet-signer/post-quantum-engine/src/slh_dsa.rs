@@ -7,7 +7,7 @@
 
 use fips205::{
     slh_dsa_shake_256f,
-    traits::{KeyGen, SerDes, Signer, Verifier},
+    traits::{SerDes, Signer, Verifier},
 };
 
 /// FIPS 205 public-key length for SLH-DSA-SHAKE-256f.
