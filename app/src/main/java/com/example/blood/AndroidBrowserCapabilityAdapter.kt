@@ -431,7 +431,7 @@ internal class AndroidBrowserCapabilityAdapter(
         // an explicit self-package target before invoking the OS resolver.
         check(intent.getPackage() != appContext.packageName)
         check(intent.selector?.getPackage() != appContext.packageName)
-        onMainBlocking {
+        return onMainBlocking<String> {
             appContext.startActivity(intent)
             "launched"
         }
