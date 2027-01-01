@@ -10,7 +10,7 @@ use sha3::{
     digest::{ExtendableOutput, Update, XofReader},
 };
 
-const PREFIX: &[u8] = b"KASPA-POST-QUANTUM-ENGINE\0";
+const PREFIX: &[u8] = b"KASPA-POST-QUANTUM-ENGINE\\0";
 
 /// Compute a 256-bit SHAKE256 digest with an explicit protocol domain.
 ///
@@ -39,14 +39,14 @@ pub fn shake256_domain(domain: &[u8], parts: &[&[u8]]) -> Result<[u8; 32], HashI
 pub fn sha512_domain(domain: &[u8], parts: &[&[u8]]) -> Result<[u8; 64], HashInputError> {
     let domain_len = u32::try_from(domain.len()).map_err(|_| HashInputError::DomainTooLong)?;
     let mut state = Sha512::new();
-    state.update(PREFIX);
-    state.update(domain_len.to_be_bytes());
-    state.update(domain);
+    Digest::update(&mut state, PREFIX);
+    Digest::update(&mut state, domain_len.to_be_bytes());
+    Digest::update(&mut state, domain);
 
     for part in parts {
         let len = u64::try_from(part.len()).map_err(|_| HashInputError::PartTooLong)?;
-        state.update(len.to_be_bytes());
-        state.update(part);
+        Digest::update(&mut state, len.to_be_bytes());
+        Digest::update(&mut state, part);
     }
 
     Ok(state.finalize().into())
