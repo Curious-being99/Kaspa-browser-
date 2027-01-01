@@ -953,6 +953,51 @@ pub fn close_session(handle: i64) -> bool {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "system" fn Java_com_example_network_CryptoUtils_nativeAssessKaspaRecipientHistory(
+        mut env: JNIEnv,
+        _class: JClass,
+        recipient: JString,
+        history_json: JString,
+    ) -> jstring {
+        let recipient: String = match env.get_string(&recipient) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid recipient JNI string")),
+        };
+        let history_json: String = match env.get_string(&history_json) {
+            Ok(value) => value.into(),
+            Err(_) => return jni_result_string(&mut env, Err("Invalid transaction-history JNI string")),
+        };
+        let recipient = recipient.trim().to_ascii_lowercase();
+        if kaspa_addresses::Address::try_from(recipient.as_str()).is_err() {
+            return jni_result_string(&mut env, Err("Recipient is not a valid Kaspa address"));
+        }
+        let parsed: serde_json::Value = match serde_json::from_str(&history_json) {
+            Ok(value) => value,
+            Err(_) => return jni_result_string(&mut env, Err("Malformed local transaction history")),
+        };
+        let rows = match parsed.as_array() {
+            Some(rows) if rows.len() <= 5000 => rows,
+            _ => return jni_result_string(&mut env, Err("Transaction history must be an array of at most 5,000 addresses")),
+        };
+        let mut matches = 0usize;
+        for row in rows {
+            let address = match row.as_str() {
+                Some(value) => value.trim().to_ascii_lowercase(),
+                None => return jni_result_string(&mut env, Err("Transaction history contains a non-string address")),
+            };
+            if address.len() > 128 {
+                return jni_result_string(&mut env, Err("Transaction history contains an oversized address"));
+            }
+            if address == recipient { matches += 1; }
+        }
+        // History is evidence of prior interaction, not a safety verdict.
+        let (score, level) = if matches == 0 { (55u8, "FIRST_SEEN") }
+            else if matches == 1 { (25u8, "SEEN_ONCE") }
+            else { (10u8, "FREQUENTLY_USED") };
+        jni_result_string(&mut env, Ok(format!("{score}|{level}|{matches}")))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "system" fn Java_com_example_network_CryptoUtils_nativeGenerateAndSubmitKaspaTransfer(
         mut env: JNIEnv,
         _class: JClass,
